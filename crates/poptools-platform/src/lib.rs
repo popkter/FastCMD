@@ -1,4 +1,13 @@
-//! OS-specific platform integration adapters (Windows / macOS).
+//! Native desktop integration and logical-coordinate window placement.
+pub mod error;
+pub mod geometry;
+pub mod traits;
 
-// Keep the architecture's compile-time dependency edges in the scaffold.
-use poptools_domain as _;
+#[cfg(not(target_os = "windows"))]
+mod unix;
+#[cfg(target_os = "windows")]
+mod windows;
+
+pub use error::PlatformError;
+pub use geometry::*;
+pub use traits::*;

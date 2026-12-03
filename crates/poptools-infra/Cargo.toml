@@ -10,5 +10,22 @@ license.workspace = true
 poptools-domain.workspace = true
 poptools-platform.workspace = true
 
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+reqwest.workspace = true
+fs2.workspace = true
+semver.workspace = true
+
 [lints]
 workspace = true

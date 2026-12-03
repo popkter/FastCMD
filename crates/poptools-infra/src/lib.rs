@@ -1,5 +1,9 @@
-//! Infrastructure adapters: storage, runtime, PTY, Android, video media, integrations, updater.
+//! Filesystem, runtime and desktop adapters for the workbench.
 
-// Keep the architecture's compile-time dependency edges in the scaffold.
-use poptools_domain as _;
-use poptools_platform as _;
+pub mod desktop;
+pub mod error;
+pub mod runtime;
+pub mod storage;
+pub mod updating;
+
+pub use error::InfraError;

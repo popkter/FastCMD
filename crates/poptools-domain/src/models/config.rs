@@ -1,6 +1,7 @@
-use super::plugin::{single_path_segment, RuntimeSourceKind};
+use super::plugin::RuntimeSourceKind;
 use super::terminal::TerminalGroupSpec;
 use super::tool::ToolSection;
+use crate::single_path_segment;
 use crate::DomainError;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};

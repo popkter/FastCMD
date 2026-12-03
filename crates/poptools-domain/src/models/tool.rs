@@ -263,19 +263,22 @@ impl ToolDefinition {
         Ok(tool)
     }
 
-    pub fn validate(&self) -> Result<(), DomainError> {
-        let bytes = self.id.as_bytes();
+    pub fn validate_id(id: &str) -> Result<(), DomainError> {
+        let bytes = id.as_bytes();
         if bytes.len() > 200
+            || !crate::single_path_segment(&format!("{id}.json"))
             || !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
             || !bytes
                 .iter()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         {
-            return Err(DomainError::Validation(format!(
-                "invalid tool ID {:?}",
-                self.id
-            )));
+            return Err(DomainError::Validation(format!("invalid tool ID {:?}", id)));
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), DomainError> {
+        Self::validate_id(&self.id)?;
         if self.revision == 0 {
             return Err(DomainError::Validation(
                 "tool revision must be positive".into(),

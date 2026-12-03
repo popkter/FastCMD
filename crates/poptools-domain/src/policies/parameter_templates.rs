@@ -412,6 +412,22 @@ pub fn render_template(
     Ok(output)
 }
 
+/// Remove saved inputs when sharing a template. Choice options are part of the
+/// parameter definition and must survive a clipboard round trip.
+pub fn strip_parameter_defaults(template: &str) -> Result<String, DomainError> {
+    let mut output = String::with_capacity(template.len());
+    let mut start = 0;
+    for token in tokenize(pattern(&TOKEN_PATTERN)?, template)? {
+        if token.definition.default.is_some() && token.definition.options.is_empty() {
+            output.push_str(&template[start..token.content.start]);
+            output.push_str(token.definition.name);
+            start = token.content.end;
+        }
+    }
+    output.push_str(&template[start..]);
+    Ok(output)
+}
+
 pub fn update_parameter_default(
     template: &str,
     param_id: &str,
