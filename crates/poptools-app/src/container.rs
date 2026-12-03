@@ -21,6 +21,8 @@ use std::{future::Future, path::Path, sync::Arc};
 
 pub struct ApplicationContainer {
     pub paths: AppPaths,
+    resources: std::path::PathBuf,
+    pub android: poptools_infra::android::AdbDeviceService,
     pub platform: Arc<dyn PlatformIntegration>,
     pub config_repo: Arc<JsonConfigRepository>,
     pub tool_registry: Arc<WorkspaceCatalog>,
@@ -42,6 +44,11 @@ pub struct ApplicationContainer {
     pub events: EventSender,
 }
 impl ApplicationContainer {
+    pub fn user_guide(&self) -> AppResult<serde_json::Value> {
+        let guide = std::fs::File::open(self.resources.join("help/guide.json"))?;
+        Ok(serde_json::from_reader(guide)?)
+    }
+
     pub fn new(paths: AppPaths, resources: &Path) -> AppResult<Self> {
         Self::with_platform(paths, resources, create_platform_integration())
     }
@@ -165,6 +172,8 @@ impl ApplicationContainer {
             |s| async move { s.shutdown().await },
         )?;
         Ok(Self {
+            resources: resources.to_owned(),
+            android: poptools_infra::android::AdbDeviceService::new(runtime_env.clone()),
             paths,
             platform,
             config_repo,

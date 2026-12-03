@@ -67,8 +67,8 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
-pub(crate) fn script_path(paths: &AppPaths, name: &str) -> PathBuf {
-    let relative = Path::new(name);
+pub(crate) fn script_path(paths: &AppPaths, name: impl AsRef<Path>) -> PathBuf {
+    let relative = name.as_ref();
     if relative.starts_with("scripts") {
         paths.data_dir().join(relative)
     } else {
@@ -82,6 +82,11 @@ impl ToolAnalysisService {
             cache: Mutex::default(),
         }
     }
+    pub fn inspect_python_script(&self, path: &Path) -> AppResult<Vec<String>> {
+        let path = script_path(&self.paths, path);
+        Ok(poptools_infra::runtime::python_doctor::PythonDoctor::inspect_file(&path)?)
+    }
+
     pub fn invalidate(&self, id: &str) {
         self.cache.lock().remove(id);
     }
@@ -143,7 +148,7 @@ impl ScriptCatalogService {
         tool.revision = 1;
         self.save(tool, false)
     }
-    pub(crate) fn resolve(&self, id: &str) -> AppResult<ToolDefinition> {
+    pub fn resolve(&self, id: &str) -> AppResult<ToolDefinition> {
         self.catalog
             .get(id)
             .ok_or_else(|| AppError::NotFound(id.into()))
@@ -288,17 +293,37 @@ impl ScriptCatalogService {
         query: &str,
         mode: Option<ToolSortMode>,
     ) -> AppResult<Vec<ToolDefinition>> {
+        self.search_sections(query, mode, false)
+    }
+
+    pub fn list_tools(
+        &self,
+        query: &str,
+        mode: Option<ToolSortMode>,
+    ) -> AppResult<Vec<ToolDefinition>> {
+        self.search_sections(query, mode, true)
+    }
+
+    fn search_sections(
+        &self,
+        query: &str,
+        mode: Option<ToolSortMode>,
+        include_presets: bool,
+    ) -> AppResult<Vec<ToolDefinition>> {
         let registry = self.catalog.registry.read();
         let m = self.config.load()?.custom_tools;
         let mode = mode.unwrap_or(m.sort_mode);
         let order: HashMap<_, _> = m.order.iter().enumerate().map(|(i, id)| (id, i)).collect();
         let query = query.trim().to_lowercase();
-        let mut tools: Vec<_> = registry
+        let (mut tools, presets): (Vec<_>, Vec<_>) = registry
             .all()
             .into_iter()
-            .filter(|t| t.section == ToolSection::Custom && matches_search(t, &query))
+            .filter(|tool| {
+                (include_presets || tool.section == ToolSection::Custom)
+                    && matches_search(tool, &query)
+            })
             .cloned()
-            .collect();
+            .partition(|tool| tool.section == ToolSection::Custom);
         tools.sort_by(|a, b| {
             let rank = match mode {
                 ToolSortMode::AddedTime => m
@@ -317,6 +342,7 @@ impl ScriptCatalogService {
             rank.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                 .then_with(|| a.id.cmp(&b.id))
         });
+        tools.extend(presets);
         Ok(tools)
     }
 }

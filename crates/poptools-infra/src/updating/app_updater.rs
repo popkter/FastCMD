@@ -39,7 +39,7 @@ pub struct ReleaseAsset {
     pub digest: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct UpdateRelease {
     pub version: String,
     pub name: String,

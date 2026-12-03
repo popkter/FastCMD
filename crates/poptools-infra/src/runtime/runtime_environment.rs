@@ -15,7 +15,8 @@ use super::{
 };
 use crate::InfraError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Executable {
     Python,
     Adb,

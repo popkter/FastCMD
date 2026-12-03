@@ -37,6 +37,11 @@ impl Default for PlaybackState {
         }
     }
 }
+#[derive(Clone, Debug, Serialize)]
+pub struct VideoState {
+    pub playlist: Playlist,
+    pub playback: PlaybackState,
+}
 pub struct ScrubCoordinator {
     decode: Arc<tokio::sync::Mutex<()>>,
     encode: Arc<tokio::sync::Mutex<()>>,
@@ -159,6 +164,13 @@ impl VideoPreviewService {
         }
         let _ = self.events.send(AppEvent::VideoStateChanged);
         Ok(v)
+    }
+    pub fn snapshot(&self) -> VideoState {
+        let state = self.state.lock();
+        VideoState {
+            playlist: state.store.data.clone(),
+            playback: state.playback.clone(),
+        }
     }
     pub fn playlist(&self) -> Playlist {
         self.state.lock().store.data.clone()

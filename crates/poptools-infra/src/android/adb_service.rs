@@ -15,7 +15,7 @@ use crate::{
     InfraError,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AdbDevice {
     pub serial: String,
     pub state: String,
@@ -58,7 +58,7 @@ fn parse_device(line: &str) -> Option<AdbDevice> {
     Some(result)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AndroidDisplay {
     pub id: u32,
     pub name: Option<String>,

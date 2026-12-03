@@ -32,6 +32,12 @@ struct State {
     finished: Option<(PathBuf, Result<(), String>)>,
     closed: bool,
 }
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RecordingStatus {
+    pub recording: bool,
+    pub capture_directory: Option<PathBuf>,
+}
+
 pub struct AndroidRecordingService {
     paths: AppPaths,
     runtime: Arc<RuntimeEnvironment>,
@@ -64,11 +70,19 @@ impl AndroidRecordingService {
         self.state.lock().active.is_some()
     }
     pub fn capture_directory(&self) -> Option<PathBuf> {
+        self.status().capture_directory
+    }
+
+    pub fn status(&self) -> RecordingStatus {
         let s = self.state.lock();
-        s.active
-            .as_ref()
-            .map(|c| c.dir.clone())
-            .or_else(|| s.finished.as_ref().map(|(dir, _)| dir.clone()))
+        RecordingStatus {
+            recording: s.active.is_some(),
+            capture_directory: s
+                .active
+                .as_ref()
+                .map(|c| c.dir.clone())
+                .or_else(|| s.finished.as_ref().map(|(dir, _)| dir.clone())),
+        }
     }
     pub fn start(&self, serial: &str) -> AppResult<()> {
         let handle =

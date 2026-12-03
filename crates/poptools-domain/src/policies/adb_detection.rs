@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::iter::Peekable;
 use std::str::Chars;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AdbAnalysis {
     pub uses_adb: bool,
     pub needs_device: bool,
