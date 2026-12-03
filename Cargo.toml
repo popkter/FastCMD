@@ -18,16 +18,20 @@ authors = ["Pop's Workbench Contributors"]
 poptools-domain = { path = "crates/poptools-domain" }
 poptools-platform = { path = "crates/poptools-platform" }
 poptools-infra = { path = "crates/poptools-infra" }
-poptools-app = { path = "crates/poptools-app" }
-
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-anyhow = "1"
 regex = "1"
+directories = "6"
+tempfile = "3"
+
+# Version and feature selections for later implementation steps. Move an entry
+# into workspace.dependencies when its first crate starts using it.
+[workspace.metadata.planned-dependencies]
+poptools-app = { path = "crates/poptools-app" }
+anyhow = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-directories = "6"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -41,7 +45,6 @@ portable-pty = "0.8"
 fs2 = "0.4"
 base64 = "0.22"
 hmac = "0.12"
-tempfile = "3"
 async-trait = "0.1"
 parking_lot = "0.12"
 pinyin = "0.10"
