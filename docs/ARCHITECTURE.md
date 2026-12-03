@@ -26,7 +26,7 @@ PopToolProjectV2/
 ├── crates/
 │   ├── poptools-domain/               # Pure Rust domain models, v1->v2 migrations, policies, traits
 │   ├── poptools-platform/             # OS abstractions (Windows / macOS): chrome, backdrop, foreground hook, process tree
-│   ├── poptools-infra/                # Atomic storage, repos, archive/plugin/runtime, PTY, ADB/scrcpy, FFmpeg video, Jira/Feishu, updater, themes
+│   ├── poptools-infra/                # Atomic storage, repos, archive/plugin/runtime, PTY, ADB/scrcpy, FFmpeg video, updater, themes
 │   └── poptools-app/                  # ApplicationContainer, LifecycleManager, OccupationCoordinator, PresetRegistry, Execution & Feature Services
 ├── src-tauri/                         # Thin Tauri v2 desktop shell, tray, multi-window manager, typed IPC commands/events
 └── frontend/                          # React 19 + TypeScript + Vite + xterm.js modular UI
@@ -41,7 +41,7 @@ frontend (React/TS)
 src-tauri (Thin Tauri v2 Shell)
    ▼
 poptools-app (Use Cases, Coordinators, Feature Services)
-   ├──► poptools-infra (Storage, Media, Runtime, PTY, Android, Integrations, Updater)
+   ├──► poptools-infra (Storage, Media, Runtime, PTY, Android, Updater)
    │       ├──► poptools-platform (Windows / macOS OS Adapters)
    │       └──► poptools-domain
    ├──► poptools-platform ──► poptools-domain
@@ -53,7 +53,7 @@ poptools-app (Use Cases, Coordinators, Feature Services)
 ## 3. Core Subsystem Contracts
 
 ### 3.1 `poptools-domain`
-- **`AppPaths`**: Immutable workspace layout (`data_dir`, `config_file`, `custom_tools_dir`, `override_tools_dir`, `scripts_dir`, `outputs_dir`, `backups_dir`, `logs_dir`, `jira_feishu_dir`, `runtime_dir`, `python_dir`, `plugins_dir`, `updates_dir`, `themes_dir`, `video_cache_dir`, `video_session_file`) + pure `ensure()`.
+- **`AppPaths`**: Immutable workspace layout (`data_dir`, `config_file`, `custom_tools_dir`, `override_tools_dir`, `scripts_dir`, `outputs_dir`, `backups_dir`, `logs_dir`, `runtime_dir`, `python_dir`, `plugins_dir`, `updates_dir`, `themes_dir`, `video_cache_dir`, `video_session_file`) + pure `ensure()`.
 - **Models**:
   - `ToolDefinition`, `ExecutorKind` (`internal`, `process`, `python`, `powershell`, `bash`, `batch`, `url`), `ParameterDefinition` (11 kinds), `AndroidDeviceMode`, legacy v1 ID/section migration.
   - `AppConfigSchema` (v2): strongly-typed sections (`appearance`, `terminal`, `floating_launcher`, `execution`, `python`, `powershell`, `bash`, `android`, `update`, `custom_tools`) + transparent v1 `config.json` migration with per-field recovery for corrupt values.
@@ -71,16 +71,15 @@ poptools-app (Use Cases, Coordinators, Feature Services)
 - **Terminal**: `PortablePtySession` (`portable-pty` wrapping Windows ConPTY / macOS PTY) + `ManagedPowerShell`.
 - **Android**: `AdbDeviceService` & `ScrcpyController` accepting explicit `RuntimeEnvironment`.
 - **Media (Video Preview)**: `VideoEngine` wrapping `ffprobe`/`ffmpeg` (and optional native decode) for metadata probing, progressive scrub proxy generation, filmstrip thumbnails, frame extraction cache with byte budget.
-- **Integrations**: Stateless `JiraClient` (TLS verified by default, explicit `allow_legacy_tls` per profile), `FeishuClient`, `JiraFeishuFormatter`, `JiraFeishuProfileStore`.
 - **Desktop & Updating**: `ThemeCatalog` (builtin + user JSON themes, `material3` fallback), `ScreenColorPicker`, `AppUpdater` (GitHub Release API, SHA-256, `PendingUpdateStore`), structured `tracing` file logging.
 
 ### 3.3 `poptools-app`
 - **`ApplicationContainer`**: Single composition root owning all long-lived services (`Arc<...>`).
 - **`LifecycleManager`**: Deterministic 4-phase shutdown (`Ui` -> `Workloads` -> `Workers` -> `Infrastructure`).
 - **`ResourceOccupationCoordinator`**: Central registry of `Arc<dyn ResourceGuard>` + per-plugin mutation lock.
-- **`PresetRegistry`**: Declarative metadata registry for presets (`preset.video_preview`, `preset.android.recording`, `preset.android.scrcpy`, `preset.colors`, `preset.jira_feishu`).
+- **`PresetRegistry`**: Declarative metadata registry for presets (`preset.video_preview`, `preset.android.recording`, `preset.android.scrcpy`, `preset.colors`).
 - **`ConsoleRingBuffer`**: Bounded per-tool & global line ring buffer (e.g., 10,000 lines max) emitting O(Δ) `ConsoleDelta` events.
-- **Feature Services**: `ScriptCatalogService`, `ExecutionCoordinator`, `TerminalSessionManager` (with OSC 7 CWD stream parser), `VideoPreviewService` (`PlaybackEngine` + `ScrubCoordinator` + `FilmstripService` + `PlaylistStore`), `AndroidRecordingService`, `JiraFeishuSyncService`, `FloatingLauncherService` (`LauncherStrategy` implementations), `WorkspaceBackupService`.
+- **Feature Services**: `ScriptCatalogService`, `ExecutionCoordinator`, `TerminalSessionManager` (with OSC 7 CWD stream parser), `VideoPreviewService` (`PlaybackEngine` + `ScrubCoordinator` + `FilmstripService` + `PlaylistStore`), `AndroidRecordingService`, `FloatingLauncherService` (`LauncherStrategy` implementations), `WorkspaceBackupService`.
 
 ### 3.4 `src-tauri` & `frontend`
 - **`src-tauri`**: Thin Tauri v2 shell exposing typed commands & events (`console://delta`, `terminal://data`, `execution://state`, `launcher://state`, `updater://state`, `video://frame`), system tray via `TrayCommandPort`, single-instance activation (`tauri-plugin-single-instance`), multi-window management (Main, Floating Launcher, Independent Script Cards).

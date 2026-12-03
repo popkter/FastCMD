@@ -65,10 +65,6 @@ impl AppPaths {
         self.data_dir.join("logs")
     }
 
-    pub fn jira_feishu_dir(&self) -> PathBuf {
-        self.data_dir.join("jira_feishu")
-    }
-
     pub fn runtime_dir(&self) -> PathBuf {
         self.data_dir.join("runtime")
     }
@@ -114,7 +110,6 @@ impl AppPaths {
             self.outputs_dir(),
             self.backups_dir(),
             self.logs_dir(),
-            self.jira_feishu_dir(),
             self.runtime_dir(),
             self.python_runtime_dir(),
             self.python_venv_dir(),

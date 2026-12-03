@@ -44,7 +44,6 @@ fn load_every_bundled_tool_and_round_trip_its_definition() -> Result<(), Box<dyn
             "preset.android.recording",
             "preset.android.scrcpy",
             "preset.colors",
-            "preset.jira_feishu",
             "preset.video_preview"
         ]
         .map(String::from)

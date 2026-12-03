@@ -51,7 +51,6 @@ fn ensure_creates_directories_and_preserves_workspace_files() -> Result<(), Box<
         (paths.outputs_dir(), "outputs"),
         (paths.backups_dir(), "backups"),
         (paths.logs_dir(), "logs"),
-        (paths.jira_feishu_dir(), "jira_feishu"),
         (paths.runtime_dir(), "runtime"),
         (paths.python_dir(), "python"),
         (paths.python_runtime_dir(), "python/runtime"),
