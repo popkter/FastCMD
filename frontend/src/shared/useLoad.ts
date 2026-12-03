@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { reportError } from '../api/tauriClient';
 
 // The key identifies the query. Ignore older responses after navigation or refresh.
@@ -13,5 +13,6 @@ export function useLoad<T>(key: string, query: () => Promise<T>, initial: T) {
       .catch(error => { if (active) reportError(error); });
     return () => { active = false; };
   }, [key, generation]);
-  return [value, () => refresh(n => n + 1)] as const;
+  const reload = useCallback(() => refresh(n => n + 1), []);
+  return [value, reload] as const;
 }

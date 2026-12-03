@@ -1,0 +1,11 @@
+.decade-pack { color-scheme: dark; color: #f5f1f4; background: #161419; }
+.decade-pack { border: 5px ridge #a02c69; padding: 9px; background: repeating-linear-gradient(120deg,#151219 0 10px,#211821 11px 14px); }
+.decade-pack button, .decade-pack select, .decade-pack input[type=search] { background: #2d222c; color: #f6e9f0; border-color: #76445e; }
+.decade-deck article { border: 1px solid #b0447b; background: linear-gradient(110deg,#4e263c,#221d25); box-shadow: 3px 3px 0 #0b090b; }
+.decade-pack .deck-face { width: 100%; justify-content: flex-start; background: transparent; border: none; text-align: left; padding: 12px; }
+.deck-stripe { width: 17px; height: 30px; background: repeating-linear-gradient(90deg,#e23890 0 3px,#23131d 3px 5px); }
+.deck-back { padding: 0 12px 12px; animation: turn-card .24s ease-out; }
+.deck-back button { margin-top: 8px; }
+@keyframes turn-card { from { transform: perspective(300px) rotateX(-65deg); opacity: .3; } }
+.decade-deck { display: grid; gap: 6px; }
+@media (prefers-reduced-motion: reduce) { .deck-back { animation: none; } }

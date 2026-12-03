@@ -18,6 +18,8 @@ interface Channels {
   'console://delta': ConsoleDelta;
   'terminal://data': Extract<AppEvent, { type: 'terminal_data' }>['payload'];
   'terminal://tabs': null;
+  'launcher://state': null;
+  'video://state': null;
   'tray://preset': PresetDescriptor;
 }
 export function subscribe<K extends keyof Channels>(channel: K, handler: (payload: Channels[K]) => void) {

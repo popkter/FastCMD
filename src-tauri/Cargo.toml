@@ -21,7 +21,7 @@ poptools-domain.workspace = true
 poptools-platform.workspace = true
 poptools-infra.workspace = true
 poptools-app.workspace = true
-tauri.workspace = true
+tauri = { workspace = true, features = ["protocol-asset"] }
 tauri-plugin-single-instance.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-opener.workspace = true

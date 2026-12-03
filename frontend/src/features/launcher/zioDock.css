@@ -1,0 +1,11 @@
+.zio-dock { color-scheme: dark; color: #f5f1f4; }
+.zio-dock { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px; background: linear-gradient(155deg,#101014,#333136 50%,#141316); border: 3px ridge #ad924f; }
+.zio-dock button, .zio-dock input[type=search], .zio-dock select { background: #242227; color: #f3e9cd; border-color: #776641; }
+.zio-dock .watch { flex: none; width: 72px; height: 72px; border-radius: 50%; border: 4px ridge #d7b867; padding: 4px; background: repeating-conic-gradient(#bd9b4f 0 2deg,#191820 2deg 30deg); }
+.watch-face { height: 88%; width: 88%; border-radius: 50%; position: relative; background: radial-gradient(#35302a,#141419); }
+.hand { position: absolute; left: 49%; bottom: 50%; width: 3px; height: 30%; background: #e5d392; transform-origin: bottom; }
+.hand-1 { height: 41%; width: 2px; }.hand-2 { height: 44%; width: 1px; background: #e88557; }
+.belt { min-width: 0; flex: 1; }.belt-cards { display: flex; overflow-x: auto; padding: 10px 2px 4px; gap: 7px; }
+.belt-cards button { flex: 0 0 106px; min-height: 66px; display: grid; text-align: left; justify-content: start; padding: 8px; transition: transform .16s; border-top: 3px solid #aa8b46; }
+.belt-cards small { color: #c4ad75; }.belt-cards button:hover, .belt-cards button:focus-visible { transform: translateY(-6px); }.belt-cards button[aria-pressed=true] { border-color: #e7cb7c; }
+@media (prefers-reduced-motion: reduce) { .belt-cards button { transition: none; } }

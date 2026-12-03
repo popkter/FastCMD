@@ -158,6 +158,8 @@ pub fn run() -> tauri::Result<()> {
             commands::presets::recording_export,
             commands::presets::recording_status,
             commands::presets::video_get_state,
+            commands::presets::video_open_source,
+            commands::presets::video_probe,
             commands::presets::video_add_files,
             commands::presets::video_select,
             commands::presets::video_remove,

@@ -49,6 +49,8 @@ export interface Commands {
   recording_export(args: { parent: string }): Promise<string>;
   recording_status(): Promise<RecordingStatus>;
   video_get_state(): Promise<VideoState>;
+  video_open_source(): Promise<string>;
+  video_probe(): Promise<void>;
   video_add_files(args: { files: string[] }): Promise<void>;
   video_select(args: { index: number }): Promise<void>;
   video_remove(args: { index: number }): Promise<void>;

@@ -1,0 +1,24 @@
+.preset-content { min-width: 0; }
+.feature-panel { padding: clamp(16px, 2vw, 28px); display: grid; gap: 16px; }
+.feature-panel .grow { flex: 1; }
+.feature-panel button { justify-self: start; }
+.feature-panel code { overflow-wrap: anywhere; }
+.color-check { border-radius: var(--pt-radius-medium); overflow: hidden; background: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0/18px 18px; }
+.color-check > div { height: 110px; }
+.color-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(185px,1fr)); gap: 12px; }
+.color-groups fieldset { border: 1px solid var(--pt-outline-variant); min-width: 0; border-radius: var(--pt-radius-small); }
+.channel { display: grid; align-items: center; grid-template-columns: 70px 1fr 32px; gap: 5px; }
+.channel output, .timecode { font-family: var(--pt-mono); font-variant-numeric: tabular-nums; }
+.video-stage { position: relative; width: 100%; aspect-ratio: 16/9; overflow: hidden; background: #121319; border-radius: var(--pt-radius-medium); }
+.video-stage canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.video-stage canvas:active { cursor: grabbing; }
+.video-stage p { position: absolute; inset: 0; display: grid; place-content: center; pointer-events: none; color: #dadbe1; }
+.video-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
+.video-tools label { max-width: 125px; }
+.video-timeline { display: grid; gap: 7px; }
+.filmstrip { position: relative; display: flex; height: 52px; background: var(--pt-surface-container-high); overflow: hidden; border-radius: 4px; }
+.filmstrip button { flex: 1; min-width: 0; padding: 0; border: 0; overflow: hidden; border-radius: 0; }
+.filmstrip img { width: 100%; height: 100%; object-fit: cover; }
+.playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--pt-primary); pointer-events: none; }
+.playlist { display: grid; gap: 6px; max-height: 180px; overflow: auto; }
+.playlist .row button:first-child { flex: 1; justify-content: space-between; overflow-wrap: anywhere; }

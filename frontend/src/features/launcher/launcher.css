@@ -1,0 +1,6 @@
+.launcher-host, .launcher-host > section { height: 100%; overflow: auto; }
+.launcher-host header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.launcher-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding-bottom: 10px; }
+.launcher-controls input[type=search] { flex: 1 1 130px; }
+.launcher-controls select { width: auto; }
+.launcher-controls button, .launcher-controls select { padding: 5px 8px; }

@@ -10,7 +10,7 @@ use poptools_infra::{
 };
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +79,30 @@ pub async fn recording_status(state: State<'_, AppState>) -> CommandResult<Recor
 #[tauri::command]
 pub async fn video_get_state(state: State<'_, AppState>) -> CommandResult<VideoState> {
     Ok(state.container.video_preview.snapshot())
+}
+
+#[tauri::command]
+pub async fn video_open_source(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> CommandResult<PathBuf> {
+    let path = state
+        .container
+        .video_preview
+        .playlist()
+        .selected
+        .ok_or_else(|| AppError::NotFound("selected video".into()))?;
+    let media = poptools_infra::media::local_video_paths(&[path])
+        .pop()
+        .ok_or_else(|| AppError::Invalid("expected a local video".into()))?;
+    app.asset_protocol_scope().allow_file(&media)?;
+    Ok(media)
+}
+
+#[tauri::command]
+pub async fn video_probe(state: State<'_, AppState>) -> CommandResult<()> {
+    state.container.video_preview.probe().await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -153,14 +177,12 @@ pub async fn video_request_filmstrip(
 #[tauri::command]
 pub async fn video_prepare_proxy(
     state: State<'_, AppState>,
+    app: AppHandle,
     height: u32,
 ) -> CommandResult<PathBuf> {
-    state
-        .container
-        .video_preview
-        .build_proxy(height)
-        .await
-        .map_err(Into::into)
+    let path = state.container.video_preview.build_proxy(height).await?;
+    app.asset_protocol_scope().allow_file(&path)?;
+    Ok(path)
 }
 
 #[tauri::command]

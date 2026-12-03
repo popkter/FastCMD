@@ -3,6 +3,12 @@ import type { AppEvent } from './types';
 export function emitPreview(event: AppEvent) {
   window.dispatchEvent(new CustomEvent('poptools://event', {detail: event}));
   switch (event.type) {
+    case 'video_state_changed':
+      window.dispatchEvent(new Event('video://state'));
+      break;
+    case 'launcher_state_changed':
+      window.dispatchEvent(new Event('launcher://state'));
+      break;
     case 'console_delta':
       window.dispatchEvent(new CustomEvent('console://delta', {detail: event.payload}));
       break;

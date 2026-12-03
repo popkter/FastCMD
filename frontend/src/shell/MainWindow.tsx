@@ -2,18 +2,22 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { FileVideo, X } from 'lucide-react';
 import { call, release, reportError, subscribe, subscribeAppEvents } from '../api/tauriClient';
 import { DialogProvider } from './dialogs';
+import { useUpdateSchedule } from '../features/settings/updateSchedule';
 import { NavigationRail, routes, type Route } from './NavigationRail';
 import { TitleBar } from './TitleBar';
 import { useVideoDrop } from './useVideoDrop';
 import CustomScriptsPage from '../features/scripts/CustomScriptsPage';
 import TerminalPage from '../features/terminal/TerminalPage';
 
-const Presets = lazy(() => import('../features/presets/PresetWorkspace'));
+const Presets = lazy(() => import('../features/presets/PresetFunctionsPage'));
 const Settings = lazy(() => import('../features/settings/SettingsPage'));
 const Launcher = lazy(() => import('../features/launcher/FloatingLauncherHost'));
 const Card = lazy(() => import('../features/scripts/ToolCardWindow'));
 function Workbench() {
+  useUpdateSchedule();
   const [route, select] = useState<Route>('custom');
+  const [visitedPresets, setVisitedPresets] = useState(false);
+  useEffect(() => { if (route === 'preset') setVisitedPresets(true); }, [route]);
   const [preset, setPreset] = useState('');
   const [compact, setCompact] = useState(() => localStorage.getItem('pt.rail') !== 'wide');
   const [update, setUpdate] = useState(false);
@@ -40,7 +44,7 @@ function Workbench() {
   }} update={update}/>
     <main className="workspace"><TerminalPage visible={route === 'terminal'}/>
       <div hidden={route !== 'custom'}><CustomScriptsPage/></div>
-      {route === 'preset' && <Presets selected={preset} select={setPreset}/>}
+      {(visitedPresets || route === 'preset') && <Presets selected={preset} select={setPreset} visible={route === 'preset'}/>}
       {route === 'settings' && <Settings/>}
     </main></div>{dragging && <div className="drop-overlay"><FileVideo size={48}/><h2>Drop videos to open in preview</h2></div>}</>;
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { call, isDesktop, release, reportError } from '../api/tauriClient';
 import { subscribeDrop } from '../api/desktop';
-const videoFile = /\.(mp4|m4v|mov|mkv|avi|webm|wmv|flv|mpeg|mpg|ts|mts|m2ts|3gp)$/i;
+import { rememberVideos } from '../api/browserVideos';
+const videoFile = /\.(mp4|m4v|mov|mkv|avi|webm|ts)$/i;
 export function useVideoDrop(onVideo: (id: string) => void) {
   const [dragging, setDragging] = useState(false);
   useEffect(() => {
@@ -22,7 +23,7 @@ export function useVideoDrop(onVideo: (id: string) => void) {
     const drop = (e: DragEvent) => {
       depth = 0; setDragging(false);
       if (!e.dataTransfer?.files.length) return;
-      e.preventDefault(); void add([...e.dataTransfer.files].map(f => f.name)).catch(reportError);
+      e.preventDefault(); void add(rememberVideos([...e.dataTransfer.files].filter(file => videoFile.test(file.name)))).catch(reportError);
     };
     window.addEventListener('dragenter', enter); window.addEventListener('dragover', over);
     window.addEventListener('dragleave', leave); window.addEventListener('drop', drop);

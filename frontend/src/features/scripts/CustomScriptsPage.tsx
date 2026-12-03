@@ -18,6 +18,10 @@ export default function CustomScriptsPage() {
   useEffect(() => { call('get_config').then(c => setMode(m => m ?? c.custom_tools.sort_mode)).catch(reportError); }, []);
   const [tools, refresh] = useLoad<ToolDefinition[]>(JSON.stringify([query, mode]), async () =>
     (await call('list_tools', {query, mode})).filter(t => t.section === 'custom'), []);
+  useEffect(() => {
+    window.addEventListener('workbench-library-changed', refresh);
+    return () => window.removeEventListener('workbench-library-changed', refresh);
+  }, [refresh]);
   const visible = tools.filter(t => !kind || t.executor.kind === kind);
   const selected = visible.find(t => t.id === id) ?? visible[0];
   function changed(tool?: ToolDefinition) {

@@ -1,3 +1,5 @@
+import { previewLauncher } from './previewLauncher';
+import { previewVideo } from './previewVideo';
 import { previewExecution } from './previewExecution';
 import type { Commands } from './commands';
 import type { JsonValue, ToolDefinition } from './types';
@@ -6,6 +8,7 @@ import { previewTerminal } from './previewTerminal';
 import { executors, newTool, previewParameters } from '../features/scripts/scriptModel';
 
 const themes = import.meta.glob<JsonValue>('../../../resources/themes/*.json', { eager: true, import: 'default' });
+const guide = import.meta.glob<JsonValue>('../../../resources/help/guide.json', {import:'default'});
 const config = () => stored('config', defaultConfig);
 const tools = () => stored('tools', samples);
 const find = (id: string) => {
@@ -22,7 +25,6 @@ function save(tool: ToolDefinition, create: boolean) {
   persist('tools', create ? [next, ...list] : list.map(t => t.id === tool.id ? next : t));
   return next;
 }
-const openCard = async ({toolId}: {toolId: string}) => { window.open('?mode=card&toolId=' + encodeURIComponent(toolId), '_blank', 'noopener'); };
 export const preview: Partial<Commands> = {
   ...previewTerminal,
   ...previewExecution(config, find),
@@ -77,8 +79,11 @@ export const preview: Partial<Commands> = {
     const base = newTool();
     return save({...base, ...raw, executor: {...base.executor, ...raw.executor}, origin: 'custom'}, true);
   },
-  open_tool_card_window: openCard, launcher_open_card: openCard,
-  launcher_get_state: async () => ({visible: true, expanded: true, pinned: false, style: config().floating_launcher.style, open_cards: [], returning_cards: [], foreground: null}),
-  video_add_files: async ({files}) => persist('videoFiles', [...stored<string[]>('videoFiles', []), ...files]),
+  ...previewLauncher,
+  ...previewVideo,
+  android_list_displays: async () => [],
+  recording_status: async () => ({recording:false,capture_directory:null}),
+  list_plugins: async () => (['python','android','powershell'] as const).map(kind => ({kind,record:null})),
+  get_user_guide: () => guide['../../../resources/help/guide.json'](),
   get_app_info: async () => ({product_name: 'Pop’s Workbench', version: '2.0.0-alpha.1', data_dir: 'Browser storage'}),
 };
