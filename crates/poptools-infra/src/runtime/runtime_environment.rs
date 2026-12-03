@@ -67,6 +67,10 @@ impl RuntimeEnvironment {
         }
     }
 
+    pub(crate) fn background_process(&self) -> &BackgroundProcess {
+        &self.runner
+    }
+
     pub fn resolve(
         &self,
         kind: Executable,

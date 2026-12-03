@@ -1,0 +1,313 @@
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+use serde_json::Value;
+use tokio::process::Command;
+
+use crate::{
+    runtime::background_process::{BackgroundProcess, OutputStream},
+    InfraError,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoMetadata {
+    pub duration_secs: f64,
+    pub fps: f64,
+    /// Display dimensions, accounting for quarter turns in stream rotation metadata.
+    pub width: u32,
+    pub height: u32,
+    pub has_audio: bool,
+    pub codec_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilmstripRequest {
+    pub video_path: PathBuf,
+    pub timestamps: Vec<f64>,
+    pub thumb_height: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ScrubProxyState {
+    #[default]
+    Idle,
+    Building,
+    Ready(PathBuf),
+    Failed(String),
+}
+
+pub fn parse_ffprobe_metadata(json: &str) -> Result<VideoMetadata, InfraError> {
+    let document: Value = serde_json::from_str(json)?;
+    let streams = document["streams"]
+        .as_array()
+        .ok_or_else(|| InfraError::Invalid("ffprobe returned no streams".into()))?;
+    // Match FFmpeg's 0:V:0 stream selection, ignoring embedded cover art.
+    let video = streams
+        .iter()
+        .find(|stream| {
+            stream["codec_type"] == "video"
+                && stream["disposition"]["attached_pic"] != 1
+                && stream["disposition"]["timed_thumbnails"] != 1
+        })
+        .ok_or_else(|| InfraError::Invalid("no playable video stream".into()))?;
+    let dimension = |key: &str| {
+        video[key]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| InfraError::Invalid(format!("invalid video {key}")))
+    };
+    let (mut width, mut height) = (dimension("width")?, dimension("height")?);
+    let rotation = video["side_data_list"]
+        .as_array()
+        .and_then(|entries| entries.iter().find_map(|entry| number(&entry["rotation"])))
+        .or_else(|| number(&video["tags"]["rotate"]));
+    if rotation.is_some_and(|degrees| (degrees.rem_euclid(180.0) - 90.0).abs() < 0.01) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let duration_secs = [&video["duration"], &document["format"]["duration"]]
+        .into_iter()
+        .filter_map(number)
+        .find(|secs| *secs > 0.0)
+        .ok_or_else(|| InfraError::Invalid("missing positive video duration".into()))?;
+    // Unknown or variable rates may be reported as 0/0. Keep the legacy
+    // preview's nominal 30 fps when neither rate is usable.
+    let fps = ["avg_frame_rate", "r_frame_rate"]
+        .iter()
+        .filter_map(|key| frame_rate(&video[key]))
+        .find(|fps| *fps < 1000.0)
+        .unwrap_or(30.0);
+    Ok(VideoMetadata {
+        duration_secs,
+        fps,
+        width,
+        height,
+        has_audio: streams.iter().any(|stream| stream["codec_type"] == "audio"),
+        codec_name: video["codec_name"].as_str().unwrap_or("unknown").into(),
+    })
+}
+
+fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|n| n.is_finite())
+}
+
+fn frame_rate(value: &Value) -> Option<f64> {
+    let rate = if let Some((num, den)) = value.as_str().and_then(|s| s.split_once('/')) {
+        num.parse::<f64>().ok()? / den.parse::<f64>().ok()?
+    } else {
+        number(value)?
+    };
+    (rate.is_finite() && rate > 0.0).then_some(rate)
+}
+
+/// Existing local files in selection order, with aliases collapsed.
+pub fn local_video_paths(candidates: &[PathBuf]) -> Vec<PathBuf> {
+    const EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts"];
+    let mut seen = HashSet::new();
+    candidates
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    EXTENSIONS
+                        .iter()
+                        .any(|supported| ext.eq_ignore_ascii_case(supported))
+                })
+                && p.is_file()
+        })
+        .filter_map(|p| fs::canonicalize(p).ok())
+        .filter(|p| seen.insert(p.clone()))
+        .collect()
+}
+
+pub struct VideoEngine {
+    ffprobe: PathBuf,
+    ffmpeg: PathBuf,
+    runner: BackgroundProcess,
+}
+
+impl VideoEngine {
+    pub fn new(
+        ffprobe: impl Into<PathBuf>,
+        ffmpeg: impl Into<PathBuf>,
+        runner: BackgroundProcess,
+    ) -> Self {
+        Self {
+            ffprobe: ffprobe.into(),
+            ffmpeg: ffmpeg.into(),
+            runner,
+        }
+    }
+
+    pub async fn probe_metadata(&self, video_path: &Path) -> Result<VideoMetadata, InfraError> {
+        let mut cmd = Command::new(&self.ffprobe);
+        cmd.args([
+            "-v",
+            "error",
+            "-show_entries",
+            concat!(
+                "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,r_frame_rate",
+                ":stream_disposition=attached_pic,timed_thumbnails:stream_tags=rotate:stream_side_data=rotation"
+            ),
+            "-of",
+            "json",
+            "-i",
+        ])
+        .arg(std::path::absolute(video_path)?);
+        let bytes = self.run(&mut cmd, Duration::from_secs(30)).await?;
+        let json = std::str::from_utf8(&bytes)
+            .map_err(|err| InfraError::Invalid(format!("invalid ffprobe output: {err}")))?;
+        parse_ffprobe_metadata(json)
+    }
+
+    /// Return a single PNG image, downscaled to fit the optional maximum height.
+    pub async fn extract_frame(
+        &self,
+        video_path: &Path,
+        timestamp_secs: f64,
+        max_height: Option<u32>,
+    ) -> Result<Vec<u8>, InfraError> {
+        if !timestamp_secs.is_finite() || timestamp_secs < 0.0 || max_height == Some(0) {
+            return Err(InfraError::Invalid(
+                "invalid frame timestamp or height".into(),
+            ));
+        }
+        let mut cmd = self.ffmpeg();
+        cmd.arg("-ss")
+            .arg(format!("{timestamp_secs:.6}"))
+            .arg("-i")
+            .arg(std::path::absolute(video_path)?)
+            .args(["-map", "0:V:0", "-frames:v", "1"]);
+        if let Some(height) = max_height {
+            cmd.arg("-vf").arg(format!("scale=-1:'min(ih,{height})'"));
+        }
+        cmd.args(["-c:v", "png", "-f", "image2pipe", "pipe:1"]);
+        let bytes = self.run(&mut cmd, Duration::from_secs(60)).await?;
+        if bytes.is_empty() {
+            return Err(InfraError::Invalid(format!(
+                "no video frame at {timestamp_secs}s"
+            )));
+        }
+        Ok(bytes)
+    }
+
+    /// Keep request order, including repeated timestamps.
+    pub async fn generate_filmstrip(
+        &self,
+        video_path: &Path,
+        timestamps: &[f64],
+        thumb_height: u32,
+    ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
+        if thumb_height == 0 {
+            return Err(InfraError::Invalid(
+                "thumbnail height must be positive".into(),
+            ));
+        }
+        let mut strip = Vec::with_capacity(timestamps.len());
+        for &timestamp in timestamps {
+            let png = self
+                .extract_frame(video_path, timestamp, Some(thumb_height))
+                .await?;
+            strip.push((timestamp, png));
+        }
+        Ok(strip)
+    }
+
+    /// Encode a video-only all-intra H.264/MP4 proxy. Publish it only after
+    /// FFmpeg completes so readers and retries never observe a partial proxy.
+    pub async fn build_scrub_proxy(
+        &self,
+        video_path: &Path,
+        output_path: &Path,
+        max_height: u32,
+    ) -> Result<(), InfraError> {
+        if max_height < 2 {
+            return Err(InfraError::Invalid(
+                "proxy height must be at least two pixels".into(),
+            ));
+        }
+        let video = fs::canonicalize(video_path)?;
+        let output = std::path::absolute(output_path)?;
+        if output.canonicalize().is_ok_and(|dest| dest == video) {
+            return Err(InfraError::Invalid(
+                "proxy destination is the input video".into(),
+            ));
+        }
+        let parent = output
+            .parent()
+            .ok_or_else(|| InfraError::Invalid("missing proxy directory".into()))?;
+        let temp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+        let mut cmd = self.ffmpeg();
+        cmd.args(["-abort_on", "empty_output", "-i"])
+            .arg(video)
+            .args(["-map", "0:V:0", "-vf"])
+            .arg(format!("scale=-2:'max(2,trunc(min(ih,{max_height})/2)*2)'"))
+            .args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-fps_mode",
+                "passthrough",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                "-y",
+            ])
+            .arg(&*temp);
+        self.run(&mut cmd, Duration::from_secs(3600)).await?;
+        if fs::metadata(&temp)?.len() == 0 {
+            return Err(InfraError::Invalid("FFmpeg produced an empty proxy".into()));
+        }
+        temp.persist(output).map_err(|err| err.error)?;
+        Ok(())
+    }
+
+    fn ffmpeg(&self) -> Command {
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-nostdin", "-v", "error"]);
+        cmd
+    }
+
+    async fn run(&self, cmd: &mut Command, limit: Duration) -> Result<Vec<u8>, InfraError> {
+        let stdout = Mutex::new(Vec::new());
+        let stderr = Mutex::new(Vec::new());
+        let status = self
+            .runner
+            .run(cmd, limit, |stream, chunk| match stream {
+                OutputStream::Stdout => stdout
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .extend_from_slice(chunk),
+                OutputStream::Stderr => {
+                    let mut log = stderr.lock().unwrap_or_else(|err| err.into_inner());
+                    let remaining = (16 * 1024usize).saturating_sub(log.len());
+                    log.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+                }
+            })
+            .await?;
+        if !status.success() {
+            let log = stderr.into_inner().unwrap_or_else(|err| err.into_inner());
+            return Err(InfraError::Invalid(format!(
+                "{} exited with {status}: {}",
+                cmd.as_std().get_program().to_string_lossy(),
+                String::from_utf8_lossy(&log).trim()
+            )));
+        }
+        Ok(stdout.into_inner().unwrap_or_else(|err| err.into_inner()))
+    }
+}

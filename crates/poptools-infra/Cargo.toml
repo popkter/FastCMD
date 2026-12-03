@@ -26,6 +26,7 @@ flate2.workspace = true
 reqwest.workspace = true
 fs2.workspace = true
 semver.workspace = true
+portable-pty.workspace = true
 
 [lints]
 workspace = true
