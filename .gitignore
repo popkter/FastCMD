@@ -33,3 +33,5 @@ change.patch
 .claude
 .bzrignore
 .test*
+
+.pytest_tmp/
