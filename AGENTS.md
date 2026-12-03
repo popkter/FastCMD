@@ -1,23 +1,29 @@
-# PopToolProjectV2 Engineering & Architecture Rules
+# PopToolProjectV2 (Rust + Tauri v2) Engineering & Architecture Rules
 
-You are building **PopToolProjectV2** (`pops-workbench-v2`), a clean-sheet v2.0 architectural rewrite of Pop's Workbench.
-Read `docs/ARCHITECTURE.md` before writing any code. Reference implementation (read-only! NEVER modify it) lives at `c:\Users\Guangyou.Yu\Documents\Code\PopToolProject`.
+You are building **PopToolProjectV2** (`pops-workbench-v2`), a clean-sheet Rust + Tauri v2 rewrite of Pop's Workbench.
+Read `docs/ARCHITECTURE.md` before writing any code.
+The legacy Python/Qt reference codebase at `c:\Users\Guangyou.Yu\Documents\Code\PopToolProject` is **STRICTLY READ-ONLY** — consult it for domain semantics, edge cases, and legacy v1 config/tool migration compatibility, never modify it.
 
-## Mandatory Architectural Constraints (Enforced by `tests/test_architecture_rules.py`)
+## Mandatory Architectural Constraints (Enforced by Cargo DAG + Architecture Fitness Tests)
 
-1. **Strict Layering**:
-   - `src/poptools/domain/`: Pure Python + Pydantic ONLY. **Zero** imports from `PySide6`, `infrastructure`, `platform`, `application`, `runners`, `viewmodels`, `ui`.
-   - `src/poptools/paths.py`: Pure immutable `AppPaths` and resource path helpers ONLY. **Zero** module-level mutable global state (`_managed_paths` is forbidden) and **zero** imports from `infrastructure`, `application`, `viewmodels`, `runners`, `platform`.
-   - `src/poptools/application/`: Use cases, feature services, coordinators, ports (`Protocol`). **Zero** imports from `PySide6.QtWidgets`, `viewmodels`, or concrete `ui` modules.
-   - `src/poptools/infrastructure/` and `src/poptools/platform/`: Technical adapters & OS integrations. **Zero** imports from `viewmodels` or concrete `application.features` (may import `domain` and `application.ports` / `platform.base`).
-   - `src/poptools/viewmodels/`: Thin Qt/QML adapters (target <= 350 lines per file, <= 35 methods per class). **Zero** imports from `PySide6.QtWidgets` (no `QFileDialog` in ViewModels — inject `DialogPort`). **Zero** circular VM-to-VM imports.
-   - `src/poptools/main.py`: Thin entry point (<= 150 lines) delegating composition to `application/bootstrap.py` (`ApplicationContainer`) and shutdown to `LifecycleManager`.
-2. **Zero Monkey-Patching**: Never attach dynamic attributes/lambdas onto objects in `bootstrap.py`. Use `ResourceOccupationCoordinator` and explicit `Protocol` ports.
-3. **Zero Global Side Effects / Safe TLS**: Never run `sys.stdout.reconfigure()`, `urllib3.disable_warnings()`, or `sys.exit()` at import time or inside library modules. TLS verification must default to enabled (`verify=True`), with legacy TLS/skip-verify only as explicit opt-in per profile.
-4. **Console Incremental Rendering**: Use `ConsoleLineModel` (`QAbstractListModel` ring buffer) + virtualized `ListView` in `ConsolePanel.qml` instead of binding full 200KB strings to `TextArea.text`.
-5. **QML Modularity & Typing**:
-   - No monolithic QML files (> 450 lines).
-   - Register backend ViewModels via `qmlRegisterSingletonInstance("PopTools.Backend", 1, 0, ...)` (plus minimal compatibility if needed).
-   - Lazy-load preset workspaces via `PresetRegistry` + `Loader` instead of eager `StackLayout`.
-6. **Code Quality**:
-   - Every step must pass `pytest`, `ruff check src tests`, and `mypy src/poptools` (using the Python 3.11 environment at `c:\Users\Guangyou.Yu\Documents\Code\PopToolProject\.venv\Scripts\python.exe` or local `.venv`).
+1. **Strict Cargo Workspace Layering**:
+   - `crates/poptools-domain`: Pure Rust domain crate (`serde`, `serde_json`, `regex`, `thiserror`, `uuid`, `chrono` only). **ZERO** async runtime (`tokio`), **ZERO** `tauri`, **ZERO** Win32/OS syscalls, **ZERO** global mutable state (`static mut` / global `OnceLock` path singletons).
+   - `crates/poptools-platform`: OS platform abstraction (`windows` / `macos`). Depends ONLY on `poptools-domain`. Encapsulates Win32 `SetWinEventHook`, DWM backdrop/titlebar, process tree termination, and card window placement.
+   - `crates/poptools-infra`: Technical adapters (atomic JSON storage, config/tool repositories, archive installer with zip-slip & SHA-256/512 verification, plugin service with cross-process locks, runtime environment, Python Doctor, portable PTY, ADB/scrcpy, FFmpeg video media/scrub/proxy, safe TLS Jira/Feishu clients, updater, theme catalog). Depends ONLY on `poptools-domain` + `poptools-platform`.
+   - `crates/poptools-app`: Application use cases, coordinators (`ApplicationContainer`, `LifecycleManager`, `ResourceOccupationCoordinator`, `PresetRegistry`, `WorkspaceBackupService`, `ConsoleRingBuffer`, `ExecutionCoordinator`), and feature services (`scripts`, `terminal`, `video_preview`, `recording`, `jira_feishu`, `floating_launcher` with `LauncherStrategy`). Depends on `domain` + `platform` + `infra`. **ZERO** `tauri` imports.
+   - `src-tauri`: Thin Tauri v2 desktop shell (`main.rs` <= 80 LOC, thin `#[tauri::command]` adapters delegating immediately to `poptools-app`, tray implementing `TrayCommandPort`, multi-window manager).
+   - `frontend`: Modular React 19 + TypeScript + Vite UI. No monolithic components (> 450 LOC), typed IPC layer (`src/api/`), virtualized incremental `ConsolePanel`, lazy-loaded `PresetWorkspace` via `PresetRegistry`, strategy-based `FloatingLauncher`.
+
+2. **Safety & Cleanliness Rules**:
+   - **Zero** `std::process::exit()` inside library crates (`crates/*`).
+   - **Zero** global mutable path singletons (`AppPaths` is immutable and injected explicitly).
+   - **Safe TLS by default**: Jira/Feishu HTTP clients MUST enforce certificate verification by default; legacy/self-signed TLS is strictly opt-in per profile (`allow_legacy_tls: bool = false`).
+   - **Bounded memory & O(Δ) console**: Console output uses a bounded ring buffer emitting incremental line deltas (`ConsoleDelta`) rather than re-sending 200KB strings.
+   - **No monkey-patching / implicit callbacks**: Cross-cutting plugin mutation locks and resource occupation checks use explicit `ResourceGuard` trait objects registered in `ResourceOccupationCoordinator`.
+
+3. **Quality Gate (Required on Every Step)**:
+   - `cargo fmt --all -- --check`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo test --workspace`
+   - (For frontend steps) `npm run typecheck`, `npm run test`, `npm run build`
+   - Do NOT run `git commit` — leave changes uncommitted so the architect can review the diff.
