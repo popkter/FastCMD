@@ -81,6 +81,16 @@ fn app_crate_does_not_depend_on_tauri() -> io::Result<()> {
         !manifest.contains("tauri"),
         "poptools-app must remain independent of Tauri UI crate"
     );
+    for file in collect_rs_files(&workspace_root().join("crates/poptools-app/src")) {
+        let source = fs::read_to_string(&file)?;
+        for forbidden in ["tauri::", "extern crate tauri", ".unwrap()", ".expect("] {
+            assert!(
+                !source.contains(forbidden),
+                "{} contains {forbidden}",
+                file.display()
+            );
+        }
+    }
     Ok(())
 }
 

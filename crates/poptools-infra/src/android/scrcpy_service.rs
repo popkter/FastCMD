@@ -76,40 +76,7 @@ impl ScrcpyController {
         if self.child.is_some() {
             return Err(InfraError::Busy("scrcpy is already running".into()));
         }
-        if options.serial.trim().is_empty() {
-            return Err(InfraError::Invalid("missing Android device serial".into()));
-        }
-        let adb = self.runtime.resolve(Executable::Adb, config)?;
-        let scrcpy = self.runtime.resolve(Executable::Scrcpy, config)?;
-        let dir = scrcpy
-            .parent()
-            .ok_or_else(|| InfraError::Invalid("missing scrcpy directory".into()))?;
-        let server = server_path(dir)?;
-        let mut dirs = vec![dir.to_owned()];
-        if let Some(adb_dir) = adb.parent().filter(|adb_dir| *adb_dir != dir) {
-            dirs.push(adb_dir.to_owned());
-        }
-        if let Some(inherited) = env::var_os("PATH") {
-            dirs.extend(env::split_paths(&inherited));
-        }
-        let path = env::join_paths(dirs)
-            .map_err(|err| InfraError::Invalid(format!("invalid scrcpy PATH: {err}")))?;
-        let mut cmd = Command::new(scrcpy);
-        cmd.args(options.arguments())
-            .env("ADB", adb)
-            .env("SCRCPY_SERVER_PATH", server)
-            .env("PATH", path)
-            .stdin(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        let mut cmd = scrcpy_command(&self.runtime, config, options)?;
         let child = cmd.spawn()?;
         let id = child.id();
         self.child = Some(child);
@@ -141,6 +108,48 @@ impl ScrcpyController {
         self.child = None;
         Ok(tree_result?)
     }
+}
+
+pub fn scrcpy_command(
+    runtime: &RuntimeEnvironment,
+    config: &AppConfigSchema,
+    options: &ScrcpyLaunchOptions,
+) -> Result<Command, InfraError> {
+    if options.serial.trim().is_empty() {
+        return Err(InfraError::Invalid("missing Android device serial".into()));
+    }
+    let adb = runtime.resolve(Executable::Adb, config)?;
+    let scrcpy = runtime.resolve(Executable::Scrcpy, config)?;
+    let dir = scrcpy
+        .parent()
+        .ok_or_else(|| InfraError::Invalid("missing scrcpy directory".into()))?;
+    let server = server_path(dir)?;
+    let mut dirs = vec![dir.to_owned()];
+    if let Some(adb_dir) = adb.parent().filter(|adb_dir| *adb_dir != dir) {
+        dirs.push(adb_dir.to_owned());
+    }
+    if let Some(inherited) = env::var_os("PATH") {
+        dirs.extend(env::split_paths(&inherited));
+    }
+    let path = env::join_paths(dirs)
+        .map_err(|err| InfraError::Invalid(format!("invalid scrcpy PATH: {err}")))?;
+    let mut cmd = Command::new(scrcpy);
+    cmd.args(options.arguments())
+        .env("ADB", adb)
+        .env("SCRCPY_SERVER_PATH", server)
+        .env("PATH", path)
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    Ok(cmd)
 }
 
 fn server_path(bin_dir: &Path) -> Result<PathBuf, InfraError> {

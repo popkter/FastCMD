@@ -10,6 +10,10 @@ pub struct ForegroundWindowInfo {
 }
 
 pub trait ProcessTerminator: Send + Sync {
+    /// Request an orderly exit, allowing recorders to write their container trailer.
+    fn request_close(&self, _pid: u32) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("graceful process close"))
+    }
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError>;
 }
 

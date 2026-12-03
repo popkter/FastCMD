@@ -66,6 +66,8 @@ impl TerminalTabSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalGroupSpec {
+    #[serde(default)]
+    pub collapsed: bool,
     #[serde(default, deserialize_with = "title")]
     pub title: String,
     #[serde(default = "slate", deserialize_with = "color")]
@@ -77,6 +79,7 @@ pub struct TerminalGroupSpec {
 impl Default for TerminalGroupSpec {
     fn default() -> Self {
         Self {
+            collapsed: false,
             title: String::new(),
             color: slate(),
             tabs: Vec::new(),
@@ -103,10 +106,8 @@ impl TerminalGroupSpec {
                 }
             })
             .collect::<Vec<_>>();
-        if tabs.is_empty() {
-            return None;
-        }
         Some(Self {
+            collapsed: group["collapsed"].as_bool().unwrap_or(false),
             title: short_title(group["title"].as_str().unwrap_or("")),
             color: group_color(&group["color"]),
             tabs,

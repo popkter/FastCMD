@@ -36,6 +36,12 @@ impl BackgroundProcess {
         time_limit: Duration,
         on_output: impl Fn(OutputStream, &[u8]) + Send + Sync,
     ) -> Result<ExitStatus, InfraError> {
+        self.spawn(command)?
+            .wait_until(time_limit, on_output, std::future::pending())
+            .await
+    }
+
+    pub fn spawn(&self, command: &mut Command) -> Result<RunningProcess, InfraError> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -45,7 +51,27 @@ impl BackgroundProcess {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        Ok(RunningProcess {
+            child: command.spawn()?,
+            terminator: self.terminator.clone(),
+        })
+    }
+}
+
+pub struct RunningProcess {
+    child: tokio::process::Child,
+    terminator: Arc<dyn ProcessTerminator>,
+}
+
+impl RunningProcess {
+    /// Both timeout and cancellation terminate descendants before reaping the root.
+    pub async fn wait_until(
+        self,
+        time_limit: Duration,
+        on_output: impl Fn(OutputStream, &[u8]) + Send + Sync,
+        cancelled: impl std::future::Future<Output = ()> + Send,
+    ) -> Result<ExitStatus, InfraError> {
+        let mut child = self.child;
         let stdout = child
             .stdout
             .take()
@@ -55,7 +81,7 @@ impl BackgroundProcess {
             .take()
             .ok_or_else(|| io::Error::other("stderr pipe unavailable"))?;
 
-        let result = timeout(time_limit, async {
+        let completion = timeout(time_limit, async {
             // Keep the root's process handle/PID until both pipes close. A descendant
             // may inherit either pipe and keep it open after the root has exited.
             tokio::try_join!(
@@ -63,12 +89,14 @@ impl BackgroundProcess {
                 drain(stderr, OutputStream::Stderr, &on_output)
             )?;
             child.wait().await
-        })
-        .await;
-        let error = match result {
-            Ok(Ok(status)) => return Ok(status),
-            Ok(Err(error)) => InfraError::from(error),
-            Err(_) => InfraError::Timeout,
+        });
+        let error = tokio::select! {
+            _ = cancelled => InfraError::Io(io::Error::new(io::ErrorKind::Interrupted, "process stopped")),
+            result = completion => match result {
+                Ok(Ok(status)) => return Ok(status),
+                Ok(Err(error)) => InfraError::from(error),
+                Err(_) => InfraError::Timeout,
+            }
         };
 
         if let Some(pid) = child.id() {

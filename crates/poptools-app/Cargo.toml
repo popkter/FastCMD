@@ -11,5 +11,18 @@ poptools-domain.workspace = true
 poptools-platform.workspace = true
 poptools-infra.workspace = true
 
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+pinyin.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

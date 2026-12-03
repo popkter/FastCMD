@@ -1,6 +1,33 @@
-//! Application coordinators, composition root, lifecycle manager, and feature services.
+//! Desktop-independent application services for Pop's Workbench.
+pub mod backup_service;
+pub mod console_buffer;
+pub mod container;
+pub mod error;
+pub mod events;
+pub mod execution;
+pub mod features;
+pub mod lifecycle;
+pub mod occupation;
+pub mod plugins;
+pub mod preset_registry;
+pub mod updater;
+mod utf8;
 
-// Keep the architecture's compile-time dependency edges in the scaffold.
-use poptools_domain as _;
-use poptools_infra as _;
-use poptools_platform as _;
+pub use backup_service::WorkspaceBackupService;
+pub use console_buffer::{ConsoleDelta, ConsoleLine, ConsoleRingBuffer};
+pub use container::ApplicationContainer;
+pub use error::{AppError, AppResult};
+pub use events::{AppEvent, EventSender};
+pub use execution::ExecutionCoordinator;
+pub use features::{
+    floating_launcher::FloatingLauncherService,
+    recording::AndroidRecordingService,
+    scripts::{ScriptCatalogService, ToolAnalysisService},
+    terminal::TerminalSessionManager,
+    video_preview::VideoPreviewService,
+};
+pub use lifecycle::{LifecycleManager, ShutdownHook, ShutdownPhase};
+pub use occupation::{MutationGuard, ResourceOccupationCoordinator};
+pub use plugins::ManagedPluginService;
+pub use preset_registry::{PresetDescriptor, PresetRegistry};
+pub use updater::UpdateService;

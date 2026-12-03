@@ -9,6 +9,19 @@ use std::process::Command;
 pub(crate) struct UnixDesktop;
 
 impl ProcessTerminator for UnixDesktop {
+    fn request_close(&self, pid: u32) -> Result<(), PlatformError> {
+        validate_process(pid)?;
+        let status = Command::new("kill")
+            .arg("-INT")
+            .arg(pid.to_string())
+            .status()?;
+        if !status.success() {
+            return Err(PlatformError::Operation(format!(
+                "interrupt pid {pid}: {status}"
+            )));
+        }
+        Ok(())
+    }
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError> {
         validate_process(pid)?;
         // ps accepts these POSIX column specifiers on both macOS and Linux. Walk

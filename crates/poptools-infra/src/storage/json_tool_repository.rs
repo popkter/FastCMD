@@ -23,6 +23,16 @@ impl JsonToolRepository {
         }
     }
 
+    /// Serialize application operations spanning tools, scripts and config across
+    /// workspace instances. The lock stays outside the replaceable tools tree.
+    pub fn lock_workspace(&self) -> io::Result<fs::File> {
+        lock_directory(self.paths.data_dir(), ".workspace.lock")
+    }
+
+    pub fn contains_custom_file(&self, id: &str) -> Result<bool, DomainError> {
+        Ok(Self::target(self.paths.custom_tools_dir(), id)?.try_exists()?)
+    }
+
     fn remove(&self, path: &Path, reason: &str) -> Result<bool, InfraError> {
         if self.files.backup(path, reason)?.is_none() {
             return Ok(false);

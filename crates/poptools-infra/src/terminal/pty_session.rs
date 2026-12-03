@@ -26,7 +26,7 @@ enum Request {
 pub struct PortablePtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     requests: control::Sender<Request>,
-    stop_output: Option<oneshot::Sender<()>>,
+    stop_output: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl PortablePtySession {
@@ -91,7 +91,7 @@ impl PortablePtySession {
             Self {
                 writer: Mutex::new(writer),
                 requests,
-                stop_output: Some(stop_output),
+                stop_output: Mutex::new(Some(stop_output)),
             },
             chunks,
             exit,
@@ -118,6 +118,16 @@ impl PortablePtySession {
         Ok(())
     }
 
+    /// Drain the output pipe independently of consumers before reaping the PTY.
+    /// This also releases a child while concurrent writers still own a session handle.
+    pub fn close(&self) -> Result<(), InfraError> {
+        self.stop_output
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        self.kill()
+    }
+
     pub fn kill(&self) -> Result<(), InfraError> {
         let (reply, result) = control::channel();
         if self.requests.send(Request::Kill(reply)).is_ok() {
@@ -132,8 +142,7 @@ impl PortablePtySession {
 
 impl Drop for PortablePtySession {
     fn drop(&mut self) {
-        drop(self.stop_output.take());
-        let _ = self.kill();
+        let _ = self.close();
     }
 }
 

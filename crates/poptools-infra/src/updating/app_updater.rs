@@ -173,6 +173,15 @@ impl AppUpdater {
         release: &UpdateRelease,
         store: &PendingUpdateStore,
     ) -> Result<PathBuf, InfraError> {
+        self.stage_with_progress(release, store, |_, _| {}).await
+    }
+
+    pub async fn stage_with_progress(
+        &self,
+        release: &UpdateRelease,
+        store: &PendingUpdateStore,
+        progress: impl Fn(u64, u64) + Send + Sync,
+    ) -> Result<PathBuf, InfraError> {
         let sha256 = release
             .sha256
             .as_deref()
@@ -202,6 +211,7 @@ impl AppUpdater {
                 return Err(InfraError::Invalid("update exceeds expected size".into()));
             }
             output.write_all(&chunk).await?;
+            progress(received, record.size);
         }
         output.flush().await?;
         output.sync_all().await?;

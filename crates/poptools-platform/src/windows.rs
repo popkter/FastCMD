@@ -34,6 +34,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub(crate) struct WindowsDesktop;
 
 impl ProcessTerminator for WindowsDesktop {
+    fn request_close(&self, pid: u32) -> Result<(), PlatformError> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, PostMessageW, WM_CLOSE};
+        validate_process(pid)?;
+        unsafe extern "system" fn close_window(hwnd: HWND, target: isize) -> i32 {
+            let mut owner = 0;
+            // SAFETY: EnumWindows supplies a window handle and owner is writable.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                if owner == target as u32 {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+            1
+        }
+        // SAFETY: the callback uses only the integer PID passed as context.
+        if unsafe { EnumWindows(Some(close_window), pid as isize) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError> {
         validate_process(pid)?;
         let Err(error) = taskkill(pid) else {

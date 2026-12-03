@@ -1,0 +1,325 @@
+use crate::{AppError, AppEvent, AppResult, EventSender, ResourceOccupationCoordinator};
+use parking_lot::Mutex;
+use poptools_domain::{AppPaths, ConfigRepository, PluginKind, ResourceGuard, ResourceKind};
+use poptools_infra::{
+    android::{scrcpy_service::scrcpy_command, ScrcpyLaunchOptions},
+    runtime::runtime_environment::{Executable, RuntimeEnvironment},
+    storage::config_repository::JsonConfigRepository,
+};
+use poptools_platform::ProcessTerminator;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+use tokio::{
+    process::{Child, Command},
+    sync::{oneshot, watch},
+    time::timeout,
+};
+use uuid::Uuid;
+
+struct Capture {
+    dir: PathBuf,
+    stop: Option<oneshot::Sender<()>>,
+    done: watch::Receiver<bool>,
+}
+#[derive(Default)]
+struct State {
+    active: Option<Capture>,
+    finished: Option<(PathBuf, Result<(), String>)>,
+    closed: bool,
+}
+pub struct AndroidRecordingService {
+    paths: AppPaths,
+    runtime: Arc<RuntimeEnvironment>,
+    config: Arc<JsonConfigRepository>,
+    terminator: Arc<dyn ProcessTerminator>,
+    occupation: Weak<ResourceOccupationCoordinator>,
+    events: EventSender,
+    state: Arc<Mutex<State>>,
+}
+impl AndroidRecordingService {
+    pub fn new(
+        paths: AppPaths,
+        runtime: Arc<RuntimeEnvironment>,
+        config: Arc<JsonConfigRepository>,
+        terminator: Arc<dyn ProcessTerminator>,
+        occupation: Weak<ResourceOccupationCoordinator>,
+        events: EventSender,
+    ) -> Self {
+        Self {
+            paths,
+            runtime,
+            config,
+            terminator,
+            occupation,
+            events,
+            state: Default::default(),
+        }
+    }
+    pub fn recording(&self) -> bool {
+        self.state.lock().active.is_some()
+    }
+    pub fn capture_directory(&self) -> Option<PathBuf> {
+        let s = self.state.lock();
+        s.active
+            .as_ref()
+            .map(|c| c.dir.clone())
+            .or_else(|| s.finished.as_ref().map(|(dir, _)| dir.clone()))
+    }
+    pub fn start(&self, serial: &str) -> AppResult<()> {
+        let handle =
+            tokio::runtime::Handle::try_current().map_err(|e| AppError::Invalid(e.to_string()))?;
+        let occupation = self.occupation.upgrade().ok_or(AppError::Closed)?;
+        occupation.admit(&[PluginKind::Android], || self.launch(serial, &handle))
+    }
+
+    fn launch(&self, serial: &str, handle: &tokio::runtime::Handle) -> AppResult<()> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err(AppError::Closed);
+        }
+        if state.active.is_some() || state.finished.is_some() {
+            return Err(AppError::Busy(
+                "finish or discard the previous capture".into(),
+            ));
+        }
+        let config = self.config.load()?;
+        let dir = self
+            .paths
+            .outputs_dir()
+            .join(format!("recording-{}", Uuid::new_v4()));
+        let options = ScrcpyLaunchOptions {
+            serial: serial.into(),
+            record_path: Some(dir.join("recording.mp4")),
+            audio_source: Some("voice-performance".into()),
+            no_control: true,
+            no_audio_playback: true,
+            ..Default::default()
+        };
+        let video = Command::from(scrcpy_command(&self.runtime, &config, &options)?);
+        let adb = self.runtime.resolve(Executable::Adb, &config)?;
+        fs::create_dir(&dir)?;
+        let (video, log) = match spawn_capture(video, &adb, serial, &dir) {
+            Ok(children) => children,
+            Err(err) => {
+                if let Err(error) = fs::remove_dir_all(&dir) {
+                    tracing::warn!(%error,"could not remove failed capture");
+                }
+                return Err(err);
+            }
+        };
+        let (stop, stopped) = oneshot::channel();
+        let (finished, done) = watch::channel(false);
+        state.active = Some(Capture {
+            dir: dir.clone(),
+            stop: Some(stop),
+            done,
+        });
+        let state = self.state.clone();
+        let events = self.events.clone();
+        let terminator = self.terminator.clone();
+        emit(&events, true, false, "recording");
+        handle.spawn(async move {
+            let result = supervise(video, log, stopped, &*terminator, &dir)
+                .await
+                .map_err(|e| e.to_string());
+            let mut state = state.lock();
+            state.active = None;
+            emit(
+                &events,
+                false,
+                false,
+                result
+                    .as_ref()
+                    .err()
+                    .map_or("ready to export", String::as_str),
+            );
+            state.finished = Some((dir, result));
+            finished.send_replace(true);
+        });
+        Ok(())
+    }
+    pub async fn stop(&self) -> AppResult<PathBuf> {
+        let done = self.state.lock().active.as_mut().map(|c| {
+            if let Some(stop) = c.stop.take() {
+                let _ = stop.send(());
+            }
+            c.done.clone()
+        });
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|d| *d).await;
+        }
+        match self.state.lock().finished.as_ref() {
+            Some((dir, Ok(()))) => Ok(dir.clone()),
+            Some((_, Err(e))) => Err(AppError::Invalid(e.clone())),
+            None => Err(AppError::NotFound("capture".into())),
+        }
+    }
+    /// Publish the two files together. Retain the capture on a failed export for retry.
+    pub fn export(&self, parent: &Path) -> AppResult<PathBuf> {
+        let mut s = self.state.lock();
+        let (dir, result) = s
+            .finished
+            .as_ref()
+            .ok_or_else(|| AppError::NotFound("completed capture".into()))?;
+        if let Err(e) = result {
+            return Err(AppError::Invalid(e.clone()));
+        }
+        fs::create_dir_all(parent)?;
+        if parent.canonicalize()?.starts_with(dir.canonicalize()?) {
+            return Err(AppError::Invalid("export folder is inside capture".into()));
+        }
+        let dest = parent.join(format!("capture-{}", Uuid::new_v4()));
+        let stage = parent.join(format!(".export-{}", Uuid::new_v4()));
+        fs::create_dir(&stage)?;
+        emit(&self.events, false, true, "exporting");
+        let copied = (|| -> std::io::Result<()> {
+            for name in ["recording.mp4", "logcat.txt"] {
+                fs::copy(dir.join(name), stage.join(name))?;
+            }
+            fs::rename(&stage, &dest)
+        })();
+        if let Err(e) = copied {
+            let _ = fs::remove_dir_all(stage);
+            emit(&self.events, false, false, &e.to_string());
+            return Err(e.into());
+        }
+        if let Err(error) = fs::remove_dir_all(dir) {
+            tracing::warn!(%error,"could not remove exported capture");
+        }
+        s.finished = None;
+        emit(&self.events, false, false, "exported");
+        Ok(dest)
+    }
+    pub fn discard(&self) -> AppResult<()> {
+        let mut s = self.state.lock();
+        if s.active.is_some() {
+            return Err(AppError::Busy("recording".into()));
+        }
+        if let Some((dir, _)) = &s.finished {
+            fs::remove_dir_all(dir)?;
+        }
+        s.finished = None;
+        emit(&self.events, false, false, "discarded");
+        Ok(())
+    }
+    pub(crate) async fn shutdown(&self) {
+        self.state.lock().closed = true;
+        if self.recording() {
+            let _ = self.stop().await;
+        }
+    }
+}
+fn emit(events: &EventSender, recording: bool, exporting: bool, message: &str) {
+    let _ = events.send(AppEvent::RecordingStateChanged {
+        recording,
+        exporting,
+        message: message.into(),
+    });
+}
+fn spawn_capture(
+    mut video: Command,
+    adb: &Path,
+    serial: &str,
+    dir: &Path,
+) -> AppResult<(Child, Child)> {
+    let mut log = Command::new(adb);
+    log.args(["-s", serial, "logcat", "-v", "threadtime"])
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(dir.join("logcat.txt"))?)
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    log.creation_flags(0x0800_0000);
+    video
+        .args([
+            "--audio-codec=aac",
+            "--window-x=-32000",
+            "--window-y=-32000",
+        ])
+        .stderr(fs::File::create(dir.join("scrcpy.log"))?)
+        .stdout(Stdio::null())
+        .kill_on_drop(true);
+    let log = log.spawn()?;
+    Ok((video.spawn()?, log))
+}
+
+async fn supervise(
+    mut video: Child,
+    mut log: Child,
+    stopped: oneshot::Receiver<()>,
+    terminator: &dyn ProcessTerminator,
+    dir: &Path,
+) -> AppResult<()> {
+    let status = tokio::select! {
+        result=video.wait()=>result.map_err(AppError::from),
+        result=log.wait()=>{
+            let _=finish_video(&mut video,terminator).await;
+            Err(AppError::Invalid(format!("logcat ended during recording: {}",result?)))
+        }
+        _=stopped=>finish_video(&mut video,terminator).await,
+    };
+    // Local stdout redirection avoids a second pull from a disconnected device.
+    // Terminate the process tree so shim/wrapper child processes release logcat.txt.
+    if let Some(pid) = log.id() {
+        if let Err(error) = terminator.terminate_tree(pid) {
+            tracing::debug!(%error, "could not terminate logcat process tree");
+        }
+    }
+    if let Err(error) = log.kill().await {
+        tracing::debug!(%error, "logcat already stopped");
+    }
+    let status = status?;
+    if !status.success() || fs::metadata(dir.join("recording.mp4"))?.len() == 0 {
+        return Err(AppError::Invalid(format!(
+            "scrcpy capture failed ({status})"
+        )));
+    }
+    Ok(())
+}
+
+async fn finish_video(
+    child: &mut Child,
+    terminator: &dyn ProcessTerminator,
+) -> AppResult<std::process::ExitStatus> {
+    // The window may still be starting when stop is requested. Give scrcpy time
+    // to flush its muxer and reap the process before releasing the Android guard.
+    for _ in 0..8 {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if let Some(pid) = child.id() {
+            let _ = terminator.request_close(pid);
+        }
+        if let Ok(status) = timeout(Duration::from_secs(1), child.wait()).await {
+            return Ok(status?);
+        }
+    }
+    if let Some(pid) = child.id() {
+        let _ = terminator.terminate_tree(pid);
+    }
+    child.kill().await?;
+    Err(AppError::Invalid(
+        "scrcpy failed to finalize the recording".into(),
+    ))
+}
+impl ResourceGuard for AndroidRecordingService {
+    fn occupation_reason(&self, resource: &ResourceKind) -> Option<String> {
+        (*resource == ResourceKind::Plugin(PluginKind::Android) && self.recording())
+            .then(|| "Android recording is active".into())
+    }
+}
+
+impl Drop for AndroidRecordingService {
+    fn drop(&mut self) {
+        if let Some(capture) = self.state.lock().active.as_mut() {
+            if let Some(stop) = capture.stop.take() {
+                let _ = stop.send(());
+            }
+        }
+    }
+}

@@ -37,18 +37,18 @@ fs2 = "0.4"
 semver = "1"
 windows-sys = "0.61"
 portable-pty = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"
+pinyin = "0.10"
 
 # Version and feature selections for later implementation steps. Move an entry
 # into workspace.dependencies when its first crate starts using it.
 [workspace.metadata.planned-dependencies]
 poptools-app = { path = "crates/poptools-app" }
 anyhow = "1"
-uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
 async-trait = "0.1"
-parking_lot = "0.12"
-pinyin = "0.10"
 sysinfo = "0.33"
 
 [workspace.lints.clippy]
