@@ -1,0 +1,20 @@
+:root {
+  --pt-primary: #4543c7;
+  --pt-primary-foreground: #fff;
+  --pt-surface: #fcf9ff;
+  --pt-surface-container: #f2eff8;
+  --pt-outline-variant: #e2dee7;
+  --pt-text-primary: #1d1b20;
+  --pt-text-secondary: #67636c;
+  --pt-radius-small: 8px;
+  --pt-radius-medium: 12px;
+  --pt-font: 'Segoe UI', Roboto, sans-serif;
+  --pt-mono: 'Cascadia Code', Consolas, monospace;
+}
+.pt-glass .glass-surface, .pt-glass dialog {
+  background: var(--pt-surface-container-low);
+  backdrop-filter: blur(26px) saturate(1.3);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--pt-primary-foreground) 35%, transparent);
+}
+.pt-glass body { background: radial-gradient(at 95% 12%, var(--pt-primary-container), transparent 65%), var(--pt-workspace-background); }
+
