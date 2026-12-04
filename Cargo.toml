@@ -5,6 +5,7 @@ members = [
   "crates/poptools-platform",
   "crates/poptools-infra",
   "crates/poptools-app",
+  "crates/poptools-ffi",
   "src-tauri",
 ]
 

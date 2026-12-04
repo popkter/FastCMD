@@ -2873,6 +2873,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "poptools-ffi"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "base64 0.22.1",
+ "parking_lot",
+ "poptools-app",
+ "poptools-domain",
+ "poptools-infra",
+ "poptools-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "poptools-infra"
 version = "2.0.0-alpha.1"
 dependencies = [

@@ -1,0 +1,30 @@
+[package]
+name = "poptools-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "poptools_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+poptools-domain.workspace = true
+poptools-platform.workspace = true
+poptools-infra.workspace = true
+poptools-app.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+parking_lot.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
