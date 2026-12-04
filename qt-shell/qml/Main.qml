@@ -353,8 +353,8 @@ ApplicationWindow {
         function onPythonDoctorWarning(message) {
             window.preparePythonDoctorDialog(function (dialog) {
                 dialog.message = message
+                dialog.packageNames = ""
                 dialog.installStatus = ""
-                dialog.installing = false
                 dialog.open()
             })
         }
@@ -367,7 +367,6 @@ ApplicationWindow {
 
         function onPythonDependencyInstallFinished(success, message) {
             window.preparePythonDoctorDialog(function (dialog) {
-                dialog.installing = false
                 dialog.installStatus = message
                 if (success)
                     dialog.close()

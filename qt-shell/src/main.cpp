@@ -166,6 +166,7 @@ int main(int argc, char *argv[]) {
         floatingController.shutdown();
         videoPreviewController.shutdown();
         developerConsoleController.shutdown();
+        pluginController.shutdown();
         updateController.shutdown();
         systemBackdropController.shutdown();
         bridge.shutdown();

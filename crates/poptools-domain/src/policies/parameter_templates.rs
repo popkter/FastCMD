@@ -1,7 +1,7 @@
 //! Script metadata, placeholder defaults and substitution. Byte ranges refer to
 //! the original UTF-8 script so edits preserve its whitespace and line endings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -380,11 +380,18 @@ pub fn render_template(
     template: &str,
     values: &HashMap<String, Value>,
 ) -> Result<String, DomainError> {
+    let params = synchronize_parameters(&[template], &[])?;
+    render_template_with_parameters(template, values, &params)
+}
+
+/// Render one part of a command using definitions resolved across all its parts.
+pub fn render_template_with_parameters(
+    template: &str,
+    values: &HashMap<String, Value>,
+    parameters: &[ParameterDefinition],
+) -> Result<String, DomainError> {
     let tokens = tokenize(pattern(&TOKEN_PATTERN)?, template)?;
-    let params: HashMap<_, _> = parameters(&tokens, &[])?
-        .into_iter()
-        .map(|p| (p.id.clone(), p))
-        .collect();
+    let params: HashMap<_, _> = parameters.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut output = String::with_capacity(template.len());
     let mut start = 0;
     for token in tokens {
@@ -410,6 +417,62 @@ pub fn render_template(
     }
     output.push_str(&template[start..]);
     Ok(output)
+}
+
+/// Rewrite definitions across command, arguments and other executor templates.
+/// Bare references to a definition in another part remain references.
+pub fn rewrite_parameter_defaults(
+    templates: &[&str],
+    values: &BTreeMap<String, String>,
+) -> Result<Vec<String>, DomainError> {
+    let pattern = pattern(&TOKEN_PATTERN)?;
+    let groups = templates
+        .iter()
+        .map(|template| tokenize(pattern, template))
+        .collect::<Result<Vec<_>, _>>()?;
+    let defined: HashSet<_> = groups
+        .iter()
+        .flatten()
+        .filter(|token| token.alias.is_some() || !token.definition.bare())
+        .map(Token::id)
+        .collect();
+    templates
+        .iter()
+        .zip(&groups)
+        .map(|(template, tokens)| {
+            let mut output = String::with_capacity(template.len());
+            let mut start = 0;
+            for token in tokens {
+                let Some(value) = values.get(token.id()) else {
+                    continue;
+                };
+                if defined.contains(token.id()) && token.definition.bare() && token.alias.is_none()
+                {
+                    continue;
+                }
+                if !token.definition.options.is_empty() || value.contains(['{', '}', '\r', '\n']) {
+                    return Err(DomainError::Template(
+                        "default cannot be represented in the template".into(),
+                    ));
+                }
+                let mut replacement = token.definition.name.to_owned();
+                if !value.is_empty() {
+                    replacement.push(':');
+                    replacement.push_str(value);
+                    if !parse_placeholder(&replacement)?.options.is_empty() {
+                        return Err(DomainError::Template(
+                            "this default would define choices".into(),
+                        ));
+                    }
+                }
+                output.push_str(&template[start..token.content.start]);
+                output.push_str(&replacement);
+                start = token.content.end;
+            }
+            output.push_str(&template[start..]);
+            Ok(output)
+        })
+        .collect()
 }
 
 /// Remove saved inputs when sharing a template. Choice options are part of the

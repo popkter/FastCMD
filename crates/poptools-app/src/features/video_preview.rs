@@ -292,6 +292,9 @@ impl VideoPreviewService {
                 check_revision(rev, s.revision)?;
                 s.playback.duration = Some(m.duration_secs);
                 s.playback.fps = m.fps;
+                if s.playback.position > m.duration_secs {
+                    s.seek(m.duration_secs)?;
+                }
                 Ok(())
             })?;
             Ok(m)
@@ -299,25 +302,36 @@ impl VideoPreviewService {
         .await
     }
     pub async fn scrub(&self, position: f64) -> AppResult<String> {
-        let (worker, seq, path, time, height) = self.edit(|s| {
+        let (worker, seq, time, height, duration, fps) = self.edit(|s| {
             s.seek(position)?;
             Ok((
                 s.scrub.decode.clone(),
                 s.scrub.sequence,
-                s.scrub
-                    .proxy
-                    .as_deref()
-                    .unwrap_or(s.store.selected()?)
-                    .to_owned(),
                 s.playback.position,
                 s.playback.resolution,
+                s.playback.duration,
+                s.playback.fps,
             ))
         })?;
         self.work(async {
             // Coalesce queued pointer movements before spawning another decoder.
             let _worker = worker.lock().await;
-            check_revision(seq, self.state.lock().scrub.sequence)?;
-            let bytes = self.engine.extract_frame(&path, time, height).await?;
+            let path = {
+                let s = self.state.lock();
+                check_revision(seq, s.scrub.sequence)?;
+                s.scrub
+                    .proxy
+                    .as_deref()
+                    .unwrap_or(s.store.selected()?)
+                    .to_owned()
+            };
+            let bytes = if let Some(duration) = duration {
+                self.engine
+                    .extract_frame_with_metadata(&path, time, height, duration, fps)
+                    .await?
+            } else {
+                self.engine.extract_frame(&path, time, height).await?
+            };
             let dimension = |start: usize| -> AppResult<u32> {
                 let raw = bytes
                     .get(start..start + 4)
@@ -354,17 +368,22 @@ impl VideoPreviewService {
     }
     pub async fn build_proxy(&self, height: u32) -> AppResult<PathBuf> {
         let (rev, path) = self.selection()?;
-        let worker = self.state.lock().scrub.encode.clone();
+        let (worker, decoder) = {
+            let s = self.state.lock();
+            (s.scrub.encode.clone(), s.scrub.decode.clone())
+        };
         let dest = self.cache_dir.join(format!("{}.mp4", Uuid::new_v4()));
         self.work(async {
             let _worker = worker.lock().await;
             check_revision(rev, self.state.lock().revision)?;
             fs::create_dir_all(&self.cache_dir)?;
             self.engine.build_scrub_proxy(&path, &dest, height).await?;
+            let _decoder = decoder.lock().await;
             let result = self.edit(|s| {
                 check_revision(rev, s.revision)?;
-                s.scrub.reset();
-                s.scrub.proxy = Some(dest.clone());
+                if let Some(old) = s.scrub.proxy.replace(dest.clone()) {
+                    let _ = fs::remove_file(old);
+                }
                 Ok(dest.clone())
             });
             if result.is_err() {

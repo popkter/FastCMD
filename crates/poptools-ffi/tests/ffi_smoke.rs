@@ -251,3 +251,265 @@ fn invalid_ffi_inputs() {
         poptools_free_bytes(ptr::null_mut(), 0);
     }
 }
+
+fn open_workspace(data: &Path) -> Handle {
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+    let resources = CString::new(resources.to_str().unwrap()).unwrap();
+    let data = CString::new(data.to_str().unwrap()).unwrap();
+    let mut error = ptr::null_mut();
+    let raw = unsafe {
+        poptools_create(
+            resources.as_ptr(),
+            data.as_ptr(),
+            None,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    if raw.is_null() {
+        panic!("create: {}", take_string(error));
+    }
+    assert!(error.is_null());
+    Handle(raw)
+}
+
+#[test]
+fn parameter_defaults_and_draft_previews() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let tool = handle.ok("create_custom_tool", json!({"tool": {
+        "id": "draft", "section": "custom", "title": "Parameters",
+        "executor": {"kind": "process", "command": "echo ${name:old}", "args": ["${count@integer:1}"]}
+    }}));
+    let id = tool["id"].as_str().unwrap();
+    let updated = handle.ok(
+        "save_parameter_defaults",
+        json!({"tool_id": id, "values": {"name": "new", "count": "2"}}),
+    );
+    assert_eq!(updated["executor"]["command"], "echo ${name:new}");
+    assert_eq!(updated["executor"]["args"], json!(["${count@integer:2}"]));
+    assert_eq!(updated["revision"], tool["revision"].as_u64().unwrap() + 1);
+    assert_eq!(handle.ok("get_tool", json!({"tool_id": id})), updated);
+    drop(handle);
+    let handle = open_workspace(data.path());
+    assert_eq!(handle.ok("get_tool", json!({"tool_id": id})), updated);
+    for (command, args, uses, needs, explicit) in [
+        ("adb", json!(["shell", "getprop"]), true, true, false),
+        (
+            "adb -s emulator-5554 shell getprop",
+            json!([]),
+            true,
+            false,
+            true,
+        ),
+        ("echo hello", json!([]), false, false, false),
+    ] {
+        let analysis = handle.ok(
+            "analyze_command_adb",
+            json!({"kind": "process", "command": command, "args": args}),
+        );
+        assert_eq!(analysis["uses_adb"], uses);
+        assert_eq!(analysis["needs_device"], needs);
+        assert_eq!(analysis["explicit_target"], explicit);
+    }
+    let preview = handle.ok("render_parameter_template", json!({
+        "command": "echo ${name:world}", "args": ["${count@integer:1}"], "values": {"name": "中文"}
+    }));
+    assert_eq!(preview["result"], "echo 中文 1");
+    assert_eq!(preview["parameters"].as_array().unwrap().len(), 2);
+    assert!(preview["error"].is_null());
+    let fallback = handle.ok(
+        "render_parameter_template",
+        json!({"command": "echo ${name:world}"}),
+    );
+    assert_eq!(fallback["result"], "echo world");
+    assert!(fallback["error"].is_null());
+}
+
+#[cfg(windows)]
+#[test]
+fn gbk_output_fixture() {
+    use std::io::Write;
+    if std::env::var_os("POPTOOLS_FFI_TEST_GBK").is_some() {
+        let mut out = std::io::stdout().lock();
+        out.write_all(&[b'\n', 0xB2, 0xE2, 0xCA]).unwrap();
+        out.flush().unwrap();
+        out.write_all(&[0xD4, 0xD6, 0xD0, 0xCE, 0xC4, b'\n'])
+            .unwrap();
+        out.flush().unwrap();
+        let mut err = std::io::stderr().lock();
+        err.write_all(&[0xB2, 0xE2, 0xCA, 0xD4, 0xD6, 0xD0, 0xCE, 0xC4])
+            .unwrap();
+        err.flush().unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn gbk_console_output() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let tool = handle.ok(
+        "create_custom_tool",
+        json!({"tool": {
+            "id": "draft", "section": "custom", "title": "GBK fixture",
+            "executor": {"kind": "process", "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "gbk_output_fixture", "--nocapture"],
+                "encoding": "gbk", "env": {"POPTOOLS_FFI_TEST_GBK": "1"}}
+        }}),
+    );
+    let id = tool["id"].as_str().unwrap();
+    assert_eq!(
+        handle.ok("run_tool", json!({"tool_id": id, "values": {}}))["decision"],
+        "start"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let lines = handle.ok("get_console_snapshot", json!({"tool_id": id}));
+        let lines = lines.as_array().unwrap();
+        if ["stdout", "stderr"].iter().all(|stream| {
+            lines
+                .iter()
+                .any(|line| line["stream"] == *stream && line["text"] == "测试中文")
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{lines:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn video_scrub_near_eof() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    if handle
+        .invoke("probe_runtime", json!({"kind": "ffmpeg"}))
+        .get("ok")
+        .is_none()
+        || handle
+            .invoke("probe_runtime", json!({"kind": "ffprobe"}))
+            .get("ok")
+            .is_none()
+    {
+        eprintln!("Skipping video test: ffmpeg/ffprobe unavailable");
+        return;
+    }
+    let video = data.path().join("test.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=24",
+            "-t",
+            "3",
+            "-c:v",
+            "mpeg4",
+            "-y",
+        ])
+        .arg(&video)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    handle.ok("video_add_files", json!({"files": [video]}));
+    handle.ok("video_select", json!({"index": 0}));
+    let metadata = handle.ok("video_probe", json!({}));
+    assert_eq!(metadata["fps"], 24.0);
+    assert_eq!(metadata["duration_secs"], 3.0);
+    for position in [2.958333, 2.9791666667, 3.0] {
+        let frame = handle.ok("video_scrub", json!({"position": position}));
+        let frame = CString::new(frame.as_str().unwrap()).unwrap();
+        let (mut bytes, mut len, mut width, mut height) = (ptr::null_mut(), 0, 0, 0);
+        assert_eq!(
+            unsafe {
+                poptools_video_get_frame(
+                    handle.0,
+                    frame.as_ptr(),
+                    &mut bytes,
+                    &mut len,
+                    &mut width,
+                    &mut height,
+                )
+            },
+            1,
+            "position {position}"
+        );
+        assert!(!bytes.is_null());
+        let png = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
+        unsafe { poptools_free_bytes(bytes, len) };
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "position {position}");
+        assert_eq!((width, height), (160, 90));
+    }
+}
+
+#[test]
+fn python_doctor_inline_source() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let missing = "poptools_ffi_nonexistent_test_package_72c45";
+    let report = handle.ok(
+        "python_doctor_check",
+        json!({"source": format!("import os\nimport json\nimport {missing}\n")}),
+    );
+    let imports = report["imports"].as_array().unwrap();
+    // The inspector may filter standard-library imports before probing.
+    assert!(imports.iter().any(|item| item == missing));
+    if report["interpreter"].is_null() {
+        eprintln!("Skipping interpreter check: {}", report["error"]);
+        return;
+    }
+    assert!(report["error"].is_null(), "{report}");
+    assert_eq!(report["missing"], json!([missing]));
+}
+
+#[test]
+fn cancellation_and_local_update_dispatch() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    for kind in ["python", "android", "powershell"] {
+        assert_eq!(
+            handle.ok("plugin_cancel_install", json!({"kind": kind})),
+            false
+        );
+    }
+    assert_eq!(handle.ok("python_cancel_install", json!({})), false);
+    // Do not interrupt the developer's actual ADB server.
+    let mut config = handle.ok("get_config", json!({}));
+    config["android"]["provider"] = json!("custom");
+    config["android"]["custom_executable"] = json!(data.path().join("missing-adb.exe"));
+    handle.ok("save_config", json!({"config": config}));
+    assert!(handle.ok("android_stop_services", json!({})).is_null());
+    assert_eq!(handle.ok("update_install_and_restart", json!({})), false);
+    assert_eq!(handle.ok("update_cancel_download", json!({})), false);
+    let archive = data.path().join("source.zip");
+    // An empty ZIP end-of-central-directory record, not an executable installer.
+    let contents = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    std::fs::write(&archive, contents).unwrap();
+    let path = archive
+        .to_str()
+        .unwrap()
+        .replace('\\', "/")
+        .replace(' ', "%20");
+    let url = if cfg!(windows) {
+        format!("file:///{path}")
+    } else {
+        format!("file://{path}")
+    };
+    let downloaded = handle.ok(
+        "update_download",
+        json!({"release": {
+            "version": "99.0.0", "name": "test-update.zip", "url": url,
+            "size": contents.len(), "sha256": null, "checksum_url": null
+        }}),
+    );
+    assert_eq!(
+        std::fs::read(downloaded.as_str().unwrap()).unwrap(),
+        contents
+    );
+    let config = handle.ok("get_config", json!({}));
+    assert_eq!(config["update"]["pending_update"]["version"], "99.0.0");
+    assert_eq!(handle.ok("update_cancel_download", json!({})), false);
+}

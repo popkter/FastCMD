@@ -10,7 +10,7 @@ AndroidController::AndroidController(RustBridge *bridge, QObject *parent)
     m_timer.setInterval(5000);
     connect(&m_timer, &QTimer::timeout, this, &AndroidController::poll);
     connect(bridge, &RustBridge::appEventReceived, this, [this](const QString &type, const QJsonValue &payload) {
-        if (type == QStringLiteral("plugin_state_changed") && payload.toObject().value(QStringLiteral("kind")).toString(payload.toObject().value(QStringLiteral("plugin")).toString()) == QStringLiteral("android") && !payload.toObject().value(QStringLiteral("busy")).toBool())
+        if (type == QStringLiteral("plugin_state_changed") && payload.toObject().value(QStringLiteral("plugin")).toString() == QStringLiteral("android") && !payload.toObject().value(QStringLiteral("busy")).toBool())
             refreshPluginAvailability();
     });
     if (auto *app = QCoreApplication::instance())
@@ -124,8 +124,27 @@ void AndroidController::forgetTool(const QString &toolId) { if (!toolId.isEmpty(
 void AndroidController::stopAutoRefresh() { m_stopped = true; m_timer.stop(); }
 void AndroidController::refreshPluginAvailability() { poll(); }
 void AndroidController::refreshAndroidProcesses(const QString &serial) {
-    Q_UNUSED(serial);
-    // The frozen RPC surface does not expose process enumeration.
+    const auto generation = ++m_processGeneration;
+    m_processes.clear();
+    m_processSerial = serial;
+    m_processError.clear();
+    m_processRefreshing = !m_stopped && !serial.isEmpty();
+    emit processesChanged();
+    if (!m_processRefreshing) return;
+    m_bridge->invokeAsync(QStringLiteral("android_list_processes"), {{QStringLiteral("serial"), serial}}, this,
+        [this, generation](const RustResult &result) {
+            if (m_stopped || generation != m_processGeneration) return;
+            m_processRefreshing = false;
+            if (result.ok) {
+                for (const auto &entry : result.array()) {
+                    auto process = entry.toObject().toVariantMap();
+                    process.insert(QStringLiteral("label"), process.value(QStringLiteral("name")).toString()
+                        + QStringLiteral(" · PID ") + process.value(QStringLiteral("pid")).toString());
+                    m_processes.append(process);
+                }
+            } else m_processError = result.errorMessage;
+            emit processesChanged();
+        });
 }
 
 

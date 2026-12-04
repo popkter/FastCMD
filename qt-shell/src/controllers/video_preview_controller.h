@@ -12,6 +12,7 @@
 class RustBridge;
 class QQuickImageProvider;
 struct VideoFrameStore;
+class WinMmAudioPlayer;
 class VideoPreviewController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList playlist READ playlist NOTIFY playlistChanged)
@@ -43,6 +44,7 @@ class VideoPreviewController : public QObject {
     Q_PROPERTY(QPointF panOffset READ panOffset NOTIFY transformChanged)
 public:
     explicit VideoPreviewController(RustBridge *bridge, QObject *parent = nullptr);
+    ~VideoPreviewController() override;
     QQuickImageProvider *createImageProvider() const;
     QVariantList playlist() const { return m_playlist; }
     QVariantList thumbnails() const { return m_thumbnails; }
@@ -63,7 +65,7 @@ public:
     double volume() const { return m_volume; }
     int resolution() const { return m_resolution; }
     bool previewOptimizing() const { return m_proxyPending; }
-    bool previewReady() const { return m_loaded && !m_frameSource.isEmpty(); }
+    bool previewReady() const { return m_proxyReady; }
     QVariantList resolutionOptions() const { return m_resolutions; }
     QString previewSource() const { return m_previewSource; }
     double previewTime() const { return m_previewTime; }
@@ -90,6 +92,7 @@ public:
     Q_INVOKABLE bool copyFrameToClipboard();
     Q_INVOKABLE void setRate(double rate);
     Q_INVOKABLE void setVolume(double volume);
+    Q_INVOKABLE void toggleMute();
     Q_INVOKABLE void setResolution(int value);
     Q_INVOKABLE void seek(double position);
     Q_INVOKABLE void scrub(double position);
@@ -124,21 +127,27 @@ private:
     void tick();
     void resetSelection();
     void resetClock();
+    void startAudio();
+    void prepareProxy(int height);
     void updatePosition(double position);
     void updateResolutions(int height);
     static QStringList localVideos(const QStringList &values);
     RustBridge *m_bridge;
     std::shared_ptr<VideoFrameStore> m_store;
+    std::unique_ptr<WinMmAudioPlayer> m_audio;
+    QString m_ffmpeg;
     QTimer m_timer;
     QElapsedTimer m_clock;
     QVariantList m_playlist, m_thumbnails, m_resolutions;
     QString m_selected, m_fileName, m_message, m_frameSource, m_previewSource;
     double m_duration = 0, m_fps = 30, m_position = 0, m_rate = 1, m_volume = 1;
+    double m_unmutedVolume = 1;
     double m_playOrigin = 0, m_previewTime = 0, m_previewTarget = -1, m_zoom = 1;
     QPointF m_pan;
     int m_resolution = 0, m_viewHeight = 360;
     bool m_playing = false, m_loaded = false, m_probing = false, m_framePending = false;
     bool m_thumbPending = false, m_detailed = false, m_listVisible = false, m_previewPending = false;
+    bool m_proxyReady = false, m_hasAudio = false;
     bool m_proxyPending = false, m_previewActive = true, m_closed = false, m_scrubbing = false;
     bool m_thumbQueued = false, m_previewQueued = false;
     double m_thumbStart = 0, m_thumbEnd = 0, m_thumbScale = 0;

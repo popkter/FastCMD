@@ -158,6 +158,36 @@ pub fn parse_android_displays(output: &str) -> Vec<AndroidDisplay> {
     displays.into_values().collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AndroidProcess {
+    pub pid: u32,
+    pub name: String,
+    pub user: String,
+}
+
+/// Android toolbox and toybox both place USER and PID first and NAME last.
+pub fn parse_ps_output(stdout: &str) -> Vec<AndroidProcess> {
+    let mut processes = BTreeMap::new();
+    for line in stdout.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() < 3 {
+            continue;
+        }
+        let Ok(pid) = fields[1].parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 {
+            continue;
+        }
+        processes.entry(pid).or_insert_with(|| AndroidProcess {
+            pid,
+            name: fields[fields.len() - 1].into(),
+            user: fields[0].into(),
+        });
+    }
+    processes.into_values().collect()
+}
+
 pub struct AdbDeviceService {
     runtime: Arc<RuntimeEnvironment>,
 }
@@ -173,6 +203,27 @@ impl AdbDeviceService {
     ) -> Result<Vec<AdbDevice>, InfraError> {
         let stdout = self.query(config, &["devices", "-l"]).await?;
         Ok(parse_adb_devices(&String::from_utf8_lossy(&stdout)))
+    }
+
+    pub async fn list_processes(
+        &self,
+        config: &AppConfigSchema,
+        serial: &str,
+    ) -> Result<Vec<AndroidProcess>, InfraError> {
+        if serial.trim().is_empty() {
+            return Err(InfraError::Invalid("missing Android device serial".into()));
+        }
+        if let Ok(output) = self
+            .query(config, &["-s", serial, "shell", "ps", "-A"])
+            .await
+        {
+            let processes = parse_ps_output(&String::from_utf8_lossy(&output));
+            if !processes.is_empty() {
+                return Ok(processes);
+            }
+        }
+        let output = self.query(config, &["-s", serial, "shell", "ps"]).await?;
+        Ok(parse_ps_output(&String::from_utf8_lossy(&output)))
     }
 
     pub async fn list_displays(
@@ -270,5 +321,43 @@ impl AdbDeviceService {
             return Err(InfraError::Invalid("adb output exceeded 16 MiB".into()));
         }
         Ok(stdout)
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+    #[test]
+    fn parses_modern_ps() {
+        let rows = parse_ps_output("USER PID PPID VSZ RSS WCHAN ADDR S NAME\nu0_a12 42 1 10 9 0 0 S com.example\nroot 1 0 0 0 0 0 S init\nu0_a12 42 1 10 9 0 0 S com.example");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].pid, 1);
+        assert_eq!(
+            rows[1],
+            AndroidProcess {
+                pid: 42,
+                name: "com.example".into(),
+                user: "u0_a12".into()
+            }
+        );
+    }
+    #[test]
+    fn parses_legacy_ps() {
+        let rows = parse_ps_output("USER PID PPID VSIZE RSS WCHAN PC NAME\nsystem 123 1 1024 512 ffffffff 0000 system_server");
+        assert_eq!(
+            rows,
+            vec![AndroidProcess {
+                pid: 123,
+                name: "system_server".into(),
+                user: "system".into()
+            }]
+        );
+    }
+    #[test]
+    fn skips_malformed_ps() {
+        assert!(
+            parse_ps_output("\nUSER PID NAME\ninvalid\nroot nope init\nroot 12\nroot 0 init")
+                .is_empty()
+        );
     }
 }

@@ -242,23 +242,111 @@ impl VideoEngine {
                 "invalid frame timestamp or height".into(),
             ));
         }
-        let mut cmd = self.ffmpeg()?;
-        cmd.arg("-ss")
-            .arg(format!("{timestamp_secs:.6}"))
-            .arg("-i")
-            .arg(normalized_input(video_path)?)
-            .args(["-map", "0:V:0", "-frames:v", "1"]);
-        if let Some(height) = max_height {
-            cmd.arg("-vf").arg(format!("scale=-1:'min(ih,{height})'"));
+        let metadata = self.probe_metadata(video_path).await?;
+        self.extract_frame_with_metadata(
+            video_path,
+            timestamp_secs,
+            max_height,
+            metadata.duration_secs,
+            metadata.fps,
+        )
+        .await
+    }
+
+    /// Extract using already-probed timing information during interactive playback.
+    pub async fn extract_frame_with_metadata(
+        &self,
+        video_path: &Path,
+        timestamp_secs: f64,
+        max_height: Option<u32>,
+        duration: f64,
+        fps: f64,
+    ) -> Result<Vec<u8>, InfraError> {
+        if !timestamp_secs.is_finite() || timestamp_secs < 0.0 || max_height == Some(0) {
+            return Err(InfraError::Invalid(
+                "invalid frame timestamp or height".into(),
+            ));
         }
-        cmd.args(["-c:v", "png", "-f", "image2pipe", "pipe:1"]);
-        let bytes = self.run(&mut cmd, Duration::from_secs(60)).await?;
+        let mut timestamp = timestamp_secs;
+        if duration.is_finite() && duration > 0.0 && fps.is_finite() && fps > 0.0 {
+            let frame = 1.0 / fps;
+            // Interactive callers clamp positions to duration. Preserve the
+            // extraction API's error for timestamps well outside the video.
+            if timestamp_secs > duration + 0.5 * frame {
+                return Err(InfraError::Invalid(format!(
+                    "no video frame at {timestamp_secs}s"
+                )));
+            }
+            let upper = if duration > frame {
+                duration - 0.5 * frame
+            } else {
+                0.0
+            };
+            timestamp = timestamp.min(upper.max(0.0));
+            // At the end, target the start of the last nominal frame so input
+            // seeking does not discard that frame while looking for a later PTS.
+            if timestamp >= upper {
+                timestamp = (duration - frame).max(0.0);
+            }
+        }
+        let retry_distance = 0.05_f64.max(1.5 / fps.max(1.0));
+        match self
+            .extract_at(video_path, "-ss", timestamp, max_height)
+            .await
+        {
+            Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
+            Err(error) if duration > 0.0 && timestamp + retry_distance < duration => {
+                return Err(error)
+            }
+            _ => {}
+        }
+        let previous = (timestamp - retry_distance).max(0.0);
+        if let Ok(bytes) = self
+            .extract_at(video_path, "-ss", previous, max_height)
+            .await
+        {
+            if !bytes.is_empty() {
+                return Ok(bytes);
+            }
+        }
+        let bytes = self
+            .extract_at(video_path, "-sseof", -0.25, max_height)
+            .await?;
         if bytes.is_empty() {
             return Err(InfraError::Invalid(format!(
                 "no video frame at {timestamp_secs}s"
             )));
         }
         Ok(bytes)
+    }
+
+    async fn extract_at(
+        &self,
+        video_path: &Path,
+        seek_option: &str,
+        timestamp: f64,
+        max_height: Option<u32>,
+    ) -> Result<Vec<u8>, InfraError> {
+        let mut cmd = self.ffmpeg()?;
+        cmd.arg(seek_option)
+            .arg(format!("{timestamp:.6}"))
+            .arg("-i")
+            .arg(normalized_input(video_path)?)
+            .args(["-map", "0:V:0", "-frames:v", "1"]);
+        let mut filters = Vec::new();
+        if let Some(height) = max_height {
+            filters.push(format!("scale=-1:'min(ih,{height})'"));
+        }
+        if seek_option == "-sseof" {
+            // Decode the last quarter-second and output its final frame.
+            filters.push("reverse".into());
+            cmd.args(["-update", "1"]);
+        }
+        if !filters.is_empty() {
+            cmd.arg("-vf").arg(filters.join(","));
+        }
+        cmd.args(["-c:v", "png", "-f", "image2pipe", "pipe:1"]);
+        self.run(&mut cmd, Duration::from_secs(60)).await
     }
 
     /// Keep request order, including repeated timestamps.
@@ -273,10 +361,20 @@ impl VideoEngine {
                 "thumbnail height must be positive".into(),
             ));
         }
+        if timestamps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let metadata = self.probe_metadata(video_path).await?;
         let mut strip = Vec::with_capacity(timestamps.len());
         for &timestamp in timestamps {
             let png = self
-                .extract_frame(video_path, timestamp, Some(thumb_height))
+                .extract_frame_with_metadata(
+                    video_path,
+                    timestamp,
+                    Some(thumb_height),
+                    metadata.duration_secs,
+                    metadata.fps,
+                )
                 .await?;
             strip.push((timestamp, png));
         }
@@ -375,5 +473,59 @@ impl VideoEngine {
             )));
         }
         Ok(stdout.into_inner().unwrap_or_else(|err| err.into_inner()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poptools_platform::create_platform_integration;
+
+    #[tokio::test]
+    async fn extracts_frames_through_eof() -> Result<(), Box<dyn std::error::Error>> {
+        let Ok(ffmpeg) = resolve_media_binary(Path::new("ffmpeg")) else {
+            return Ok(());
+        };
+        let dir = tempfile::tempdir()?;
+        let video = dir.path().join("eof.mp4");
+        let engine = VideoEngine::new(
+            "ffprobe",
+            &ffmpeg,
+            BackgroundProcess::new(create_platform_integration().process_terminator()),
+        );
+        let mut command = Command::new(ffmpeg);
+        command
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=24:duration=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=3",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+                "-t",
+                "3",
+            ])
+            .arg(&video);
+        engine.run(&mut command, Duration::from_secs(30)).await?;
+        let last = engine.extract_frame(&video, 2.958333, None).await?;
+        for time in [0.0, 1.5, 2.958333, 2.9791666667, 3.0] {
+            let png = engine.extract_frame(&video, time, None).await?;
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "timestamp {time}");
+            if time >= 2.958333 {
+                assert_eq!(png, last, "final frame at {time}");
+            }
+        }
+        let fallback = engine.extract_at(&video, "-sseof", -0.25, None).await?;
+        assert_eq!(fallback, last, "fallback returns the final frame");
+        Ok(())
     }
 }

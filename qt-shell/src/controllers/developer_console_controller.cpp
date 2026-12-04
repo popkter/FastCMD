@@ -42,11 +42,16 @@ DeveloperConsoleController::DeveloperConsoleController(RustBridge *bridge, const
             if (m_attached) emit terminalData(id, data);
             if (id == m_active) emit outputChanged();
         } else if (type == QStringLiteral("terminal_tabs_changed")) refreshTabs();
-        else if (type == QStringLiteral("plugin_state_changed") && object.value(QStringLiteral("kind")).toString(object.value(QStringLiteral("plugin")).toString()) == QStringLiteral("powershell")) {
-            m_progress = object.value(QStringLiteral("progress")).toInt();
-            m_status = object.value(QStringLiteral("message")).toString(object.value(QStringLiteral("status")).toString());
+        else if (type == QStringLiteral("plugin_state_changed") && object.value(QStringLiteral("plugin")).toString() == QStringLiteral("powershell")) {
+            m_progress = 0;
+            m_status = object.value(QStringLiteral("status")).toString();
             const auto status = object.value(QStringLiteral("status")).toString();
-            m_installing = object.value(QStringLiteral("busy")).toBool(status == QStringLiteral("installing") || status == QStringLiteral("downloading"));
+            if (status==QStringLiteral("discovering")) { m_progress=1; m_status=QStringLiteral("正在查找发行包…"); }
+            else if (status==QStringLiteral("downloading")) m_status=QStringLiteral("正在下载…");
+            else if (status.startsWith(QStringLiteral("downloading:"))) { m_progress=status.section(QLatin1Char(':'),1).toInt(); m_status=QStringLiteral("正在下载…"); }
+            else if (status==QStringLiteral("extracting")) { m_progress=70; m_status=QStringLiteral("正在解压…"); }
+            else if (status==QStringLiteral("complete")) { m_progress=100; m_status=QStringLiteral("操作完成"); }
+            m_installing = object.value(QStringLiteral("busy")).toBool();
             if (!m_installing) {
                 // Defer the probe until the Rust mutation lease is released.
                 QTimer::singleShot(0, this, [this] { if (!m_closed && !m_installing) refreshPlugin(); });
@@ -95,6 +100,8 @@ void DeveloperConsoleController::refreshPlugin() {
     for (const auto &entry : m_bridge->invoke(QStringLiteral("list_plugins")).array()) {
         const auto plugin = entry.toObject();
         if (plugin.value(QStringLiteral("kind")).toString() == QStringLiteral("powershell")) {
+            const auto version = plugin.value(QStringLiteral("record")).toObject().value(QStringLiteral("package")).toObject().value(QStringLiteral("version")).toString();
+            if (!version.isEmpty()) m_version=version;
             const auto path = plugin.value(QStringLiteral("resolved_path")).toString();
             if (!path.isEmpty()) m_pluginDir = QFileInfo(path).absolutePath();
         } else if (plugin.value(QStringLiteral("kind")).toString() == QStringLiteral("python")) {
@@ -112,17 +119,11 @@ bool DeveloperConsoleController::requestTerminalAccess() {
 }
 bool DeveloperConsoleController::installPowerShellPlugin() {
     if (m_installing || m_closed || m_installed) return false;
-    // Pinned package metadata from the legacy bundled PowerShell seed.
-    const QJsonObject package{{QStringLiteral("version"), m_version},
-        {QStringLiteral("url"), QStringLiteral("https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/PowerShell-7.6.6-win-x64.zip")},
-        {QStringLiteral("algorithm"), QStringLiteral("sha256")},
-        {QStringLiteral("digest"), QStringLiteral("02fe458be20493fbdf43f61ea20610b811ee6c738ab1676c61b9cfcd1a33c860")},
-        {QStringLiteral("inner"), QString()}};
     m_installing = true;
     m_progress = 0;
     m_status = QStringLiteral("正在安装 PowerShell…");
     emit pluginStateChanged();
-    m_bridge->invokeAsync(QStringLiteral("install_plugin"), {{QStringLiteral("kind"), QStringLiteral("powershell")}, {QStringLiteral("package"), package}}, this,
+    m_bridge->invokeAsync(QStringLiteral("install_plugin"), {{QStringLiteral("kind"), QStringLiteral("powershell")}}, this,
         [this](const RustResult &result) {
             if (m_closed) return;
             m_installing = false;
@@ -135,8 +136,14 @@ bool DeveloperConsoleController::installPowerShellPlugin() {
     return true;
 }
 bool DeveloperConsoleController::cancelPowerShellPluginInstall() {
-    // The RPC contract does not expose cancellation; never report false success.
-    return false;
+    if (m_closed || !m_installing) return false;
+    m_bridge->invokeAsync(QStringLiteral("plugin_cancel_install"), {{QStringLiteral("kind"), QStringLiteral("powershell")}}, this,
+        [this](const RustResult &r) {
+            if (!m_closed && m_installing && r.ok && r.boolValue()) {
+                m_status=QStringLiteral("正在取消…"); emit pluginStateChanged();
+            }
+        });
+    return true;
 }
 QVariantMap DeveloperConsoleController::tab(const QString &id) const {
     for (const auto &value : m_tabs) if (value.toMap().value(tabIdKey).toString() == id) return value.toMap();
@@ -429,7 +436,11 @@ void DeveloperConsoleController::stop() {
     for (const auto &entry : tabs)
         mutate(QStringLiteral("terminal_close_tab"), {{idKey, entry.toMap().value(tabIdKey).toString()}});
 }
-void DeveloperConsoleController::shutdown() { m_closed = true; m_pendingOutput.clear(); }
+void DeveloperConsoleController::shutdown() {
+    if (!m_closed && m_installing)
+        m_bridge->invoke(QStringLiteral("plugin_cancel_install"),{{QStringLiteral("kind"),QStringLiteral("powershell")}});
+    m_closed = true; m_pendingOutput.clear();
+}
 QString DeveloperConsoleController::formatDroppedPaths(const QVariantList &urls) const {
     QStringList paths;
     for (const auto &value : urls) {

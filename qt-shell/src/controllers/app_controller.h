@@ -24,7 +24,10 @@ class AppController : public QObject {
     Q_PROPERTY(QString consoleText READ consoleText NOTIFY consoleTextChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
-    Q_PROPERTY(QString pythonEnvironmentDirectory READ pythonEnvironmentDirectory NOTIFY toolsChanged)
+    Q_PROPERTY(QString pythonEnvironmentDirectory READ pythonEnvironmentDirectory NOTIFY pythonDoctorStateChanged)
+    Q_PROPERTY(bool pythonDependencyInstalling READ pythonDependencyInstalling NOTIFY pythonDoctorStateChanged)
+    Q_PROPERTY(bool pythonDoctorChecking READ pythonDoctorChecking NOTIFY pythonDoctorStateChanged)
+    Q_PROPERTY(bool pythonRuntimeBusy READ pythonRuntimeBusy NOTIFY pythonDoctorStateChanged)
     Q_PROPERTY(QString toolSortMode READ toolSortMode NOTIFY toolSortModeChanged)
     Q_PROPERTY(QString toolSortModeLabel READ toolSortModeLabel NOTIFY toolSortModeChanged)
     Q_PROPERTY(QVariantList recentTools READ recentTools NOTIFY recentToolsChanged)
@@ -44,6 +47,9 @@ public:
     bool running() const { return runningFor(m_selected); }
     QString statusText() const { return statusFor(m_selected); }
     QString pythonEnvironmentDirectory() const;
+    bool pythonDependencyInstalling() const { return m_pythonInstalling; }
+    bool pythonRuntimeBusy() const { return m_pythonInstalling || m_pythonBusy; }
+    bool pythonDoctorChecking() const { return m_pythonChecking; }
     QString toolSortMode() const { return m_sort; }
     QString toolSortModeLabel() const;
     QVariantList recentTools() const { return recentMenuItems(); }
@@ -78,6 +84,7 @@ public:
     Q_INVOKABLE bool createCommand(const QString &title, const QString &description, const QString &kind,
         const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
     Q_INVOKABLE bool setParameterDefault(const QString &id, const QString &value) { return updateDefault(m_selected,id,value); }
+    Q_INVOKABLE bool saveParameterDefaults(const QVariantMap &values) { return saveDefaults(m_selected,values); }
     Q_INVOKABLE QString localPathFromUrl(const QString &url) const;
     Q_INVOKABLE QString chooseParameterFile(const QString &path) const;
     Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const;
@@ -102,6 +109,7 @@ public:
     void stopTool(const QString &id);
     void clearToolConsole(const QString &id);
     bool updateDefault(const QString &toolId, const QString &parameterId, const QString &value);
+    bool saveDefaults(const QString &toolId, const QVariantMap &values);
 signals:
     void toolsChanged();
     void recentToolsChanged();
@@ -116,6 +124,7 @@ signals:
     void toolSortModeChanged();
     void customToolsChanged();
     void openCardIdsChanged();
+    void pythonDoctorStateChanged();
     void pythonDoctorWarning(const QString &message);
     void pythonDoctorInstallSuggestion(const QString &packages);
     void pythonDependencyInstallFinished(bool success, const QString &message);
@@ -135,6 +144,7 @@ private:
         qsizetype locallyEvicted = 0;
     };
     void refreshModel();
+    void reloadToolData(bool resetSelection);
     void loadConsole(const QString &id);
     void applyConsoleDelta(const QJsonObject &delta);
     void appendLine(Console &console, const QString &line, bool fromRust = true);
@@ -168,6 +178,7 @@ private:
     QJsonObject m_metadata;
     QString m_section = QStringLiteral("custom"), m_selected, m_sort = QStringLiteral("added_time");
     QString m_importText, m_importId;
+    bool m_pythonInstalling = false, m_pythonBusy = false, m_pythonChecking = false;
     bool m_ready = false;
     bool m_applyingProjection = false;
     std::optional<ProjectionRequest> m_queuedProjection;
@@ -195,6 +206,7 @@ public:
     Q_INVOKABLE void stopExecution() { m_backend->stopTool(m_id); }
     Q_INVOKABLE void clearConsole() { m_backend->clearToolConsole(m_id); }
     Q_INVOKABLE bool setParameterDefault(const QString &id,const QString &value) { return m_backend->updateDefault(m_id,id,value); }
+    Q_INVOKABLE bool saveParameterDefaults(const QVariantMap &values) { return m_backend->saveDefaults(m_id,values); }
     Q_INVOKABLE QString localPathFromUrl(const QString &url) const { return m_backend->localPathFromUrl(url); }
     Q_INVOKABLE QString chooseParameterFile(const QString &path) const { return m_backend->chooseParameterFile(path); }
     Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const { return m_backend->chooseParameterDirectory(path); }

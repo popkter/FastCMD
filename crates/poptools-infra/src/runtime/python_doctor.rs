@@ -1,10 +1,36 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use crate::InfraError;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PythonDoctorReport {
+    pub imports: Vec<String>,
+    pub missing: Vec<String>,
+    pub interpreter: Option<String>,
+    pub error: Option<String>,
+}
 
 pub struct PythonDoctor;
 
 impl PythonDoctor {
+    pub fn inspect_script(path: &Path) -> Result<Vec<String>, InfraError> {
+        Self::inspect_file(path)
+    }
+
+    pub fn inspect_source(source: &str) -> Vec<String> {
+        Self::imports(source, None)
+    }
+
     pub fn inspect_file(path: &Path) -> Result<Vec<String>, InfraError> {
         Ok(Self::imports(&fs::read_to_string(path)?, path.parent()))
     }
@@ -84,6 +110,7 @@ impl PythonDoctor {
             "serial" => "pyserial",
             "sklearn" => "scikit-learn",
             "yaml" => "PyYAML",
+            "win32api" | "win32con" | "win32gui" => "pywin32",
             _ => module,
         }
     }
@@ -165,3 +192,239 @@ textwrap this threading time timeit tkinter token tokenize tomllib trace traceba
 turtle turtledemo types typing unicodedata unittest urllib uu uuid venv warnings wave weakref
 webbrowser winreg winsound wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo
 ";
+
+pub fn check_missing_packages(
+    interpreter: &Path,
+    imports: &[String],
+) -> Result<Vec<String>, InfraError> {
+    let mut cmd = Command::new(interpreter);
+    cmd.args([
+        "-P",
+        "-c",
+        r#"import importlib.util, json, sys
+missing = []
+for mod in sys.argv[1:]:
+    if mod in getattr(sys, 'stdlib_module_names', ()) or mod in sys.builtin_module_names:
+        continue
+    try:
+        if importlib.util.find_spec(mod) is None:
+            missing.append(mod)
+    except (ImportError, ValueError, AttributeError):
+        missing.append(mod)
+print("POPTOOLS_MISSING=" + json.dumps(missing))
+"#,
+    ])
+    .args(imports.iter().filter_map(|name| name.split('.').next()));
+    let mut output = String::new();
+    run_lines(
+        &mut cmd,
+        &AtomicBool::new(false),
+        Some(Duration::from_secs(20)),
+        |line| {
+            if let Some(json) = line.strip_prefix("POPTOOLS_MISSING=") {
+                if json.len() <= 1024 * 1024 {
+                    output = json.to_owned();
+                }
+            }
+        },
+    )?;
+    let missing: Vec<String> = serde_json::from_str(&output)?;
+    Ok(missing
+        .iter()
+        .map(|s| PythonDoctor::pip_package(s).to_owned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+pub fn install_packages(
+    interpreter: &Path,
+    packages: &[String],
+    cancel_flag: &AtomicBool,
+    on_line: impl FnMut(&str),
+) -> Result<(), InfraError> {
+    if packages.is_empty() {
+        return Ok(());
+    }
+    // Only distribution names and version constraints, never pip flags, URLs or paths.
+    let pattern =
+        regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:[<>=!~]{1,2}[A-Za-z0-9.*+_-]+)?$")
+            .map_err(|e| InfraError::Invalid(e.to_string()))?;
+    if packages.iter().any(|p| !pattern.is_match(p)) {
+        return Err(InfraError::Invalid("invalid Python package name".into()));
+    }
+    let mut cmd = Command::new(interpreter);
+    cmd.args([
+        "-u",
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--no-input",
+        "--",
+    ])
+    .args(packages);
+    run_lines(&mut cmd, cancel_flag, None, on_line)
+}
+
+pub fn run_lines(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+    timeout: Option<Duration>,
+    mut on_line: impl FnMut(&str),
+) -> Result<(), InfraError> {
+    super::archive_installer::check_cancel(cancel)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let start = Instant::now();
+    let (tx, rx) = mpsc::sync_channel(64);
+    fn reader(mut stream: impl Read + Send + 'static, tx: mpsc::SyncSender<String>) {
+        std::thread::spawn(move || {
+            let mut bytes = [0u8; 4096];
+            let mut line = Vec::new();
+            while let Ok(n) = stream.read(&mut bytes) {
+                if n == 0 {
+                    break;
+                }
+                for &byte in &bytes[..n] {
+                    if byte == b'\n' || line.len() >= 64 * 1024 {
+                        if tx
+                            .send(
+                                String::from_utf8_lossy(&line)
+                                    .trim_end_matches('\r')
+                                    .to_owned(),
+                            )
+                            .is_err()
+                        {
+                            return;
+                        }
+                        line.clear();
+                    }
+                    if byte != b'\n' {
+                        line.push(byte);
+                    }
+                }
+            }
+            if !line.is_empty() {
+                let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+            }
+        });
+    }
+    reader(
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| InfraError::Invalid("missing stdout pipe".into()))?,
+        tx.clone(),
+    );
+    reader(
+        child
+            .stderr
+            .take()
+            .ok_or_else(|| InfraError::Invalid("missing stderr pipe".into()))?,
+        tx,
+    );
+    loop {
+        let cancelled = cancel.load(Ordering::Acquire);
+        if cancelled || timeout.is_some_and(|t| start.elapsed() >= t) {
+            let _ = poptools_platform::create_platform_integration().terminate_tree(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return if cancelled {
+                Err(InfraError::Invalid("已取消安装".into()))
+            } else {
+                Err(InfraError::Timeout)
+            };
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => on_line(&line),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(status) = child.try_wait()? {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(InfraError::Invalid(format!("process exited with {status}")))
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    #[test]
+    fn extracts_imports_and_maps_aliases() {
+        assert_eq!(
+            PythonDoctor::inspect_source(
+                "import os, PIL as image\nfrom cv2 import imread\n# import ignored\n"
+            ),
+            ["PIL", "cv2"]
+        );
+        assert_eq!(PythonDoctor::pip_package("win32gui"), "pywin32");
+        assert_eq!(PythonDoctor::pip_package("PIL"), "Pillow");
+    }
+    #[test]
+    fn probes_real_python_if_available() {
+        let python = Path::new("python");
+        if Command::new(python)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            assert_eq!(
+                check_missing_packages(
+                    python,
+                    &[
+                        "sys".into(),
+                        "json".into(),
+                        "poptools_nonexistent_module_85471".into()
+                    ]
+                )
+                .unwrap(),
+                ["poptools_nonexistent_module_85471"]
+            );
+        }
+    }
+    #[test]
+    fn cancels_running_interpreter_and_streams_output() {
+        let python = Path::new("python");
+        if Command::new(python)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let cancel = AtomicBool::new(false);
+            let mut seen = false;
+            let result = run_lines(
+                Command::new(python).args([
+                    "-u",
+                    "-c",
+                    "import time; print('ready'); time.sleep(60)",
+                ]),
+                &cancel,
+                Some(Duration::from_secs(5)),
+                |line| {
+                    if line == "ready" {
+                        seen = true;
+                        cancel.store(true, Ordering::Release);
+                    }
+                },
+            );
+            assert!(seen);
+            assert!(result.unwrap_err().to_string().contains("已取消安装"));
+        }
+    }
+}

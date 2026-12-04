@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, Read, Seek},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use flate2::read::GzDecoder;
@@ -43,10 +44,12 @@ impl ArchiveInstaller {
         destination: &Path,
         algorithm: HashAlgorithm,
         expected: &str,
+        cancel: &AtomicBool,
     ) -> Result<(), InfraError> {
+        check_cancel(cancel)?;
         let file = verified_snapshot(archive, algorithm, expected)?;
         fs::create_dir(destination)?;
-        unpack(file, &destination.canonicalize()?)
+        unpack(file, &destination.canonicalize()?, cancel)
     }
 
     pub fn extract(archive: &Path, destination: &Path) -> Result<(), InfraError> {
@@ -139,7 +142,7 @@ fn extract_file(file: File, destination: &Path) -> Result<(), InfraError> {
     };
     let staging = Builder::new().prefix(".extract-").tempdir_in(parent)?;
     let root = staging.path().canonicalize()?;
-    unpack(file, &root)?;
+    unpack(file, &root, &AtomicBool::new(false))?;
     if existing {
         fs::remove_dir(destination)?;
     }
@@ -167,24 +170,36 @@ fn publish_directory(staged: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(staged, destination)
 }
 
-fn unpack(mut file: File, root: &Path) -> Result<(), InfraError> {
+fn unpack(mut file: File, root: &Path, cancel: &AtomicBool) -> Result<(), InfraError> {
     let mut signature = [0; 4];
     file.read_exact(&mut signature)?;
     file.rewind()?;
     let mut links = Vec::new();
     if matches!(&signature, b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08") {
-        extract_zip(file, root, &mut links)?;
+        extract_zip(file, root, &mut links, cancel)?;
     } else if signature.starts_with(&[0x1f, 0x8b]) {
-        extract_tar(GzDecoder::new(BufReader::new(file)), root, &mut links)?;
+        extract_tar(
+            GzDecoder::new(BufReader::new(file)),
+            root,
+            &mut links,
+            cancel,
+        )?;
     } else {
-        extract_tar(BufReader::new(file), root, &mut links)?;
+        extract_tar(BufReader::new(file), root, &mut links, cancel)?;
     }
+    check_cancel(cancel)?;
     install_links(root, links)
 }
 
-fn extract_zip(file: File, root: &Path, links: &mut Vec<Link>) -> Result<(), InfraError> {
+fn extract_zip(
+    file: File,
+    root: &Path,
+    links: &mut Vec<Link>,
+    cancel: &AtomicBool,
+) -> Result<(), InfraError> {
     let mut archive = zip::ZipArchive::new(file).map_err(|e| invalid(&e.to_string()))?;
     for index in 0..archive.len() {
+        check_cancel(cancel)?;
         let mut entry = archive
             .by_index(index)
             .map_err(|e| invalid(&e.to_string()))?;
@@ -210,8 +225,14 @@ fn extract_zip(file: File, root: &Path, links: &mut Vec<Link>) -> Result<(), Inf
     Ok(())
 }
 
-fn extract_tar(reader: impl Read, root: &Path, links: &mut Vec<Link>) -> Result<(), InfraError> {
+fn extract_tar(
+    reader: impl Read,
+    root: &Path,
+    links: &mut Vec<Link>,
+    cancel: &AtomicBool,
+) -> Result<(), InfraError> {
     for entry in tar::Archive::new(reader).entries()? {
+        check_cancel(cancel)?;
         let mut entry = entry?;
         let name = entry.path_bytes();
         let path = root.join(relative(
@@ -324,4 +345,12 @@ fn install_links(root: &Path, mut pending: Vec<Link>) -> Result<(), InfraError> 
         pending = deferred;
     }
     Ok(())
+}
+
+pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<(), InfraError> {
+    if cancel.load(Ordering::Acquire) {
+        Err(InfraError::Invalid("已取消安装".into()))
+    } else {
+        Ok(())
+    }
 }

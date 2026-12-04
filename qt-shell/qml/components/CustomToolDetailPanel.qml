@@ -277,6 +277,17 @@ Rectangle {
                 readonly property real halfButtonWidth: (width - spacing) / 2
 
                 PrimaryButton {
+                    visible: root.allowManagement && root.displayedTool.executor
+                        && root.displayedTool.executor.kind === "python"
+                        && typeof root.controller.checkSelectedPythonDependencies === "function"
+                    enabled: visible && !root.controller.running && !root.controller.pythonDoctorChecking
+                        && !root.controller.pythonRuntimeBusy
+                    text: "检查 Python 依赖"
+                    iconName: "fact_check"
+                    tonal: true
+                    onClicked: root.controller.checkSelectedPythonDependencies()
+                }
+                PrimaryButton {
                     id: editButton
                     showHoverTips: !root.decadeCardLayout && compact
                     objectName: "customEditButton"

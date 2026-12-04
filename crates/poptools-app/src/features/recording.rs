@@ -14,6 +14,7 @@ use std::{
     process::Stdio,
     sync::{Arc, Weak},
     time::Duration,
+    time::Instant,
 };
 use tokio::{
     process::{Child, Command},
@@ -133,7 +134,7 @@ impl AndroidRecordingService {
         let video = Command::from(scrcpy_command(&self.runtime, &config, &options)?);
         let adb = self.runtime.resolve(Executable::Adb, &config)?;
         fs::create_dir_all(&dir)?;
-        let (video, log) = match spawn_capture(video, &adb, serial, &dir) {
+        let (video, log) = match spawn_capture(video, &adb, serial, &dir, Duration::from_secs(3)) {
             Ok(children) => children,
             Err(err) => {
                 if let Err(error) = fs::remove_dir_all(&dir) {
@@ -251,11 +252,56 @@ fn emit(events: &EventSender, recording: bool, exporting: bool, message: &str) {
         message: message.into(),
     });
 }
+/// Clear the selected device's buffer before opening the capture stream.
+/// The recording RPC already runs off the Qt thread; bound this best-effort
+/// command so an unresponsive device cannot prevent recording indefinitely.
+fn clear_logcat(adb: &Path, serial: &str, limit: Duration) {
+    let mut command = std::process::Command::new(adb);
+    command
+        .args(["-s", serial, "logcat", "-c"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = (|| -> std::io::Result<()> {
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + limit;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    return Err(std::io::Error::other(format!(
+                        "adb logcat -c exited with {status}"
+                    )))
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(result.err().unwrap_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::TimedOut, "adb logcat -c timed out")
+                    }));
+                }
+            }
+        }
+    })();
+    if let Err(error) = result {
+        tracing::debug!(%error, "could not clear logcat before capture");
+    }
+}
+
 fn spawn_capture(
     mut video: Command,
     adb: &Path,
     serial: &str,
     dir: &Path,
+    clear_timeout: Duration,
 ) -> AppResult<(Child, Child)> {
     let mut log = Command::new(adb);
     log.args(["-s", serial, "logcat", "-v", "threadtime"])
@@ -278,6 +324,7 @@ fn spawn_capture(
         .stderr(fs::File::create(dir.join("scrcpy.log"))?)
         .stdout(Stdio::null())
         .kill_on_drop(true);
+    clear_logcat(adb, serial, clear_timeout);
     let log = log.spawn()?;
     Ok((video.spawn()?, log))
 }
@@ -409,5 +456,43 @@ impl Drop for AndroidRecordingService {
                 let _ = stop.send(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn clears_logcat_before_capture() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let marker = dir.join("cleared.txt");
+        #[cfg(windows)]
+        let (adb, script, video) = (
+            dir.join("adb.cmd"),
+            format!("@echo off\r\nif \"%4\"==\"-c\" (echo cleared>\"{}\" & exit /b 0)\r\nif exist \"{}\" echo cleared\r\n", marker.display(), marker.display()),
+            { let mut cmd = Command::new("cmd.exe"); cmd.args(["/C", "exit", "0"]); cmd },
+        );
+        #[cfg(not(windows))]
+        let (adb, script, video) = (
+            dir.join("adb"),
+            format!("#!/bin/sh\nif [ \"$4\" = -c ]; then touch '{}' ; exit 0; fi\n[ -f '{}' ] && echo cleared\n", marker.display(), marker.display()),
+            Command::new("true"),
+        );
+        fs::write(&adb, script)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&adb, fs::Permissions::from_mode(0o700))?;
+        }
+        let (mut video, mut log) =
+            spawn_capture(video, &adb, "test-serial", dir, Duration::from_secs(30))?;
+        log.wait().await?;
+        video.wait().await?;
+        assert_eq!(
+            fs::read_to_string(dir.join("logcat.txt"))?.trim(),
+            "cleared"
+        );
+        Ok(())
     }
 }

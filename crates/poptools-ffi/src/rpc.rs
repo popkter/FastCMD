@@ -163,6 +163,22 @@ pub(super) async fn dispatch(
             value(synchronize_parameters(&templates, &existing)?)
         }
 
+        "save_parameter_defaults" => value(
+            c.scripts
+                .save_parameter_defaults(&a.take::<String>("tool_id")?, &a.take("values")?)?,
+        ),
+        "analyze_command_adb" => value(c.scripts.analysis.analyze_command_adb(
+            a.take("kind")?,
+            &a.take::<String>("command")?,
+            &a.optional::<Vec<String>>("args")?.unwrap_or_default(),
+            a.optional("android_device_mode")?.unwrap_or_default(),
+        )),
+        "render_parameter_template" => value(c.scripts.analysis.render_parameter_template(
+            &a.take::<String>("command")?,
+            &a.optional::<Vec<String>>("args")?.unwrap_or_default(),
+            &a.optional("values")?.unwrap_or_default(),
+        )),
+
         // Settings, themes, plugins, Python Doctor, backup and updates.
         "get_config" => value(c.config_repo.load()?),
         "save_config" => value(c.config_repo.save(&a.take("config")?)?),
@@ -172,14 +188,35 @@ pub(super) async fn dispatch(
                 .theme_config(&a.take::<String>("theme_id")?)?,
         ),
         "list_plugins" => list_plugins(c),
+        "plugin_latest_package" => {
+            let kind = a.take("kind")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.latest_package(kind)).await
+        }
         "install_plugin" => {
             let kind = a.take("kind")?;
-            let package = a.take("package")?;
-            match a.optional::<PathBuf>("archive")? {
-                Some(path) => value(c.plugin_service.install(kind, &package, &path)?),
-                None => value(c.plugin_service.install_from_url(kind, package).await?),
-            }
+            let package = a.optional("package")?;
+            let archive: Option<PathBuf> = a.optional("archive")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.install_plugin(kind, package, archive.as_deref())).await
         }
+        "plugin_cancel_install" => value(c.plugin_service.cancel_install(a.take("kind")?)),
+        "android_stop_services" => {
+            let service = c.plugin_service.clone();
+            blocking(move || service.stop_android_services()).await
+        }
+        "python_doctor_check" => {
+            let path: Option<PathBuf> = a.optional("path")?;
+            let source: Option<String> = a.optional("source")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.python_doctor_check(path.as_deref(), source.as_deref())).await
+        }
+        "python_install_dependencies" => {
+            let packages: Vec<String> = a.take("packages")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.python_install_dependencies(&packages)).await
+        }
+        "python_cancel_install" => value(c.plugin_service.python_cancel_install()),
         "uninstall_plugin" => value(c.plugin_service.uninstall(a.take("kind")?)?),
         "probe_runtime" => {
             let kind: String = a.take("kind")?;
@@ -212,6 +249,21 @@ pub(super) async fn dispatch(
                     .check(env!("CARGO_PKG_VERSION"), prereleases)
                     .await?,
             )
+        }
+        "update_download" => {
+            let release = a.take("release")?;
+            let service = c.updater.clone();
+            blocking(move || {
+                service
+                    .download_release(&release)
+                    .map(strip_verbatim_prefix)
+            })
+            .await
+        }
+        "update_cancel_download" => value(c.updater.cancel_download()),
+        "update_install_and_restart" => {
+            let service = c.updater.clone();
+            blocking(move || service.install_and_restart()).await
         }
         "get_app_info" => Ok(json!({
             "product_name": "泡泡的工作台",
@@ -282,6 +334,11 @@ pub(super) async fn dispatch(
         "android_list_displays" => value(
             c.android
                 .list_displays(&c.config_repo.load()?, &a.take::<String>("serial")?)
+                .await?,
+        ),
+        "android_list_processes" => value(
+            c.android
+                .list_processes(&c.config_repo.load()?, &a.take::<String>("serial")?)
                 .await?,
         ),
         "recording_start" => value(c.recording.start(&a.take::<String>("serial")?)?),
@@ -360,6 +417,18 @@ pub(super) async fn dispatch(
         )),
         _ => Err(AppError::NotFound(format!("RPC method: {method}"))),
     }
+}
+
+// Blocking process and HTTP adapters must not run on the async runtime,
+// and cancellation RPCs must remain callable while an operation is active.
+async fn blocking<T: Serialize + Send + 'static>(
+    operation: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<Value> {
+    value(
+        tokio::task::spawn_blocking(operation)
+            .await
+            .map_err(std::io::Error::other)??,
+    )
 }
 
 fn list_plugins(c: &ApplicationContainer) -> AppResult<Value> {

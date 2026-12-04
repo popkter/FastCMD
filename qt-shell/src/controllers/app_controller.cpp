@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QRegion>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QUrl>
 #include <QUuid>
@@ -54,6 +55,12 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
         const auto p=payload.toObject();
         const auto id=p.value(QStringLiteral("tool_id")).toString();
         if (type==QStringLiteral("console_delta")) applyConsoleDelta(p);
+        else if (type==QStringLiteral("plugin_state_changed") &&
+                 p.value(QStringLiteral("plugin")).toString()==QStringLiteral("python")) {
+            m_pythonBusy=p.value(QStringLiteral("busy")).toBool();
+            if (m_pythonInstalling) emit pythonDependencyInstallStatus(p.value(QStringLiteral("status")).toString());
+            emit pythonDoctorStateChanged();
+        }
         else if (type==QStringLiteral("launcher_state_changed")) refreshCards();
         else if (type==QStringLiteral("execution_state_changed")) {
             const bool active=p.value(QStringLiteral("running")).toBool();
@@ -103,6 +110,9 @@ void AppController::refreshMetadata() {
     if (m_sort!=sort) { m_sort=sort; emit toolSortModeChanged(); }
 }
 void AppController::reloadTools() {
+    reloadToolData(true);
+}
+void AppController::reloadToolData(bool resetSelection) {
     refreshMetadata();
     const auto r=m_bridge->invoke(QStringLiteral("list_tools"),{{QStringLiteral("mode"),m_sort}});
     if (!r.ok) { setToolStatus(m_selected,r.errorMessage); return; }
@@ -138,11 +148,12 @@ void AppController::reloadTools() {
         m_running.clear();
         for (const auto &v:running.array()) m_running.insert(v.toString());
     }
-    if (!m_raw.contains(m_selected)) m_selected.clear();
+    if (!m_raw.contains(m_selected)) { m_selected.clear(); resetSelection=true; }
     for (auto it=m_console.begin();it!=m_console.end();) {
         if (!it.key().isEmpty() && !m_raw.contains(it.key())) it=m_console.erase(it); else ++it;
     }
-    refreshModel(); selectionChanged();
+    refreshModel();
+    if (resetSelection) selectionChanged(); else emit selectedToolDataChanged();
     emit toolsChanged(); emit customToolsChanged(); emit recentToolsChanged();
 }
 void AppController::refreshModel() {
@@ -471,33 +482,29 @@ bool AppController::saveSelected(const QString &title,const QString &description
     return saveCommand(m_raw.value(m_selected),title,description,kind,command,icon,mode,false);
 }
 bool AppController::updateDefault(const QString &toolId,const QString &parameterId,const QString &value) {
+    return saveDefaults(toolId,{{parameterId,value}});
+}
+bool AppController::saveDefaults(const QString &toolId,const QVariantMap &values) {
     if (!m_raw.contains(toolId) || runningFor(toolId)) return false;
-    auto tool=m_raw.value(toolId); auto parameters=tool.value(QStringLiteral("parameters")).toArray();
-    bool found=false;
-    for (qsizetype i=0;i<parameters.size();++i) {
-        auto p=parameters.at(i).toObject();
-        if (p.value(QStringLiteral("id")).toString()==parameterId) { p.insert(QStringLiteral("default"),value); parameters[i]=p; found=true; break; }
+    QJsonObject inputs;
+    for (auto it=values.cbegin();it!=values.cend();++it)
+        inputs.insert(it.key(),it.value().toString());
+    const auto r=m_bridge->invoke(QStringLiteral("save_parameter_defaults"),{
+        {QStringLiteral("tool_id"),toolId},{QStringLiteral("values"),inputs}});
+    QString message;
+    if (r.ok) {
+        reloadToolData(false);
+        message=values.size()==1
+            ? QStringLiteral("已更新参数“%1”的默认值。").arg(values.firstKey())
+            : QStringLiteral("已更新参数默认值。");
+    } else {
+        message=QStringLiteral("默认值保存失败：%1").arg(r.errorMessage);
     }
-    if (!found) return false;
-    const auto executor=tool.value(QStringLiteral("executor")).toObject();
-    const auto parsed=m_bridge->invoke(QStringLiteral("parse_parameter_templates"),{
-        {QStringLiteral("command"),executor.value(QStringLiteral("command"))},
-        {QStringLiteral("args"),executor.value(QStringLiteral("args")).toArray()},
-        {QStringLiteral("existing"),parameters}});
-    if (!parsed.ok) { setToolStatus(toolId,parsed.errorMessage); return false; }
-    bool retained=false;
-    for (const auto &entry:parsed.array()) {
-        const auto p=entry.toObject();
-        if (p.value(QStringLiteral("id")).toString()==parameterId &&
-            p.value(QStringLiteral("default")).toVariant().toString()==value) { retained=true; break; }
-    }
-    if (!retained) {
-        setToolStatus(toolId,QStringLiteral("请在命令编辑器中修改参数模板的默认值"));
-        return false;
-    }
-    tool.insert(QStringLiteral("parameters"),parameters);
-    const auto r=m_bridge->invoke(QStringLiteral("update_custom_tool"),{{QStringLiteral("tool"),tool}});
-    if (r.ok) reloadTools(); else setToolStatus(toolId,r.errorMessage);
+    setToolStatus(toolId,message);
+    loadConsole(toolId);
+    appendLine(m_console[toolId],message+QLatin1Char('\n'),false);
+    emit toolConsoleChanged(toolId);
+    appendConsoleMessage(message+QLatin1Char('\n'));
     return r.ok;
 }
 bool AppController::deleteSelected() {
@@ -551,41 +558,79 @@ QString AppController::pythonEnvironmentDirectory() const {
     return {};
 }
 bool AppController::checkSelectedPythonDependencies() {
+    if (m_pythonChecking || pythonRuntimeBusy()) return false;
     const auto ex=m_raw.value(m_selected).value(QStringLiteral("executor")).toObject();
     if (ex.value(QStringLiteral("kind")).toString()!=QStringLiteral("python")) return false;
-    auto path=ex.value(QStringLiteral("command")).toString();
-    if (QFileInfo(path).isRelative()) {
-        const auto info=m_bridge->invoke(QStringLiteral("get_app_info")).object();
-        path=QDir(info.value(QStringLiteral("scripts_dir")).toString()).filePath(path);
+    const auto command=ex.value(QStringLiteral("command")).toString();
+    const auto info=m_bridge->invoke(QStringLiteral("get_app_info")).object();
+    const auto resolvePath=[&info](QString path) {
+        if (QFileInfo(path).isRelative()) {
+            const bool scriptsRelative=path.startsWith(QStringLiteral("scripts/")) || path.startsWith(QStringLiteral("scripts\\"));
+            path=QDir(info.value(scriptsRelative?QStringLiteral("data_dir"):QStringLiteral("scripts_dir")).toString()).filePath(path);
+        }
+        return path;
+    };
+    QJsonObject args;
+    if (!command.contains(QLatin1Char('\n')) && !command.contains(QLatin1Char('\r'))) {
+        auto path=resolvePath(command.trimmed());
+        if (!QFileInfo(path).isFile()) {
+            const auto match=QRegularExpression(QStringLiteral("^\\s*(?:\"([^\"]+)\"|(\\S+))")).match(command);
+            if (match.hasMatch()) path=resolvePath(match.captured(1).isEmpty()?match.captured(2):match.captured(1));
+        }
+        if (QFileInfo(path).isFile()) args.insert(QStringLiteral("path"),path);
     }
-    m_bridge->invokeAsync(QStringLiteral("inspect_python_script"),{{QStringLiteral("path"),path}},this,
-        [this](const RustResult &r) {
+    if (args.isEmpty()) args.insert(QStringLiteral("source"),command);
+    m_pythonChecking=true; emit pythonDoctorStateChanged();
+    m_bridge->invokeAsync(QStringLiteral("python_doctor_check"),args,this,
+        [this, toolId=m_selected](const RustResult &r) {
+            m_pythonChecking=false; emit pythonDoctorStateChanged();
+            if (toolId!=m_selected) return;
             if (!r.ok) { emit pythonDoctorWarning(r.errorMessage); return; }
-            QStringList imports; for (const auto &v:r.array()) imports.append(v.toString());
-            emit pythonDoctorWarning(imports.isEmpty()?QStringLiteral("未发现 Python 依赖"):QStringLiteral("脚本导入的模块：")+imports.join(QStringLiteral(", ")));
+            const auto report=r.object();
+            const auto error=report.value(QStringLiteral("error")).toString();
+            if (!error.isEmpty()) {
+                emit pythonDoctorWarning(QStringLiteral("Python 环境检查失败，请检查插件设置：")+error);
+                return;
+            }
+            QStringList missing;
+            for (const auto &v:report.value(QStringLiteral("missing")).toArray()) missing.append(v.toString());
+            emit pythonDoctorWarning(missing.isEmpty()?QStringLiteral("未发现缺失的 Python 依赖"):QStringLiteral("发现缺失的 Python 依赖，请确认后安装。"));
+            if (!missing.isEmpty()) emit pythonDoctorInstallSuggestion(missing.join(QStringLiteral(", ")));
         });
     return true;
 }
-bool AppController::installPythonDependencies(const QString &) {
-    emit pythonDependencyInstallFinished(false,QStringLiteral("当前 RPC 尚未提供 Python 依赖安装接口")); return false;
+bool AppController::installPythonDependencies(const QString &packages) {
+    if (pythonRuntimeBusy() || m_pythonChecking) return false;
+    QJsonArray list;
+    for (const auto &name:packages.split(QRegularExpression(QStringLiteral("[,\\s]+")),Qt::SkipEmptyParts)) list.append(name);
+    if (list.isEmpty()) return false;
+    m_pythonInstalling=true; emit pythonDoctorStateChanged();
+    emit pythonDependencyInstallStatus(QStringLiteral("正在安装 Python 依赖…"));
+    m_bridge->invokeAsync(QStringLiteral("python_install_dependencies"),{{QStringLiteral("packages"),list}},this,
+        [this](const RustResult &r) {
+            m_pythonInstalling=false; emit pythonDoctorStateChanged();
+            emit pythonDependencyInstallFinished(r.ok,r.ok?QStringLiteral("依赖已安装"):r.errorMessage);
+        });
+    return true;
 }
-void AppController::cancelPythonDependencyInstall() { emit pythonDependencyInstallStatus(QStringLiteral("没有正在执行的安装")); }
+void AppController::cancelPythonDependencyInstall() {
+    if (!m_pythonInstalling) return;
+    m_bridge->invokeAsync(QStringLiteral("python_cancel_install"),{},this,[this](const RustResult &r) {
+        if (m_pythonInstalling && r.ok && r.boolValue()) emit pythonDependencyInstallStatus(QStringLiteral("正在取消…"));
+    });
+}
 QString AppController::previewAndroidDetection(const QString &kind,const QString &command,const QString &mode) const {
-    if (mode==QStringLiteral("use")) return QStringLiteral("使用 Android 设备");
-    if (mode==QStringLiteral("none")) return QStringLiteral("不使用 Android 设备");
-    const auto executor=m_raw.value(m_selected).value(QStringLiteral("executor")).toObject();
-    if (executor.value(QStringLiteral("kind")).toString()==kind &&
-        executor.value(QStringLiteral("command")).toString()==command &&
-        executor.value(QStringLiteral("android_device_mode")).toString()==mode) {
-        const auto r=m_bridge->invoke(QStringLiteral("analyze_tool_adb"),toolArg(m_selected));
-        if (r.ok) {
-            const auto a=r.object();
-            if (a.value(QStringLiteral("needs_device")).toBool()) return QStringLiteral("自动检测：需要 Android 设备");
-            if (a.value(QStringLiteral("uses_adb")).toBool()) return QStringLiteral("自动检测：使用 ADB");
-            return QStringLiteral("自动检测：无需 Android 设备");
-        }
-    }
-    return QStringLiteral("自动检测（保存后由 Rust 分析）");
+    const auto r=m_bridge->invoke(QStringLiteral("analyze_command_adb"),{
+        {QStringLiteral("kind"),kind},{QStringLiteral("command"),command},
+        {QStringLiteral("args"),QJsonArray{}},{QStringLiteral("android_device_mode"),mode}});
+    if (!r.ok) return kind.isEmpty()?QStringLiteral("请选择运行方式。"):r.errorMessage;
+    const auto a=r.object();
+    const auto reason=a.value(QStringLiteral("reason")).toString();
+    if (!reason.isEmpty()) return reason;
+    if (a.value(QStringLiteral("explicit_target")).toBool()) return QStringLiteral("自动检测：已指定 Android 设备");
+    if (a.value(QStringLiteral("needs_device")).toBool()) return QStringLiteral("自动检测：需要 Android 设备");
+    if (a.value(QStringLiteral("uses_adb")).toBool()) return QStringLiteral("自动检测：使用 ADB");
+    return QStringLiteral("自动检测：无需 Android 设备");
 }
 
 ToolSessionController::ToolSessionController(AppController *backend,const QString &id)

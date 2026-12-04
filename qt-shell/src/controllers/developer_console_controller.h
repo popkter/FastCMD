@@ -119,7 +119,7 @@ private:
     void pruneGroups();
     RustBridge *m_bridge;
     QString m_initialDir, m_active, m_defaultGroup, m_layout = QStringLiteral("horizontal");
-    QString m_python, m_environment, m_pluginDir, m_status, m_version = QStringLiteral("7.6.6");
+    QString m_python, m_environment, m_pluginDir, m_status, m_version = QStringLiteral("最新稳定版");
     QVariantList m_tabs, m_groups;
     struct TerminalHistory {
         void append(const QString &data);

@@ -12,6 +12,7 @@ class UpdateController : public QObject {
     Q_PROPERTY(QString releaseName READ releaseName NOTIFY stateChanged)
     Q_PROPERTY(QString releaseNotes READ releaseNotes NOTIFY stateChanged)
     Q_PROPERTY(QString releasePageUrl READ releasePageUrl NOTIFY stateChanged)
+    Q_PROPERTY(QString downloadPath READ downloadPath NOTIFY stateChanged)
     Q_PROPERTY(int downloadProgress READ downloadProgress NOTIFY stateChanged)
     Q_PROPERTY(QString downloadedSize READ downloadedSize NOTIFY stateChanged)
     Q_PROPERTY(QString totalSize READ totalSize NOTIFY stateChanged)
@@ -27,6 +28,7 @@ public:
     QString releaseName() const { return m_release.value(QStringLiteral("name")).toString(); }
     QString releaseNotes() const { return m_release.value(QStringLiteral("notes")).toString(); }
     QString releasePageUrl() const { return m_release.value(QStringLiteral("release_page_url")).toString(availableVersion().isEmpty() ? QString() : QStringLiteral("https://github.com/popkter/PopToolProject/releases")); }
+    QString downloadPath() const { return m_downloadPath; }
     int downloadProgress() const { return m_progress; }
     QString downloadedSize() const { return m_downloadedSize; }
     QString totalSize() const { return m_totalSize; }
@@ -37,7 +39,11 @@ public:
     Q_INVOKABLE bool checkForUpdatesAutomatically();
     Q_INVOKABLE bool setPrereleaseUpdatesEnabled(bool enabled);
     Q_INVOKABLE bool downloadUpdate();
+    // C++ callers may supply an already-discovered release (including local
+    // offline releases). The QML entry point still uses the checked release.
+    bool downloadUpdate(const QJsonObject &release);
     Q_INVOKABLE bool downloadInBackground();
+    Q_INVOKABLE bool startBackgroundDownload() { return downloadInBackground(); }
     Q_INVOKABLE bool cancelDownload();
     Q_INVOKABLE void skipVersion();
     Q_INVOKABLE bool installAndRestart();
@@ -52,12 +58,12 @@ private:
     bool saveFields(const QJsonObject &fields);
     bool startCheck(bool manual);
     void setState(const QString &state, const QString &status);
-    bool unsupported(const QString &message);
+
     RustBridge *m_bridge;
     QJsonObject m_config,m_release;
-    QString m_currentVersion,m_state=QStringLiteral("idle"),m_status,m_downloadedSize,m_totalSize;
+    QString m_currentVersion,m_state=QStringLiteral("idle"),m_status,m_downloadedSize,m_totalSize,m_downloadPath;
     int m_progress=0;
-    bool m_closed=false,m_checking=false,m_background=false;
+    bool m_closed=false,m_checking=false,m_background=false,m_downloading=false,m_installing=false;
 };
 
 

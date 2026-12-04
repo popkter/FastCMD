@@ -15,9 +15,9 @@ Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", re
 - `terminal_tabs_changed`: `null`
 - `launcher_state_changed`: `null`
 - `recording_state_changed`: `{ recording, exporting, message }`
-- `plugin_state_changed`: `{ kind, status, progress, message }`
+- `plugin_state_changed`: `{ plugin, busy, status }` (download progress may be encoded as `downloading:<percent>` in status)
 - `video_state_changed`: `null`
-- `update_state_changed`: `{ state, version, progress, message }`
+- `update_state_changed`: `{ state, version, progress }`
 
 ---
 

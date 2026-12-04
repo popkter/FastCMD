@@ -74,6 +74,7 @@ AppDialog {
 
                 DesktopScrollView {
                     id: releaseNotesScroll
+                    visible: root.controller.releaseNotes.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.preferredHeight: releaseNotesText.implicitHeight
@@ -98,7 +99,7 @@ AppDialog {
 
                 Text {
                     visible: root.controller.releasePageUrl.length > 0
-                    text: "在 GitHub 查看此版本"
+                    text: "在 GitHub 查看版本发布"
                     color: _visualPalette.primary
                     font.pixelSize: Theme.fontSupporting
                     MouseArea {

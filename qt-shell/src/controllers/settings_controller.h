@@ -54,6 +54,9 @@ public:
     Q_INVOKABLE bool openConfigurationDirectory();
     Q_INVOKABLE bool importConfiguration();
     Q_INVOKABLE bool exportConfiguration();
+    // Keep path-based operations independent from the native file dialogs.
+    bool importConfiguration(const QString &path);
+    bool exportConfiguration(const QString &path);
     Q_INVOKABLE bool restartApplication();
     Q_INVOKABLE void markUserGuideSeen();
     Q_INVOKABLE bool saveCustomScriptConcurrency(int value);

@@ -57,8 +57,7 @@ set(QOBJECT_HEADERS
 qt6_wrap_cpp(POPTOOLS_MOC_SOURCES ${QOBJECT_HEADERS})
 qt6_wrap_cpp(POPTOOLS_SCRCPY_MOC src/platform/scrcpy_window_host.h)
 
-set(APP_SOURCES
-    src/main.cpp
+set(POPTOOLS_CONTROLLER_SOURCES
     src/rust_bridge.cpp
     terminal/terminalitem.cpp
     src/controllers/tool_list_model.cpp
@@ -81,6 +80,7 @@ set(APP_SOURCES
     ${POPTOOLS_MOC_SOURCES}
 )
 
+set(APP_SOURCES src/main.cpp ${POPTOOLS_CONTROLLER_SOURCES})
 if(WIN32)
     list(APPEND APP_SOURCES app.rc)
 endif()
@@ -152,4 +152,54 @@ if(WIN32 AND BUILD_TESTING)
     add_test(NAME scrcpy_window_host_test COMMAND scrcpy_window_host_test)
     set_tests_properties(scrcpy_window_host_test PROPERTIES
         TIMEOUT 30 ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>;QT_QPA_PLATFORM=windows;QT_SCALE_FACTOR=1.5")
+endif()
+
+if(WIN32 AND BUILD_TESTING)
+    add_executable(controller_parity_test
+        tests/controller_parity_test.cpp
+        ${POPTOOLS_CONTROLLER_SOURCES}
+    )
+    # Reuse the shell's exact controller compilation and linking contract.
+    foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+        get_target_property(value poptools_workbench ${prop})
+        if(value)
+            set_target_properties(controller_parity_test PROPERTIES ${prop} "${value}")
+        endif()
+    endforeach()
+    target_compile_definitions(controller_parity_test PRIVATE
+        POPTOOLS_TEST_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/../resources")
+    add_test(NAME controller_parity_test COMMAND controller_parity_test)
+    set_tests_properties(controller_parity_test PROPERTIES TIMEOUT 240)
+    # Preserve PATH for external runtimes, while preferring the configured Qt and Rust DLLs.
+    # Offscreen provides a private clipboard and avoids taking desktop focus.
+    set_tests_properties(controller_parity_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${POPTOOLS_FFI_LIB_DIR}")
+    # ENVIRONMENT_MODIFICATION was introduced in CMake 3.22; keep 3.21 support.
+    if(CMAKE_VERSION VERSION_LESS 3.22)
+        string(REPLACE ";" "\\;" inherited_path "$ENV{PATH}")
+        set_property(TEST controller_parity_test APPEND PROPERTY ENVIRONMENT
+            "PATH=${POPTOOLS_FFI_LIB_DIR}\\;$<TARGET_FILE_DIR:Qt6::Core>\\;${inherited_path}")
+    endif()
+
+    get_target_property(QT_CORE_LOCATION Qt6::Core IMPORTED_LOCATION_RELEASE)
+    if(NOT QT_CORE_LOCATION)
+        get_target_property(QT_CORE_LOCATION Qt6::Core IMPORTED_LOCATION)
+    endif()
+    get_filename_component(QT_BIN_DIR "${QT_CORE_LOCATION}" DIRECTORY)
+    find_program(QML_TEST_RUNNER NAMES qmltestrunner.exe qmltestrunner
+        HINTS "${QT_BIN_DIR}" NO_DEFAULT_PATH)
+    if(QML_TEST_RUNNER)
+        foreach(test_name tst_terminal_tab_close tst_parity_components)
+            add_test(NAME ${test_name} COMMAND "${QML_TEST_RUNNER}"
+                -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test_name}.qml")
+            set_tests_properties(${test_name} PROPERTIES TIMEOUT 60
+                ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic;QT_FORCE_STDERR_LOGGING=1"
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT_BIN_DIR}")
+            if(CMAKE_VERSION VERSION_LESS 3.22)
+                set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
+                    "PATH=${QT_BIN_DIR}\\;${inherited_path}")
+            endif()
+        endforeach()
+    endif()
 endif()

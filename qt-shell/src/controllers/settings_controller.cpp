@@ -123,6 +123,9 @@ bool SettingsController::openRuntimeDirectory(const QString &name) {
 }
 bool SettingsController::importConfiguration() {
     const auto path=QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择配置备份目录"),QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    return importConfiguration(path);
+}
+bool SettingsController::importConfiguration(const QString &path) {
     if (path.isEmpty()) return false;
     const auto r=m_bridge->invoke(QStringLiteral("import_workspace_backup"),{{QStringLiteral("source"),path}});
     if (!r.ok) { setStatus(r.errorMessage); return false; }
@@ -133,6 +136,9 @@ bool SettingsController::importConfiguration() {
 }
 bool SettingsController::exportConfiguration() {
     const auto path=QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择备份目标目录"),QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    return exportConfiguration(path);
+}
+bool SettingsController::exportConfiguration(const QString &path) {
     if (path.isEmpty()) return false;
     const auto r=m_bridge->invoke(QStringLiteral("export_workspace_backup"),{{QStringLiteral("target"),path}});
     if (!r.ok) { setStatus(r.errorMessage); return false; }
@@ -148,9 +154,17 @@ QString SettingsController::chooseGuidePath(const QString &kind) const {
     return kind==QStringLiteral("directory")?QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择文件夹")):
         QFileDialog::getOpenFileName(nullptr,QStringLiteral("选择文件"));
 }
-QVariantMap SettingsController::previewGuideTemplate(const QString &text,const QVariantMap &) const {
-    const auto r=m_bridge->invoke(QStringLiteral("parse_parameter_templates"),{{QStringLiteral("command"),text}});
-    return {{QStringLiteral("parameters"),r.ok?r.value.toVariant():QVariant(QVariantList{})},
-        {QStringLiteral("result"),QString()},{QStringLiteral("error"),r.ok?QStringLiteral("当前 RPC 尚未提供模板渲染接口"):r.errorMessage}};
+QVariantMap SettingsController::previewGuideTemplate(const QString &text,const QVariantMap &values) const {
+    QJsonObject inputs;
+    for (auto it=values.cbegin();it!=values.cend();++it)
+        inputs.insert(it.key(),it.value().toString());
+    const auto r=m_bridge->invoke(QStringLiteral("render_parameter_template"),{
+        {QStringLiteral("command"),text},{QStringLiteral("args"),QJsonArray{}},
+        {QStringLiteral("values"),inputs}});
+    if (!r.ok) return {{QStringLiteral("parameters"),QVariantList{}},
+        {QStringLiteral("result"),QString()},{QStringLiteral("error"),r.errorMessage}};
+    auto preview=r.object().toVariantMap();
+    preview.insert(QStringLiteral("error"),r.object().value(QStringLiteral("error")).toString());
+    return preview;
 }
 

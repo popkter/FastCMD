@@ -27,6 +27,200 @@ use tokio::sync::{oneshot, watch};
 type Values = HashMap<String, Value>;
 const SCRCPY_PRESET: &str = "preset.android.scrcpy";
 
+enum StreamEncodingDecoder {
+    Utf8(Utf8Stream),
+    Latin1,
+    Utf16 {
+        little_endian: bool,
+        pending: Vec<u8>,
+    },
+    #[cfg(windows)]
+    CodePage {
+        page: u32,
+        pending: Vec<u8>,
+    },
+}
+
+impl StreamEncodingDecoder {
+    fn new(encoding: &str) -> Self {
+        match encoding.trim().to_ascii_lowercase().as_str() {
+            "latin1" | "latin-1" | "iso-8859-1" => Self::Latin1,
+            "utf-16" | "utf-16le" => Self::Utf16 {
+                little_endian: true,
+                pending: Vec::new(),
+            },
+            "utf-16be" => Self::Utf16 {
+                little_endian: false,
+                pending: Vec::new(),
+            },
+            #[cfg(windows)]
+            "gbk" | "gb2312" | "cp936" => Self::code_page(936),
+            #[cfg(windows)]
+            "gb18030" => Self::code_page(54936),
+            #[cfg(windows)]
+            "big5" | "cp950" => Self::code_page(950),
+            #[cfg(windows)]
+            "shift_jis" | "shift-jis" | "sjis" | "cp932" => Self::code_page(932),
+            #[cfg(windows)]
+            "ansi" | "system" => Self::code_page(0),
+            #[cfg(windows)]
+            "oem" => Self::code_page(1),
+            _ => Self::Utf8(Utf8Stream::default()),
+        }
+    }
+
+    #[cfg(windows)]
+    fn code_page(page: u32) -> Self {
+        let page = match page {
+            // SAFETY: these Win32 functions have no arguments or preconditions.
+            0 => unsafe { GetACP() },
+            1 => unsafe { GetOEMCP() },
+            page => page,
+        };
+        if page == 65001 {
+            Self::Utf8(Utf8Stream::default())
+        } else {
+            Self::CodePage {
+                page,
+                pending: Vec::new(),
+            }
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> String {
+        match self {
+            Self::Utf8(decoder) => decoder.push(bytes),
+            Self::Latin1 => bytes.iter().map(|&byte| char::from(byte)).collect(),
+            Self::Utf16 {
+                little_endian,
+                pending,
+            } => {
+                pending.extend_from_slice(bytes);
+                let mut units: Vec<_> = pending
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        let pair = [pair[0], pair[1]];
+                        if *little_endian {
+                            u16::from_le_bytes(pair)
+                        } else {
+                            u16::from_be_bytes(pair)
+                        }
+                    })
+                    .collect();
+                if units
+                    .last()
+                    .is_some_and(|unit| (0xD800..=0xDBFF).contains(unit))
+                {
+                    units.pop();
+                }
+                pending.drain(..units.len() * 2);
+                String::from_utf16_lossy(&units)
+            }
+            #[cfg(windows)]
+            Self::CodePage { page, pending } => {
+                pending.extend_from_slice(bytes);
+                // Newline is ASCII in the supported Windows code pages. Keep
+                // an unfinished line, but drain long lines at character boundaries.
+                let complete = pending
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1);
+                let end = if pending.len() - complete >= 16 * 1024 {
+                    complete + complete_code_page_prefix(*page, &pending[complete..])
+                } else {
+                    complete
+                };
+                let text = decode_code_page(*page, &pending[..end]);
+                pending.drain(..end);
+                text
+            }
+        }
+    }
+
+    fn finish(&mut self) -> String {
+        match self {
+            Self::Utf8(decoder) => decoder.finish(),
+            Self::Latin1 => String::new(),
+            Self::Utf16 { pending, .. } => {
+                // The only remaining bytes represent an incomplete code unit
+                // or an unpaired high surrogate.
+                let bytes = std::mem::take(pending);
+                char::REPLACEMENT_CHARACTER
+                    .to_string()
+                    .repeat(bytes.len().div_ceil(2))
+            }
+            #[cfg(windows)]
+            Self::CodePage { page, pending } => decode_code_page(*page, &std::mem::take(pending)),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn MultiByteToWideChar(
+        code_page: u32,
+        flags: u32,
+        multi_byte_str: *const u8,
+        cb_multi_byte: i32,
+        wide_char_str: *mut u16,
+        cch_wide_char: i32,
+    ) -> i32;
+    fn IsDBCSLeadByteEx(code_page: u32, test_char: u8) -> i32;
+    fn GetACP() -> u32;
+    fn GetOEMCP() -> u32;
+}
+
+#[cfg(windows)]
+fn complete_code_page_prefix(page: u32, bytes: &[u8]) -> usize {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let first = bytes[offset];
+        let remaining = &bytes[offset..];
+        let length = if page == 54936 && (0x81..=0xFE).contains(&first) {
+            if remaining.get(1).is_some_and(u8::is_ascii_digit) {
+                4
+            } else {
+                2
+            }
+        // SAFETY: this function accepts a code page and a single byte by value.
+        } else if unsafe { IsDBCSLeadByteEx(page, first) } != 0 {
+            2
+        } else {
+            1
+        };
+        if remaining.len() < length {
+            break;
+        }
+        offset += length;
+    }
+    offset
+}
+
+#[cfg(windows)]
+fn decode_code_page(page: u32, bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let Ok(length) = i32::try_from(bytes.len()) else {
+        return String::from_utf8_lossy(bytes).into_owned();
+    };
+    // SAFETY: the input slice has length bytes; a null output with zero
+    // capacity requests the required size. The second call owns that buffer.
+    let needed =
+        unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), length, std::ptr::null_mut(), 0) };
+    if needed > 0 {
+        let mut units = vec![0; needed as usize];
+        let written = unsafe {
+            MultiByteToWideChar(page, 0, bytes.as_ptr(), length, units.as_mut_ptr(), needed)
+        };
+        if written > 0 {
+            return String::from_utf16_lossy(&units[..written as usize]);
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ScrcpyWindowSession {
     pub pid: u32,
@@ -344,10 +538,11 @@ impl ExecutionCoordinator {
             self.events.clone(),
         );
         let tool_id = id.clone();
+        let encoding = tool.executor.encoding;
         tokio::spawn(async move {
             let decoders = [
-                Mutex::new(Utf8Stream::default()),
-                Mutex::new(Utf8Stream::default()),
+                Mutex::new(StreamEncodingDecoder::new(&encoding)),
+                Mutex::new(StreamEncodingDecoder::new(&encoding)),
             ];
             let result = child
                 .wait_until(
@@ -515,5 +710,61 @@ fn scrcpy_preset_definition() -> ToolDefinition {
             confirm_before_run: false,
             output_mode: "inline".into(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamEncodingDecoder;
+
+    #[test]
+    fn decode_utf8_and_utf16_across_reads() {
+        let mut decoder = StreamEncodingDecoder::new(" UTF8 ");
+        let bytes = "测试中文\n".as_bytes();
+        let mut text = decoder.push(&bytes[..2]);
+        text.push_str(&decoder.push(&bytes[2..]));
+        text.push_str(&decoder.finish());
+        assert_eq!(text, "测试中文\n");
+        for (name, little_endian) in [("utf-16le", true), ("utf-16be", false)] {
+            let mut decoder = StreamEncodingDecoder::new(name);
+            let bytes: Vec<_> = "测试🙂\n"
+                .encode_utf16()
+                .flat_map(|u| {
+                    if little_endian {
+                        u.to_le_bytes()
+                    } else {
+                        u.to_be_bytes()
+                    }
+                })
+                .collect();
+            let mut text = String::new();
+            for byte in bytes {
+                text.push_str(&decoder.push(&[byte]));
+            }
+            text.push_str(&decoder.finish());
+            assert_eq!(text, "测试🙂\n");
+        }
+        let mut latin1 = StreamEncodingDecoder::new("ISO-8859-1");
+        assert_eq!(latin1.push(&[0xE9, b'\n']), "é\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decode_gbk_and_gb18030_across_reads() {
+        let bytes = [0xB2, 0xE2, 0xCA, 0xD4, 0xD6, 0xD0, 0xCE, 0xC4];
+        for encoding in ["gbk", "cp936", "gb2312", "gb18030"] {
+            let mut decoder = StreamEncodingDecoder::new(encoding);
+            assert_eq!(decoder.push(&bytes), "");
+            assert_eq!(decoder.finish(), "测试中文");
+            assert_eq!(decoder.push(&bytes[..3]), "");
+            assert_eq!(decoder.push(&bytes[3..7]), "");
+            assert_eq!(decoder.push(&[bytes[7], b'\n']), "测试中文\n");
+            assert_eq!(decoder.finish(), "");
+        }
+        let mut decoder = StreamEncodingDecoder::new("gb18030");
+        let mut bytes = vec![b'a'; 16 * 1024];
+        bytes.extend([0x90, 0x30, 0x81]);
+        assert_eq!(decoder.push(&bytes), "a".repeat(16 * 1024));
+        assert_eq!(decoder.push(&[0x30, b'\n']), "𐀀\n");
     }
 }

@@ -1,6 +1,9 @@
 #include "plugin_controller.h"
 #include "../rust_bridge.h"
 #include <QFileDialog>
+#include <QVersionNumber>
+#include <QRegularExpression>
+#include <QTimer>
 namespace {
 QString displayName(const QString &kind) {
     if (kind==QStringLiteral("python")) return QStringLiteral("Python");
@@ -11,10 +14,24 @@ QString displayName(const QString &kind) {
 PluginController::PluginController(RustBridge *bridge,QObject *parent) : QObject(parent),m_bridge(bridge) {
     connect(bridge,&RustBridge::appEventReceived,this,[this](const QString &type,const QJsonValue &payload){
         if (m_closed || type!=QStringLiteral("plugin_state_changed")) return;
-        const auto p=payload.toObject(); const auto id=p.value(QStringLiteral("kind")).toString(p.value(QStringLiteral("plugin")).toString());
+        const auto p=payload.toObject(); const auto id=p.value(QStringLiteral("plugin")).toString();
         const auto status=p.value(QStringLiteral("status")).toString();
-        updateRow(id,p.value(QStringLiteral("message")).toString(status),p.value(QStringLiteral("progress")).toInt(),
-                  m_busy.contains(id) || p.value(QStringLiteral("busy")).toBool() || status==QStringLiteral("installing") || status==QStringLiteral("downloading"));
+        const bool eventBusy=p.value(QStringLiteral("busy")).toBool();
+        if (eventBusy) m_eventBusy.insert(id); else m_eventBusy.remove(id);
+        if (id==QStringLiteral("python") && m_pythonInstalling) emit pythonDependencyInstallStatus(status);
+        auto message=status;
+        int progress=0;
+        if (status==QStringLiteral("discovering")) { message=QStringLiteral("正在查找发行包…"); progress=1; }
+        else if (status==QStringLiteral("downloading")) message=QStringLiteral("正在下载…");
+        else if (status.startsWith(QStringLiteral("downloading:"))) {
+            message=QStringLiteral("正在下载…"); progress=status.section(QLatin1Char(':'),1).toInt();
+        }
+        else if (status==QStringLiteral("extracting")) { message=QStringLiteral("正在解压…"); progress=70; }
+        else if (status==QStringLiteral("complete")) { message=QStringLiteral("操作完成"); progress=100; }
+        updateRow(id,message,progress,
+                  m_busy.contains(id) || eventBusy);
+        if (!m_busy.contains(id) && !eventBusy)
+            QTimer::singleShot(0,this,[this] { if (!m_closed) refresh(); });
     });
     refresh();
 }
@@ -29,7 +46,7 @@ void PluginController::refresh() {
         const auto record=item.value(QStringLiteral("record")).toObject();
         const auto source=config.value(id).toObject();
         const auto package=record.value(QStringLiteral("package")).toObject();
-        const auto latest=item.value(QStringLiteral("latest_package")).toObject();
+        const auto latest=m_latest.value(id, item.value(QStringLiteral("latest_package")).toObject());
         const auto version=package.value(QStringLiteral("version")).toString();
         const auto latestVersion=latest.value(QStringLiteral("version")).toString();
         const bool installed=item.value(QStringLiteral("available")).toBool();
@@ -44,8 +61,8 @@ void PluginController::refresh() {
             {QStringLiteral("customScrcpy"),source.value(QStringLiteral("custom_scrcpy")).toString()},
             {QStringLiteral("path"),item.value(QStringLiteral("resolved_path")).toString()},
             {QStringLiteral("status"),installed?QStringLiteral("已安装"):QStringLiteral("未安装")},
-            {QStringLiteral("latest"),latestVersion},{QStringLiteral("canUpdate"),!latestVersion.isEmpty() && latestVersion!=version},
-            {QStringLiteral("busy"),m_busy.contains(id)},{QStringLiteral("progress"),0}});
+            {QStringLiteral("latest"),latestVersion},{QStringLiteral("canUpdate"),provider==QStringLiteral("managed") && !latestVersion.isEmpty() && (version.isEmpty() || QVersionNumber::compare(QVersionNumber::fromString(latestVersion),QVersionNumber::fromString(version))>0)},
+            {QStringLiteral("busy"),m_busy.contains(id) || m_eventBusy.contains(id)},{QStringLiteral("progress"),0}});
     }
     m_plugins=rows; emit changed();
 }
@@ -65,20 +82,20 @@ bool PluginController::operate(const QString &plugin,const QString &action) {
     QString method; QJsonObject args{{QStringLiteral("kind"),plugin}};
     if (action==QStringLiteral("uninstall")) method=QStringLiteral("uninstall_plugin");
     else if (action==QStringLiteral("check")) {
-        method=QStringLiteral("probe_runtime");
-        args.insert(QStringLiteral("kind"),plugin==QStringLiteral("android")?QStringLiteral("adb"):plugin);
+        method=QStringLiteral("plugin_latest_package");
+    } else if (action==QStringLiteral("stop-server") && plugin==QStringLiteral("android")) {
+        method=QStringLiteral("android_stop_services"); args={};
     } else if (action==QStringLiteral("install") || action==QStringLiteral("update") || action==QStringLiteral("repair")) {
         const auto item=m_records.value(plugin);
-        auto package=item.value(QStringLiteral("latest_package")).toObject();
-        if (action==QStringLiteral("repair") || (action==QStringLiteral("install") && package.isEmpty()))
+        auto package=m_latest.value(plugin);
+        if (action==QStringLiteral("repair"))
             package=item.value(QStringLiteral("record")).toObject().value(QStringLiteral("package")).toObject();
-        if (package.isEmpty()) {
-            finish(plugin,false,QStringLiteral("当前 RPC 尚未提供可用的插件发行包元数据")); return false;
-        }
-        method=QStringLiteral("install_plugin"); args.insert(QStringLiteral("package"),package);
-    } else { finish(plugin,false,QStringLiteral("当前 RPC 不支持此操作")); return false; }
+        method=QStringLiteral("install_plugin"); if (!package.isEmpty()) args.insert(QStringLiteral("package"),package);
+    } else { finish(plugin,false,QStringLiteral("未知插件操作")); return false; }
     m_busy.insert(plugin); updateRow(plugin,QStringLiteral("正在处理…"),0,true);
-    m_bridge->invokeAsync(method,args,this,[this,plugin](const RustResult &r){
+    m_bridge->invokeAsync(method,args,this,[this,plugin,action](const RustResult &r){
+        if (m_closed) return;
+        if (r.ok && action==QStringLiteral("check")) m_latest.insert(plugin,r.object());
         finish(plugin,r.ok,r.ok?(r.value.isString()?r.stringValue():QStringLiteral("操作完成")):r.errorMessage);
     });
     return true;
@@ -124,8 +141,57 @@ bool PluginController::configureRuntime(const QString &plugin,const QString &pro
     return true;
 }
 void PluginController::cancel(const QString &plugin) {
-    if (m_busy.contains(plugin)) updateRow(plugin,QStringLiteral("当前 RPC 不支持取消；请等待操作完成"),0,true);
+    if (m_closed || (!m_busy.contains(plugin) && !m_eventBusy.contains(plugin))) return;
+    m_bridge->invokeAsync(QStringLiteral("plugin_cancel_install"),{{QStringLiteral("kind"),plugin}},this,
+        [this,plugin](const RustResult &r){
+            if (m_closed || (!m_busy.contains(plugin) && !m_eventBusy.contains(plugin))) return;
+            if (r.ok && r.boolValue()) updateRow(plugin,QStringLiteral("正在取消…"),0,true);
+            else if (plugin==QStringLiteral("python") && r.ok)
+                m_bridge->invokeAsync(QStringLiteral("python_cancel_install"),{},this,[this,plugin](const RustResult &cancelled){
+                    if (!m_closed && cancelled.ok && cancelled.boolValue())
+                        updateRow(plugin,QStringLiteral("正在取消…"),0,true);
+                });
+        });
 }
-void PluginController::shutdown() { m_closed=true; }
+void PluginController::shutdown() {
+    if (m_closed) return;
+    m_bridge->invoke(QStringLiteral("python_cancel_install"));
+    for (const auto &kind:(m_busy | m_eventBusy))
+        m_bridge->invoke(QStringLiteral("plugin_cancel_install"),{{QStringLiteral("kind"),kind}});
+    m_closed=true;
+}
 
 
+
+bool PluginController::pythonDoctorCheck(const QString &path,const QString &source) {
+    if (m_closed || (path.isEmpty() && source.isEmpty())) return false;
+    QJsonObject args;
+    if (!path.isEmpty()) args.insert(QStringLiteral("path"),path);
+    if (!source.isEmpty()) args.insert(QStringLiteral("source"),source);
+    m_bridge->invokeAsync(QStringLiteral("python_doctor_check"),args,this,[this](const RustResult &r){
+        if (m_closed) return;
+        if (r.ok) emit pythonDoctorChecked(r.object().toVariantMap());
+        else emit pythonDoctorChecked(QVariantMap{{QStringLiteral("error"),r.errorMessage}});
+    });
+    return true;
+}
+bool PluginController::installPythonDependencies(const QString &packages) {
+    if (m_closed || mutating() || m_pythonInstalling) return false;
+    QJsonArray list;
+    for (const auto &name:packages.split(QRegularExpression(QStringLiteral("[,\\s]+")),Qt::SkipEmptyParts)) list.append(name);
+    if (list.isEmpty()) return false;
+    m_pythonInstalling=true; m_busy.insert(QStringLiteral("python"));
+    m_bridge->invokeAsync(QStringLiteral("python_install_dependencies"),{{QStringLiteral("packages"),list}},this,[this](const RustResult &r){
+        m_pythonInstalling=false; m_busy.remove(QStringLiteral("python"));
+        if (m_closed) return;
+        refresh();
+        emit pythonDependencyInstallFinished(r.ok,r.ok?QStringLiteral("依赖已安装"):r.errorMessage);
+    });
+    return true;
+}
+void PluginController::cancelPythonDependencyInstall() {
+    if (m_closed || !m_pythonInstalling) return;
+    m_bridge->invokeAsync(QStringLiteral("python_cancel_install"),{},this,[this](const RustResult &r){
+        if (!m_closed && m_pythonInstalling && r.ok && r.boolValue()) emit pythonDependencyInstallStatus(QStringLiteral("正在取消…"));
+    });
+}

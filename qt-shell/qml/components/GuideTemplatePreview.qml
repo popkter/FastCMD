@@ -64,12 +64,20 @@ ColumnLayout {
                 }
                 AppComboBox {
                     Layout.fillWidth: true; visible: modelData.kind === "choice"
-                    model: modelData.options; textRole: "label"; valueRole: "value"
+                    model: modelData.options || []
+                    textRole: model.length && typeof model[0] === "object" ? "label" : ""
+                    valueRole: model.length && typeof model[0] === "object" ? "value" : ""
+                    currentIndex: {
+                        const value = String(modelData.default ?? "")
+                        const index = model.findIndex(option =>
+                            String(typeof option === "object" ? option.value : option) === value)
+                        return index >= 0 ? index : (model.length ? 0 : -1)
+                    }
                     onActivated: root.setValue(modelData.id, currentValue)
                 }
                 AppCheckBox {
                     visible: modelData.kind === "boolean"
-                    checked: modelData.default === true
+                    checked: modelData.default === true || String(modelData.default).toLowerCase() === "true"
                     onToggled: root.setValue(modelData.id, checked)
                 }
                 PrimaryButton {

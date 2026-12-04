@@ -14,6 +14,11 @@ ColumnLayout {
     property bool explicitTarget: false
     property bool showHoverTips: true
     property real maximumListHeight: 208
+    property bool showProcesses: false
+    readonly property string selectedSerial: deviceState.serial || ""
+    readonly property bool processListActive: showProcesses && deviceState.available
+        && controller && controller.processSerial === selectedSerial
+    onSelectedSerialChanged: showProcesses = false
     signal deviceSelected()
     spacing: Theme.space4
     RowLayout {
@@ -169,4 +174,58 @@ ColumnLayout {
             }
         }
     }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: !!root.controller && !!root.deviceState.available
+            && typeof root.controller.refreshProcesses === "function"
+        PrimaryButton {
+            Layout.fillWidth: true
+            text: root.showProcesses ? "刷新进程" : "查看设备进程"
+            iconName: "refresh"
+            tonal: true
+            enabled: !root.processListActive || !root.controller.processRefreshing
+            onClicked: {
+                root.showProcesses = true
+                root.controller.refreshProcesses(root.selectedSerial)
+            }
+        }
+        PrimaryButton {
+            visible: root.showProcesses
+            text: "收起"
+            iconName: "expand_less"
+            compact: true
+            tonal: true
+            onClicked: root.showProcesses = false
+        }
+    }
+    Text {
+        Layout.fillWidth: true
+        visible: root.processListActive && (root.controller.processRefreshing
+            || root.controller.processError.length > 0 || root.controller.processes.length === 0)
+        text: !visible ? "" : root.controller.processRefreshing ? "正在读取进程…"
+            : root.controller.processError || "没有进程记录"
+        color: _visualPalette.textSecondary
+        font.pixelSize: Theme.fontSmall
+        wrapMode: Text.WordWrap
+    }
+    ListView {
+        id: processList
+        Layout.fillWidth: true
+        Layout.preferredHeight: visible ? Math.min(count * 36, 144) : 0
+        visible: root.processListActive && count > 0
+        clip: true
+        model: root.processListActive ? root.controller.processes : []
+        ScrollBar.vertical: ScrollBar {}
+        delegate: Text {
+            required property var modelData
+            width: processList.width
+            height: 36
+            verticalAlignment: Text.AlignVCenter
+            text: modelData.label
+            elide: Text.ElideRight
+            color: _visualPalette.textPrimary
+            font.pixelSize: Theme.fontSmall
+        }
+    }
+
 }

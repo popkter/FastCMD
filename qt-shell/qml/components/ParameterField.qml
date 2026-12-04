@@ -19,6 +19,12 @@ Loader {
     readonly property real contentLeftPadding: 13
     signal submitRequested()
 
+    function saveDefault(value) {
+        const values = {}
+        values[root.parameter.id] = value
+        root.controller.saveParameterDefaults(values)
+    }
+
     function handleEnter(event, editor) {
         event.accepted = false
         if (!submitOnEnter || editor.inputMethodComposing)
@@ -110,8 +116,7 @@ Loader {
                 anchors.rightMargin: parameterTextField.pathPickerVisible
                     ? (root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize + 12 : 42) : 6
                 anchors.verticalCenter: parent.verticalCenter
-                onClicked: root.controller.setParameterDefault(
-                    root.parameter.id, parameterTextField.text)
+                onClicked: root.saveDefault(parameterTextField.text)
             }
 
             PrimaryButton {
@@ -179,8 +184,7 @@ Loader {
                 anchors.rightMargin: 6
                 anchors.top: parent.top
                 anchors.topMargin: 5
-                onClicked: root.controller.setParameterDefault(
-                    root.parameter.id, parameterTextArea.text)
+                onClicked: root.saveDefault(parameterTextArea.text)
             }
         }
     }

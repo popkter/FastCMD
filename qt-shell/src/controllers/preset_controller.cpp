@@ -2,12 +2,180 @@
 #include "android_controller.h"
 #include "rust_bridge.h"
 #include <QClipboard>
-#include <QColorDialog>
+#include <QApplication>
+#include <QCursor>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScreen>
+#include <QTimer>
+#include <QWidget>
+#include <QWindow>
+#include <QSet>
+#include <functional>
 #include <QDir>
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <algorithm>
+
+namespace {
+class ScreenColorPickerOverlay final : public QWidget {
+public:
+    ScreenColorPickerOverlay(QObject *source, std::function<void(QColor)> completed)
+        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool),
+          m_sourceWindow(qobject_cast<QWindow *>(source)),
+          m_sourceWidget(qobject_cast<QWidget *>(source)), m_completed(std::move(completed)) {
+        if (!m_sourceWindow && !m_sourceWidget) {
+            m_sourceWindow = QGuiApplication::focusWindow();
+            if (!m_sourceWindow) m_sourceWidget = QApplication::activeWindow();
+        }
+        setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setCursor(Qt::CrossCursor);
+        setAttribute(Qt::WA_DeleteOnClose);
+    }
+    ~ScreenColorPickerOverlay() override { restore(); }
+
+    void begin() {
+        QSet<QWindow *> widgetWindows;
+        for (auto *widget : QApplication::topLevelWidgets()) {
+            if (widget == this || !widget->isVisible()) continue;
+            m_widgets.append({widget, widget->windowState()});
+            if (widget->windowHandle()) widgetWindows.insert(widget->windowHandle());
+        }
+        for (auto *window : QGuiApplication::topLevelWindows()) {
+            if (window->isVisible() && !widgetWindows.contains(window))
+                m_windows.append({window, window->visibility()});
+        }
+        for (const auto &entry : m_widgets) if (entry.widget) entry.widget->hide();
+        for (const auto &entry : m_windows) if (entry.window) entry.window->hide();
+        QTimer::singleShot(120, this, [this] { capture(); });
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.drawImage(QPoint(), m_desktop);
+        const auto global = QCursor::pos();
+        const auto *screen = screenAt(global);
+        if (!screen) return;
+        const QPoint pixel = pixelAt(*screen, global);
+        const QColor color = screen->image.pixelColor(pixel);
+        constexpr int cells = 11, zoom = 12, side = cells * zoom;
+        constexpr int badgeHeight = 44, margin = 8, width = 176, height = side + badgeHeight + margin * 2;
+        const QRect bounds = screen->geometry.translated(-geometry().topLeft());
+        QPoint origin = global - geometry().topLeft() + QPoint(20, 20);
+        if (origin.x() + width > bounds.right()) origin.setX(global.x() - geometry().x() - width - 20);
+        if (origin.y() + height > bounds.bottom()) origin.setY(global.y() - geometry().y() - height - 20);
+        origin.setX(std::clamp(origin.x(), bounds.left(), std::max(bounds.left(), bounds.right() - width + 1)));
+        origin.setY(std::clamp(origin.y(), bounds.top(), std::max(bounds.top(), bounds.bottom() - height + 1)));
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(Qt::white, 1));
+        painter.setBrush(QColor(28, 28, 32, 245));
+        painter.drawRoundedRect(QRect(origin, QSize(width, height)), 9, 9);
+        const QPoint grid = origin + QPoint((width - side) / 2, margin);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        for (int y = 0; y < cells; ++y) {
+            for (int x = 0; x < cells; ++x) {
+                const auto sample = QPoint(std::clamp(pixel.x() + x - cells / 2, 0, screen->image.width() - 1),
+                    std::clamp(pixel.y() + y - cells / 2, 0, screen->image.height() - 1));
+                const QRect rect(grid + QPoint(x * zoom, y * zoom), QSize(zoom, zoom));
+                painter.fillRect(rect, screen->image.pixelColor(sample));
+                painter.setPen(QColor(0, 0, 0, 85));
+                painter.drawRect(rect.adjusted(0, 0, -1, -1));
+            }
+        }
+        const QRect center(grid + QPoint(cells / 2 * zoom, cells / 2 * zoom), QSize(zoom, zoom));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(Qt::black, 3)); painter.drawRect(center);
+        painter.setPen(QPen(Qt::white, 1)); painter.drawRect(center);
+        const QRect badge(origin + QPoint(margin, side + margin), QSize(width - margin * 2, badgeHeight));
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(48, 48, 54));
+        painter.drawRoundedRect(badge, 16, 16);
+        painter.setPen(Qt::white);
+        painter.drawText(badge, Qt::AlignCenter, color.name(QColor::HexRgb).toUpper() + QLatin1Char('\n')
+            + QStringLiteral("RGB(%1, %2, %3)").arg(color.red()).arg(color.green()).arg(color.blue()));
+    }
+    void mouseMoveEvent(QMouseEvent *) override { update(); }
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::RightButton) { finish({}); return; }
+        if (event->button() == Qt::LeftButton) {
+            const auto global = event->globalPosition().toPoint();
+            if (const auto *screen = screenAt(global)) finish(screen->image.pixelColor(pixelAt(*screen, global)));
+        }
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Escape) finish({});
+        else QWidget::keyPressEvent(event);
+    }
+    void closeEvent(QCloseEvent *event) override {
+        complete({});
+        QWidget::closeEvent(event);
+    }
+private:
+    struct Screenshot { QRect geometry; QImage image; qreal dpr; };
+    struct HiddenWindow { QPointer<QWindow> window; QWindow::Visibility visibility; };
+    struct HiddenWidget { QPointer<QWidget> widget; Qt::WindowStates state; };
+    void capture() {
+        QRect virtualGeometry;
+        for (auto *screen : QGuiApplication::screens()) {
+            const auto pixmap = screen->grabWindow(0);
+            if (pixmap.isNull()) continue;
+            auto image = pixmap.toImage();
+            image.setDevicePixelRatio(1);
+            m_screens.append({screen->geometry(), image, pixmap.devicePixelRatio()});
+            virtualGeometry = virtualGeometry.united(screen->geometry());
+        }
+        if (m_screens.isEmpty() || virtualGeometry.isEmpty()) { finish({}); return; }
+        m_desktop = QImage(virtualGeometry.size(), QImage::Format_RGB32);
+        if (m_desktop.isNull()) { finish({}); return; }
+        m_desktop.fill(Qt::black);
+        {
+            QPainter painter(&m_desktop);
+            for (const auto &screen : m_screens)
+                painter.drawImage(screen.geometry.translated(-virtualGeometry.topLeft()), screen.image);
+        }
+        setGeometry(virtualGeometry);
+        show(); raise(); activateWindow(); setFocus();
+        grabMouse(); grabKeyboard();
+    }
+    const Screenshot *screenAt(const QPoint &global) const {
+        for (const auto &screen : m_screens) if (screen.geometry.contains(global)) return &screen;
+        return nullptr;
+    }
+    static QPoint pixelAt(const Screenshot &screen, const QPoint &global) {
+        const QPointF offset = QPointF(global - screen.geometry.topLeft()) * screen.dpr;
+        return QPoint(std::clamp(qRound(offset.x()), 0, screen.image.width() - 1),
+            std::clamp(qRound(offset.y()), 0, screen.image.height() - 1));
+    }
+    void restore() {
+        if (m_restored) return;
+        m_restored = true;
+        for (const auto &entry : m_windows) if (entry.window) entry.window->setVisibility(entry.visibility);
+        for (const auto &entry : m_widgets) if (entry.widget) { entry.widget->setWindowState(entry.state); entry.widget->show(); }
+        if (m_sourceWindow) { m_sourceWindow->raise(); m_sourceWindow->requestActivate(); }
+        else if (m_sourceWidget) { m_sourceWidget->raise(); m_sourceWidget->activateWindow(); }
+    }
+    void complete(const QColor &color) {
+        if (m_finished) return;
+        m_finished = true;
+        releaseKeyboard(); releaseMouse(); hide();
+        restore();
+        m_completed(color);
+    }
+    void finish(const QColor &color) { complete(color); close(); }
+    QList<Screenshot> m_screens;
+    QList<HiddenWindow> m_windows;
+    QList<HiddenWidget> m_widgets;
+    QImage m_desktop;
+    QPointer<QWindow> m_sourceWindow;
+    QPointer<QWidget> m_sourceWidget;
+    std::function<void(QColor)> m_completed;
+    bool m_finished = false, m_restored = false;
+};
+}
 
 PresetController::PresetController(RustBridge *bridge, AndroidController *androidController, QObject *parent)
     : QObject(parent), m_bridge(bridge), m_android(androidController) {
@@ -34,18 +202,16 @@ void PresetController::setState(bool recording, bool exporting, const QString &m
     if (m_exporting != exporting) { m_exporting = exporting; emit exportingChanged(); }
     if (m_status != message) { m_status = message; emit recordingStatusChanged(); }
 }
+PresetController::~PresetController() { delete m_screenPicker.data(); }
 bool PresetController::startScreenColorPicking(QObject *sourceWindow) {
-    Q_UNUSED(sourceWindow);
-    auto *dialog = new QColorDialog;
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setOption(QColorDialog::DontUseNativeDialog);
-    dialog->setWindowTitle(QStringLiteral("选择颜色"));
-    connect(dialog, &QColorDialog::colorSelected, this, [this](const QColor &color) {
-        emit screenColorPicked(color.name(QColor::HexRgb).toUpper());
+    if (m_screenPicker) return false;
+    auto *overlay = new ScreenColorPickerOverlay(sourceWindow, [this](const QColor &color) {
+        m_screenPicker.clear();
+        if (color.isValid()) emit screenColorPicked(color.name(QColor::HexRgb).toUpper());
+        else emit screenColorPickingCancelled();
     });
-    connect(dialog, &QColorDialog::rejected, this, &PresetController::screenColorPickingCancelled);
-    connect(this, &QObject::destroyed, dialog, &QObject::deleteLater);
-    dialog->open();
+    m_screenPicker = overlay;
+    overlay->begin();
     return true;
 }
 QColor PresetController::fromHex(const QString &text) const {

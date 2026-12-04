@@ -3,8 +3,10 @@ use chrono::Utc;
 use parking_lot::{Mutex, RwLock};
 use pinyin::ToPinyin;
 use poptools_domain::{
-    analyze_adb_usage, synchronize_parameters, AdbAnalysis, AppPaths, ConfigRepository,
-    ExecutorKind, ToolDefinition, ToolOrigin, ToolRepository, ToolSection, ToolSortMode,
+    analyze_adb_usage, render_template_with_parameters, rewrite_parameter_defaults,
+    synchronize_parameters, validate_parameter_value, AdbAnalysis, AndroidDeviceMode, AppPaths,
+    ConfigRepository, ExecutorDefinition, ExecutorKind, ParameterDefinition, ParameterKind,
+    ToolDefinition, ToolOrigin, ToolRepository, ToolSection, ToolSortMode,
 };
 use poptools_infra::storage::{
     config_repository::JsonConfigRepository,
@@ -12,10 +14,12 @@ use poptools_infra::storage::{
     json_tool_repository::JsonToolRepository,
     tool_registry::ToolRegistry,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -63,6 +67,12 @@ pub struct ToolAnalysisService {
     paths: AppPaths,
     cache: Mutex<HashMap<String, AnalysisEntry>>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TemplatePreviewResult {
+    pub parameters: Vec<ParameterDefinition>,
+    pub result: String,
+    pub error: Option<String>,
+}
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
@@ -89,6 +99,84 @@ impl ToolAnalysisService {
 
     pub fn invalidate(&self, id: &str) {
         self.cache.lock().remove(id);
+    }
+    pub fn analyze_command_adb(
+        &self,
+        kind: ExecutorKind,
+        command: &str,
+        args: &[String],
+        android_device_mode: AndroidDeviceMode,
+    ) -> AdbAnalysis {
+        let templates: Vec<_> = std::iter::once(command)
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        let draft = ToolDefinition {
+            schema_version: 1,
+            id: "preview".into(),
+            revision: 1,
+            origin: ToolOrigin::Custom,
+            section: ToolSection::Custom,
+            title: "preview".into(),
+            description: String::new(),
+            tags: Vec::new(),
+            editable: true,
+            enabled: true,
+            executor: ExecutorDefinition {
+                kind,
+                command: command.into(),
+                args: args.to_vec(),
+                cwd: None,
+                timeout_seconds: None,
+                encoding: "utf-8".into(),
+                env: HashMap::new(),
+                requirements: Vec::new(),
+                android_device_mode,
+            },
+            parameters: synchronize_parameters(&templates, &[]).unwrap_or_default(),
+            presentation: Default::default(),
+        };
+        (*self.analyze(&draft)).clone()
+    }
+
+    pub fn render_parameter_template(
+        &self,
+        command: &str,
+        args: &[String],
+        values: &BTreeMap<String, String>,
+    ) -> TemplatePreviewResult {
+        let templates: Vec<_> = std::iter::once(command)
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        let preview = || -> AppResult<_> {
+            let parameters = synchronize_parameters(&templates, &[])?;
+            let resolved = parameters
+                .iter()
+                .map(|p| {
+                    let value = values
+                        .get(&p.id)
+                        .map(|v| Value::from(v.as_str()))
+                        .unwrap_or_else(|| p.default.clone());
+                    Ok((p.id.clone(), validate_parameter_value(p, &value)?))
+                })
+                .collect::<AppResult<HashMap<_, _>>>()?;
+            let rendered = templates
+                .iter()
+                .map(|template| render_template_with_parameters(template, &resolved, &parameters))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((parameters, rendered.join(" ")))
+        };
+        match preview() {
+            Ok((parameters, result)) => TemplatePreviewResult {
+                parameters,
+                result,
+                error: None,
+            },
+            Err(error) => TemplatePreviewResult {
+                parameters: Vec::new(),
+                result: String::new(),
+                error: Some(error.to_string()),
+            },
+        }
     }
     pub fn analyze(&self, tool: &ToolDefinition) -> Arc<AdbAnalysis> {
         let mut cache = self.cache.lock();
@@ -146,7 +234,7 @@ impl ScriptCatalogService {
     pub fn create(&self, mut tool: ToolDefinition) -> AppResult<ToolDefinition> {
         tool.id = format!("custom.{}", Uuid::new_v4());
         tool.revision = 1;
-        self.save(tool, false)
+        self.save(tool, false, None)
     }
     pub fn resolve(&self, id: &str) -> AppResult<ToolDefinition> {
         self.catalog
@@ -160,15 +248,79 @@ impl ScriptCatalogService {
             .ok_or_else(|| AppError::NotFound(id.into()))
     }
     pub fn update(&self, tool: ToolDefinition) -> AppResult<ToolDefinition> {
-        self.save(tool, true)
+        self.save(tool, true, None)
     }
-    fn save(&self, mut tool: ToolDefinition, update: bool) -> AppResult<ToolDefinition> {
+    pub fn save_parameter_defaults(
+        &self,
+        tool_id: &str,
+        values: &BTreeMap<String, String>,
+    ) -> AppResult<ToolDefinition> {
+        let mut tool = self.resolve(tool_id)?;
+        if tool.section != ToolSection::Custom
+            || tool.origin != ToolOrigin::Custom
+            || !tool.editable
+        {
+            return Err(AppError::Invalid(
+                "tool is not an editable custom script".into(),
+            ));
+        }
+        for (id, value) in values {
+            let parameter = tool
+                .parameters
+                .iter()
+                .find(|p| p.id == *id)
+                .ok_or_else(|| AppError::Invalid(format!("unknown parameter {id}")))?;
+            if matches!(
+                parameter.kind,
+                ParameterKind::Choice
+                    | ParameterKind::Radio
+                    | ParameterKind::Boolean
+                    | ParameterKind::AndroidDevice
+            ) {
+                return Err(AppError::Invalid(format!(
+                    "parameter {id} is not a text input"
+                )));
+            }
+            validate_parameter_value(parameter, &Value::from(value.as_str()))?;
+        }
+        if values.is_empty() {
+            return Ok(tool);
+        }
+        let exec = &mut tool.executor;
+        let mut env: Vec<_> = exec.env.iter_mut().collect();
+        env.sort_by_key(|(k, _)| *k);
+        let mut templates: Vec<_> = std::iter::once(&mut exec.command)
+            .chain(&mut exec.args)
+            .chain(exec.cwd.iter_mut())
+            .chain(env.into_iter().map(|(_, v)| v))
+            .collect();
+        for (id, value) in values {
+            let parts: Vec<_> = templates.iter().map(|s| s.as_str()).collect();
+            // V1 also stores literal defaults that cannot be encoded in placeholder syntax.
+            if let Ok(rewritten) =
+                rewrite_parameter_defaults(&parts, &BTreeMap::from([(id.clone(), value.clone())]))
+            {
+                for (template, replacement) in templates.iter_mut().zip(rewritten) {
+                    **template = replacement;
+                }
+            }
+        }
+        self.save(tool, true, Some(values))
+    }
+    fn save(
+        &self,
+        mut tool: ToolDefinition,
+        update: bool,
+        defaults: Option<&BTreeMap<String, String>>,
+    ) -> AppResult<ToolDefinition> {
         let mut registry = self.catalog.registry.write();
         let _workspace = self.catalog.lock_workspace()?;
         *registry = self.catalog.reload()?;
         match (registry.get(&tool.id), update) {
             (Some(old), true)
-                if old.origin == ToolOrigin::Custom && old.revision == tool.revision =>
+                if old.origin == ToolOrigin::Custom
+                    && old.editable
+                    && old.revision == tool.revision =>
             {
                 tool.revision = old
                     .revision
@@ -199,7 +351,23 @@ impl ScriptCatalogService {
             .chain(env.into_iter().map(|(_, v)| v))
             .map(String::as_str)
             .collect::<Vec<_>>();
-        tool.parameters = synchronize_parameters(&templates, &tool.parameters)?;
+        let mut parameters = synchronize_parameters(&templates, &tool.parameters)?;
+        if let Some(defaults) = defaults {
+            // Retain saved metadata, including legacy parameters outside the template.
+            for old in &tool.parameters {
+                if !parameters.iter().any(|p| p.id == old.id) {
+                    parameters.push(old.clone());
+                }
+            }
+            for parameter in &mut parameters {
+                if let Some(value) = defaults.get(&parameter.id) {
+                    parameter.default = Value::from(value.as_str());
+                } else if let Some(old) = tool.parameters.iter().find(|p| p.id == parameter.id) {
+                    parameter.default = old.default.clone();
+                }
+            }
+        }
+        tool.parameters = parameters;
         self.catalog.repo.save_tool(&tool)?;
         *registry = self.catalog.reload()?;
         if !update {
@@ -247,7 +415,7 @@ impl ScriptCatalogService {
         Ok(encode_custom_tool(&self.get(id)?)?)
     }
     pub fn import(&self, text: &str) -> AppResult<ToolDefinition> {
-        self.save(decode_custom_tool(text)?, false)
+        self.save(decode_custom_tool(text)?, false, None)
     }
     pub fn record_tool_use(&self, id: &str) -> AppResult<()> {
         let registry = self.catalog.registry.read();

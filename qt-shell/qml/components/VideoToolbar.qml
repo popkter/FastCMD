@@ -161,7 +161,7 @@ RowLayout {
         visible: root.mode === "playback"
         iconName: root.controller && root.controller.volume > 0 ? "volume_up" : "volume_off"
         enabled: root.ready
-        onClicked: root.controller.setVolume(root.controller.volume > 0 ? 0 : 0.8)
+        onClicked: root.controller.toggleMute()
     }
     Text {
         objectName: "videoFileName"

@@ -2,8 +2,10 @@
 #include <QObject>
 #include <QColor>
 #include <QVariant>
+#include <QPointer>
 
 class RustBridge;
+class QWidget;
 class AndroidController;
 class PresetController : public QObject {
     Q_OBJECT
@@ -13,6 +15,7 @@ class PresetController : public QObject {
     Q_PROPERTY(QString recordingOutputDirectory READ recordingOutputDirectory NOTIFY recordingOutputDirectoryChanged)
 public:
     explicit PresetController(RustBridge *bridge, AndroidController *androidController, QObject *parent = nullptr);
+    ~PresetController() override;
     bool recording() const { return m_recording; }
     bool exporting() const { return m_exporting; }
     QString recordingStatus() const { return m_status; }
@@ -44,6 +47,7 @@ signals:
 private:
     void setState(bool recording, bool exporting, const QString &message);
     void exportCapture();
+    QPointer<QWidget> m_screenPicker;
     RustBridge *m_bridge;
     AndroidController *m_android;
     QString m_directory, m_status;

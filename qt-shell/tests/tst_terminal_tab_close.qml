@@ -15,6 +15,7 @@ Item {
         property string activeTerminalTabId: "first"
         property bool canCreateTerminalTab: true
         property string closedTabId: ""
+        signal terminalGroupCreatedByDrop(string groupId)
         function closeTerminalTab(tabId) {
             closedTabId = tabId
             terminalTabs = terminalTabs.filter(tab => tab.tabId !== tabId)

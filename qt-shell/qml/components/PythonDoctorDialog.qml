@@ -13,7 +13,7 @@ AppDialog {
     property string message: ""
     property string packageNames: ""
     property string installStatus: ""
-    property bool installing: false
+    readonly property bool installing: root.controller.pythonDependencyInstalling
     signal pluginManagementRequested()
 
     width: Math.min(Theme.dialogWidth, parentWindow.width - 24)
@@ -137,8 +137,8 @@ AppDialog {
                 primaryAction: true
                 text: root.installing ? "安装中…" : "确认安装"
                 iconName: root.installing ? "hourglass_top" : "download"
-                enabled: !root.installing
-                onClicked: root.installing = root.controller.installPythonDependencies(root.packageNames)
+                enabled: !root.controller.pythonRuntimeBusy
+                onClicked: root.controller.installPythonDependencies(root.packageNames)
             }
         }
     }

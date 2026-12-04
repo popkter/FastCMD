@@ -2,10 +2,12 @@ use poptools_app::{
     features::scripts::WorkspaceCatalog, AppError, AppResult, ScriptCatalogService,
     ToolAnalysisService, WorkspaceBackupService,
 };
-use poptools_domain::{AppPaths, ConfigRepository, ToolDefinition, ToolSortMode::*};
+use poptools_domain::{
+    AndroidDeviceMode, AppPaths, ConfigRepository, ExecutorKind, ToolDefinition, ToolSortMode::*,
+};
 use poptools_infra::storage::config_repository::JsonConfigRepository;
 use serde_json::json;
-use std::{fs, path::Path, sync::Arc};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 use tempfile::tempdir;
 
 struct Workspace {
@@ -170,5 +172,165 @@ fn independent_catalogs_reject_duplicate_import_and_stale_revision() -> AppResul
         Err(AppError::Conflict(_))
     ));
     assert_eq!(b.scripts.get(&saved.id)?.title, "new title");
+    Ok(())
+}
+
+#[test]
+fn save_parameter_defaults_persists_command_arguments_and_metadata() -> AppResult<()> {
+    let tmp = tempdir()?;
+    let w = workspace(tmp.path())?;
+    let mut draft = tool(
+        "defaults",
+        "Var path = ${路径@dir:C:/old}\necho ${path} ${name:old} ${note@multiline}",
+    )?;
+    draft.executor.args = vec![
+        "${path}".into(),
+        "${name}".into(),
+        "${count@integer:1}".into(),
+    ];
+    let saved = w.scripts.create(draft)?;
+    let values = BTreeMap::from([
+        ("path".into(), "D:/new".into()),
+        ("name".into(), "new".into()),
+        ("count".into(), "02".into()),
+        ("note".into(), "first\n{second}".into()),
+    ]);
+    let updated = w.scripts.save_parameter_defaults(&saved.id, &values)?;
+    assert_eq!(updated.revision, saved.revision + 1);
+    assert_eq!(
+        updated.executor.command,
+        "Var path = ${路径@dir:D:/new}\necho ${path} ${name:new} ${note@multiline}"
+    );
+    assert_eq!(
+        updated.executor.args,
+        ["${path}", "${name}", "${count@integer:02}"]
+    );
+    for p in &updated.parameters {
+        assert_eq!(p.default.as_str(), values.get(&p.id).map(String::as_str));
+    }
+    let reopened = workspace(tmp.path())?;
+    assert_eq!(reopened.scripts.get(&saved.id)?, updated);
+    assert!(w
+        .scripts
+        .save_parameter_defaults(&saved.id, &BTreeMap::from([("count".into(), "bad".into())]))
+        .is_err());
+    assert!(w
+        .scripts
+        .save_parameter_defaults("preset.colors", &values)
+        .is_err());
+    assert_eq!(w.scripts.get(&saved.id)?, updated);
+    Ok(())
+}
+
+#[test]
+fn draft_analysis_and_template_preview_use_live_inputs() -> AppResult<()> {
+    let tmp = tempdir()?;
+    let w = workspace(tmp.path())?;
+    let analysis = &w.scripts.analysis;
+    let draft = analysis.analyze_command_adb(
+        ExecutorKind::Process,
+        "adb",
+        &["shell".into(), "getprop".into()],
+        AndroidDeviceMode::Auto,
+    );
+    assert!(draft.uses_adb && draft.needs_device && !draft.explicit_target);
+    let draft = analysis.analyze_command_adb(
+        ExecutorKind::Process,
+        "adb -s emulator-5554 shell getprop",
+        &[],
+        AndroidDeviceMode::Auto,
+    );
+    assert!(draft.uses_adb && !draft.needs_device && draft.explicit_target);
+    let draft = analysis.analyze_command_adb(
+        ExecutorKind::Bash,
+        "echo ${device@android_device}",
+        &[],
+        AndroidDeviceMode::Auto,
+    );
+    assert!(draft.uses_adb && draft.needs_device);
+    let preview = analysis.render_parameter_template(
+        "Var enabled = ${启用@boolean:true}\necho ${name:world}",
+        &["${enabled}".into(), "${name}".into()],
+        &BTreeMap::from([("name".into(), "中文".into())]),
+    );
+    assert_eq!(preview.error, None);
+    assert_eq!(preview.result, "echo 中文 true 中文");
+    assert_eq!(preview.parameters.len(), 2);
+    let invalid =
+        analysis.render_parameter_template("echo ${n@integer:bad}", &[], &BTreeMap::new());
+    assert!(invalid.error.is_some());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn gbk_subprocess_output_fixture() -> std::io::Result<()> {
+    use std::io::Write;
+    if std::env::var_os("POPTOOLS_TEST_GBK_OUTPUT").is_some() {
+        // Write raw bytes to the pipe, bypassing the test harness's text capture.
+        let mut out = std::io::stdout().lock();
+        out.write_all(&[b'\n', 0xB2, 0xE2, 0xCA])?;
+        out.flush()?;
+        out.write_all(&[0xD4, 0xD6, 0xD0, 0xCE, 0xC4, b'\n'])?;
+        out.flush()?;
+        let mut err = std::io::stderr().lock();
+        err.write_all(&[0xB2, 0xE2, 0xCA, 0xD4, 0xD6, 0xD0, 0xCE, 0xC4])?;
+        err.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gbk_configured_subprocess_reaches_console_exactly() -> AppResult<()> {
+    use poptools_app::{AppEvent, ApplicationContainer};
+    use std::time::Duration;
+
+    let tmp = tempdir()?;
+    let app = ApplicationContainer::new(
+        AppPaths::new(tmp.path()),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+    )?;
+    let draft = ToolDefinition::from_json_value(json!({
+        "id": "draft", "section": "custom", "title": "GBK fixture",
+        "executor": {
+            "kind": "process", "command": std::env::current_exe()?,
+            "args": ["--exact", "gbk_subprocess_output_fixture", "--nocapture"],
+            "encoding": "gbk", "env": {"POPTOOLS_TEST_GBK_OUTPUT": "1"}
+        }
+    }))?;
+    let stored = app.scripts.create(draft)?;
+    let mut events = app.events.subscribe();
+    app.execution
+        .start_tool(&stored.id, Default::default())
+        .await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(AppEvent::ExecutionStateChanged {
+                tool_id,
+                running: false,
+                exit_code,
+                ..
+            }) = events.recv().await
+            {
+                if tool_id == stored.id {
+                    assert_eq!(exit_code, Some(0));
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|error| AppError::Invalid(error.to_string()))?;
+    let lines = app.console.snapshot(&stored.id);
+    for stream in ["stdout", "stderr"] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.stream == stream && line.text == "测试中文"),
+            "{lines:?}"
+        );
+    }
+    app.lifecycle.shutdown_all().await;
     Ok(())
 }
