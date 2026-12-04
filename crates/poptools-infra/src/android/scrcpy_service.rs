@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
 };
@@ -10,7 +10,9 @@ use poptools_domain::AppConfigSchema;
 use poptools_platform::ProcessTerminator;
 
 use crate::{
-    runtime::runtime_environment::{Executable, RuntimeEnvironment},
+    runtime::runtime_environment::{
+        find_scrcpy_server, resolve_shim_target, Executable, RuntimeEnvironment,
+    },
     InfraError,
 };
 
@@ -119,11 +121,16 @@ pub fn scrcpy_command(
         return Err(InfraError::Invalid("missing Android device serial".into()));
     }
     let adb = runtime.resolve(Executable::Adb, config)?;
-    let scrcpy = runtime.resolve(Executable::Scrcpy, config)?;
+    let scrcpy = resolve_shim_target(&runtime.resolve(Executable::Scrcpy, config)?);
     let dir = scrcpy
         .parent()
         .ok_or_else(|| InfraError::Invalid("missing scrcpy directory".into()))?;
-    let server = server_path(dir)?;
+    let server = find_scrcpy_server(&scrcpy).ok_or_else(|| {
+        InfraError::Invalid(format!(
+            "scrcpy 目录缺少 scrcpy-server（{}），请安装完整 Android 工具插件或完整 scrcpy 发行包",
+            dir.display()
+        ))
+    })?;
     let mut dirs = vec![dir.to_owned()];
     if let Some(adb_dir) = adb.parent().filter(|adb_dir| *adb_dir != dir) {
         dirs.push(adb_dir.to_owned());
@@ -133,8 +140,9 @@ pub fn scrcpy_command(
     }
     let path = env::join_paths(dirs)
         .map_err(|err| InfraError::Invalid(format!("invalid scrcpy PATH: {err}")))?;
-    let mut cmd = Command::new(scrcpy);
+    let mut cmd = Command::new(&scrcpy);
     cmd.args(options.arguments())
+        .current_dir(dir)
         .env("ADB", adb)
         .env("SCRCPY_SERVER_PATH", server)
         .env("PATH", path)
@@ -150,24 +158,6 @@ pub fn scrcpy_command(
         cmd.process_group(0);
     }
     Ok(cmd)
-}
-
-fn server_path(bin_dir: &Path) -> Result<PathBuf, InfraError> {
-    let bundled = bin_dir.join("scrcpy-server");
-    if bundled.is_file() {
-        return Ok(bundled);
-    }
-    // Package managers commonly place the server under PREFIX/share/scrcpy.
-    if let Some(prefix) = bin_dir.parent() {
-        let installed = prefix.join("share/scrcpy/scrcpy-server");
-        if installed.is_file() {
-            return Ok(installed);
-        }
-    }
-    Err(InfraError::Invalid(format!(
-        "missing scrcpy-server at {}",
-        bundled.display()
-    )))
 }
 
 impl Drop for ScrcpyController {

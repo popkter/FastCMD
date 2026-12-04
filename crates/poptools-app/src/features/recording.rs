@@ -1,9 +1,10 @@
 use crate::{AppError, AppEvent, AppResult, EventSender, ResourceOccupationCoordinator};
+use chrono::Local;
 use parking_lot::Mutex;
 use poptools_domain::{AppPaths, ConfigRepository, PluginKind, ResourceGuard, ResourceKind};
 use poptools_infra::{
     android::{scrcpy_service::scrcpy_command, ScrcpyLaunchOptions},
-    runtime::runtime_environment::{Executable, RuntimeEnvironment},
+    runtime::runtime_environment::{strip_verbatim_prefix, Executable, RuntimeEnvironment},
     storage::config_repository::JsonConfigRepository,
 };
 use poptools_platform::ProcessTerminator;
@@ -36,6 +37,7 @@ struct State {
 pub struct RecordingStatus {
     pub recording: bool,
     pub capture_directory: Option<PathBuf>,
+    pub default_output_directory: Option<PathBuf>,
 }
 
 pub struct AndroidRecordingService {
@@ -80,8 +82,14 @@ impl AndroidRecordingService {
             capture_directory: s
                 .active
                 .as_ref()
-                .map(|c| c.dir.clone())
-                .or_else(|| s.finished.as_ref().map(|(dir, _)| dir.clone())),
+                .map(|c| strip_verbatim_prefix(c.dir.clone()))
+                .or_else(|| {
+                    s.finished
+                        .as_ref()
+                        .filter(|(_, res)| res.is_ok())
+                        .map(|(dir, _)| strip_verbatim_prefix(dir.clone()))
+                }),
+            default_output_directory: default_recording_output_dir(&self.paths),
         }
     }
     pub fn start(&self, serial: &str) -> AppResult<()> {
@@ -96,10 +104,18 @@ impl AndroidRecordingService {
         if state.closed {
             return Err(AppError::Closed);
         }
-        if state.active.is_some() || state.finished.is_some() {
-            return Err(AppError::Busy(
-                "finish or discard the previous capture".into(),
-            ));
+        if state.active.is_some() {
+            return Err(AppError::Busy("录制正在进行中".into()));
+        }
+        if let Some((prev_dir, result)) = &state.finished {
+            if result.is_err() {
+                let _ = fs::remove_dir_all(prev_dir);
+                state.finished = None;
+            } else {
+                return Err(AppError::Busy(
+                    "finish or discard the previous capture".into(),
+                ));
+            }
         }
         let config = self.config.load()?;
         let dir = self
@@ -116,7 +132,7 @@ impl AndroidRecordingService {
         };
         let video = Command::from(scrcpy_command(&self.runtime, &config, &options)?);
         let adb = self.runtime.resolve(Executable::Adb, &config)?;
-        fs::create_dir(&dir)?;
+        fs::create_dir_all(&dir)?;
         let (video, log) = match spawn_capture(video, &adb, serial, &dir) {
             Ok(children) => children,
             Err(err) => {
@@ -187,7 +203,7 @@ impl AndroidRecordingService {
         if parent.canonicalize()?.starts_with(dir.canonicalize()?) {
             return Err(AppError::Invalid("export folder is inside capture".into()));
         }
-        let dest = parent.join(format!("capture-{}", Uuid::new_v4()));
+        let dest = unique_timestamp_dir(parent);
         let stage = parent.join(format!(".export-{}", Uuid::new_v4()));
         fs::create_dir(&stage)?;
         emit(&self.events, false, true, "exporting");
@@ -207,7 +223,7 @@ impl AndroidRecordingService {
         }
         s.finished = None;
         emit(&self.events, false, false, "exported");
-        Ok(dest)
+        Ok(strip_verbatim_prefix(dest))
     }
     pub fn discard(&self) -> AppResult<()> {
         let mut s = self.state.lock();
@@ -252,8 +268,12 @@ fn spawn_capture(
     video
         .args([
             "--audio-codec=aac",
+            "--window-title",
+            &format!("PopTools-recording-{}", Uuid::new_v4()),
             "--window-x=-32000",
             "--window-y=-32000",
+            "--window-width=1",
+            "--window-height=1",
         ])
         .stderr(fs::File::create(dir.join("scrcpy.log"))?)
         .stdout(Stdio::null())
@@ -288,12 +308,66 @@ async fn supervise(
         tracing::debug!(%error, "logcat already stopped");
     }
     let status = status?;
-    if !status.success() || fs::metadata(dir.join("recording.mp4"))?.len() == 0 {
-        return Err(AppError::Invalid(format!(
-            "scrcpy capture failed ({status})"
-        )));
+    let recording_size = fs::metadata(dir.join("recording.mp4"))
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    if !status.success() || recording_size == 0 {
+        let detail = read_scrcpy_error_tail(&dir.join("scrcpy.log"));
+        let msg = if detail.is_empty() {
+            format!("scrcpy capture failed ({status})")
+        } else {
+            format!("录屏失败（{status}）：{detail}")
+        };
+        return Err(AppError::Invalid(msg));
     }
     Ok(())
+}
+
+fn read_scrcpy_error_tail(log_path: &Path) -> String {
+    fs::read_to_string(log_path)
+        .ok()
+        .and_then(|content| {
+            content
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+fn default_recording_output_dir(paths: &AppPaths) -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(home) = home {
+        let downloads = home.join("Downloads");
+        if downloads.is_dir() {
+            return Some(strip_verbatim_prefix(downloads));
+        }
+        if home.is_dir() {
+            return Some(strip_verbatim_prefix(home));
+        }
+    }
+    Some(strip_verbatim_prefix(paths.outputs_dir()))
+}
+
+fn unique_timestamp_dir(parent: &Path) -> PathBuf {
+    let now = Local::now();
+    let base = parent.join(now.format("%Y-%m-%d-%H-%M").to_string());
+    if !base.exists() {
+        return base;
+    }
+    let with_sec = parent.join(now.format("%Y-%m-%d-%H-%M-%S").to_string());
+    if !with_sec.exists() {
+        return with_sec;
+    }
+    parent.join(format!(
+        "{}-{}",
+        now.format("%Y-%m-%d-%H-%M-%S"),
+        &Uuid::new_v4().simple().to_string()[..6]
+    ))
 }
 
 async fn finish_video(

@@ -45,14 +45,14 @@ impl PortablePtySession {
         let writer = pair.master.take_writer().map_err(io::Error::other)?;
         let mut command = CommandBuilder::new(program);
         command.args(args);
-        if let Some(cwd) = cwd {
+        if let Some(cwd) = cwd.filter(|dir| dir.is_dir()) {
             command.cwd(cwd);
         }
         for (key, value) in env {
             command.env(key, value);
         }
 
-        let (output, chunks) = mpsc::channel(32);
+        let (output, chunks) = mpsc::channel(64);
         let (stop_output, stop) = oneshot::channel();
         // The PTY reader blocks in the OS. Its own thread also drives cancellable
         // channel sends, so spawn can be called outside a Tokio runtime.
@@ -99,6 +99,9 @@ impl PortablePtySession {
     }
 
     pub fn write(&self, data: &[u8]) -> Result<(), InfraError> {
+        if data.is_empty() {
+            return Ok(());
+        }
         let mut writer = self.writer.lock().unwrap_or_else(|err| err.into_inner());
         writer.write_all(data)?;
         writer.flush()?;
@@ -148,8 +151,8 @@ impl Drop for PortablePtySession {
 
 fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
-        cols,
-        rows,
+        cols: cols.max(2),
+        rows: rows.max(1),
         ..PtySize::default()
     }
 }
@@ -217,4 +220,70 @@ async fn forward_output(
     // including when the frontend has already stopped receiving chunks.
     drop(output);
     let _ = io::copy(&mut reader, &mut io::sink());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    fn test_shell() -> (&'static str, Vec<String>) {
+        #[cfg(windows)]
+        {
+            (
+                "cmd.exe",
+                vec!["/Q".into(), "/K".into(), "echo POPTOOLS_PTY_READY".into()],
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            ("/bin/sh", vec!["-i".into()])
+        }
+    }
+
+    #[tokio::test]
+    async fn spawns_writes_reads_resizes_and_closes_real_pty() -> Result<(), Box<dyn Error>> {
+        let (program, args) = test_shell();
+        let (session, mut output, mut exit) =
+            PortablePtySession::spawn(program, &args, None, &[], 0, 0)?;
+
+        session.resize(96, 28)?;
+        session.write(b"echo POPTOOLS_ECHO_42\r\nexit\r\n")?;
+
+        let mut collected = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), output.recv()).await {
+                Ok(Some(chunk)) => {
+                    collected.push_str(&String::from_utf8_lossy(&chunk));
+                    if collected.contains("POPTOOLS_ECHO_42") {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        assert!(
+            collected.contains("POPTOOLS_ECHO_42"),
+            "expected echoed token in PTY output, got: {collected:?}"
+        );
+
+        let _ = tokio::time::timeout(Duration::from_secs(5), exit.wait_for(Option::is_some)).await;
+        session.close()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn close_terminates_idle_shell_without_hanging() -> Result<(), Box<dyn Error>> {
+        let (program, args) = test_shell();
+        let (session, _output, _exit) =
+            PortablePtySession::spawn(program, &args, None, &[], 80, 24)?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || session.close()),
+        )
+        .await???;
+        Ok(())
+    }
 }

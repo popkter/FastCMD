@@ -3,7 +3,8 @@ use crate::{
 };
 use parking_lot::Mutex;
 use poptools_domain::{
-    ConfigRepository, PluginKind, ResourceGuard, ResourceKind, TerminalGroupSpec, TerminalTabSpec,
+    AppConfigSchema, ConfigRepository, PluginKind, ResourceGuard, ResourceKind, RuntimeSourceKind,
+    TerminalGroupSpec, TerminalTabSpec,
 };
 use poptools_infra::{
     runtime::runtime_environment::{Executable, RuntimeEnvironment},
@@ -13,10 +14,41 @@ use poptools_infra::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    path::Path,
+    env,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
 use uuid::Uuid;
+
+const DEFAULT_COLS: u16 = 100;
+const DEFAULT_ROWS: u16 = 30;
+const NO_SHELL_ERROR: &str = "未找到可用的系统终端（PowerShell / cmd），请在设置中安装 PowerShell 7 插件或指定有效的本地可执行文件。";
+
+// Works identically in PowerShell 7 (pwsh.exe) and Windows PowerShell 5.1 (powershell.exe):
+// configures UTF-8 I/O and emits OSC 7 working-directory updates from the prompt.
+const POWERSHELL_BOOTSTRAP: &str = concat!(
+    "try { ",
+    "$OutputEncoding = New-Object System.Text.UTF8Encoding $false; ",
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; ",
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
+    "if ($env:SystemRoot) { & \"$env:SystemRoot\\System32\\chcp.com\" 65001 > $null } ",
+    "} catch {}; ",
+    "$global:PopToolsOrigPrompt = ${function:prompt}; ",
+    "$global:PopToolsLastDir = $null; ",
+    "function global:prompt { ",
+    "try { ",
+    "$d = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath; ",
+    "if ($d -and $d -cne $global:PopToolsLastDir) { ",
+    "$p = [Uri]::EscapeDataString($d.Replace('\\', '/')).Replace('%2F', '/').Replace('%3A', ':'); ",
+    "$pre = if ($p.StartsWith('//')) { 'file:' } else { 'file:///' }; ",
+    "[Console]::Write(\"$([char]27)]7;${pre}$p$([char]7)\"); ",
+    "$global:PopToolsLastDir = $d ",
+    "} ",
+    "} catch {}; ",
+    "if ($global:PopToolsOrigPrompt) { & $global:PopToolsOrigPrompt } ",
+    "else { \"PS $($executionContext.SessionState.Path.CurrentLocation)> \" } ",
+    "}"
+);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerminalTabState {
@@ -26,6 +58,7 @@ pub struct TerminalTabState {
     pub running: bool,
     pub exit_code: Option<u32>,
 }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerminalGroupState {
     pub id: String,
@@ -34,9 +67,11 @@ pub struct TerminalGroupState {
     pub collapsed: bool,
     pub tabs: Vec<TerminalTabState>,
 }
+
 fn id() -> String {
     Uuid::new_v4().to_string()
 }
+
 impl TerminalGroupState {
     fn from_spec(spec: TerminalGroupSpec) -> Self {
         Self {
@@ -56,6 +91,7 @@ impl TerminalGroupState {
                 .collect(),
         }
     }
+
     fn spec(&self) -> TerminalGroupSpec {
         TerminalGroupSpec {
             title: self.title.clone(),
@@ -65,25 +101,42 @@ impl TerminalGroupState {
         }
     }
 }
+
 struct Live {
     generation: Uuid,
     session: Arc<PortablePtySession>,
     reader: tokio::task::JoinHandle<()>,
 }
+
 impl Drop for Live {
     fn drop(&mut self) {
         self.reader.abort();
         if let Err(error) = self.session.close() {
-            tracing::warn!(%error,"could not close terminal session");
+            tracing::warn!(%error, "could not close terminal session");
         }
     }
 }
-#[derive(Default)]
+
 struct State {
     groups: Vec<TerminalGroupState>,
     live: HashMap<String, Live>,
     closed: bool,
+    cols: u16,
+    rows: u16,
 }
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            groups: Vec::new(),
+            live: HashMap::new(),
+            closed: false,
+            cols: DEFAULT_COLS,
+            rows: DEFAULT_ROWS,
+        }
+    }
+}
+
 pub struct TerminalSessionManager {
     state: Mutex<State>,
     config: Arc<JsonConfigRepository>,
@@ -91,6 +144,7 @@ pub struct TerminalSessionManager {
     occupation: Weak<ResourceOccupationCoordinator>,
     events: EventSender,
 }
+
 fn group<'a>(
     groups: &'a mut [TerminalGroupState],
     id: &str,
@@ -100,6 +154,7 @@ fn group<'a>(
         .find(|g| g.id == id)
         .ok_or_else(|| AppError::NotFound(id.into()))
 }
+
 fn tab<'a>(groups: &'a mut [TerminalGroupState], id: &str) -> AppResult<&'a mut TerminalTabState> {
     groups
         .iter_mut()
@@ -107,6 +162,7 @@ fn tab<'a>(groups: &'a mut [TerminalGroupState], id: &str) -> AppResult<&'a mut 
         .find(|t| t.id == id)
         .ok_or_else(|| AppError::NotFound(id.into()))
 }
+
 fn take_tab(groups: &mut [TerminalGroupState], id: &str) -> AppResult<TerminalTabState> {
     for g in groups {
         if let Some(i) = g.tabs.iter().position(|t| t.id == id) {
@@ -115,6 +171,122 @@ fn take_tab(groups: &mut [TerminalGroupState], id: &str) -> AppResult<TerminalTa
     }
     Err(AppError::NotFound(id.into()))
 }
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    env::split_paths(&path_var)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(windows)]
+fn find_system_shell() -> Option<PathBuf> {
+    if let Some(pwsh) = find_on_path("pwsh.exe") {
+        return Some(pwsh);
+    }
+    let mut candidates = Vec::new();
+    if let Some(programs) = env::var_os("ProgramFiles") {
+        let base = PathBuf::from(programs).join("PowerShell");
+        candidates.push(base.join("7").join("pwsh.exe"));
+        candidates.push(base.join("7-preview").join("pwsh.exe"));
+    }
+    if let Some(local_app_data) = env::var_os("LocalAppData") {
+        candidates.push(
+            PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("pwsh.exe"),
+        );
+    }
+    if let Some(profile) = env::var_os("USERPROFILE") {
+        candidates.push(
+            PathBuf::from(profile)
+                .join("scoop")
+                .join("shims")
+                .join("pwsh.exe"),
+        );
+    }
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+    if let Some(powershell) = find_on_path("powershell.exe") {
+        return Some(powershell);
+    }
+    let system_root = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let win_ps = system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if win_ps.is_file() {
+        return Some(win_ps);
+    }
+    if let Some(comspec) = env::var_os("COMSPEC")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Some(comspec);
+    }
+    let cmd = system_root.join("System32").join("cmd.exe");
+    cmd.is_file().then_some(cmd)
+}
+
+#[cfg(not(windows))]
+fn find_system_shell() -> Option<PathBuf> {
+    if let Some(pwsh) = find_on_path("pwsh") {
+        return Some(pwsh);
+    }
+    if let Some(shell) = env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Some(shell);
+    }
+    ["/bin/zsh", "/bin/bash", "/bin/sh"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+}
+
+fn shell_launch_args(program: &Path) -> Vec<String> {
+    let stem = program
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match stem.as_str() {
+        "pwsh" | "powershell" => vec![
+            "-NoLogo".into(),
+            "-NoExit".into(),
+            "-Command".into(),
+            POWERSHELL_BOOTSTRAP.into(),
+        ],
+        "cmd" => vec!["/K".into(), "chcp 65001 >nul".into()],
+        "zsh" | "bash" | "sh" => vec!["-i".into()],
+        _ => Vec::new(),
+    }
+}
+
+fn resolve_working_directory(requested: &str) -> Option<PathBuf> {
+    if !requested.is_empty() {
+        let candidate = PathBuf::from(requested);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    let home = if cfg!(windows) {
+        env::var_os("USERPROFILE")
+    } else {
+        env::var_os("HOME")
+    };
+    if let Some(path) = home.map(PathBuf::from).filter(|p| p.is_dir()) {
+        return Some(path);
+    }
+    env::current_dir().ok().filter(|p| p.is_dir())
+}
+
 impl TerminalSessionManager {
     pub fn new(
         config: Arc<JsonConfigRepository>,
@@ -140,12 +312,15 @@ impl TerminalSessionManager {
             events,
         })
     }
+
     pub fn groups(&self) -> Vec<TerminalGroupState> {
         self.state.lock().groups.clone()
     }
+
     fn changed(&self) {
         let _ = self.events.send(AppEvent::TerminalTabsChanged);
     }
+
     fn edit<T>(
         &self,
         s: &mut State,
@@ -168,6 +343,49 @@ impl TerminalSessionManager {
         self.changed();
         Ok(result)
     }
+
+    fn resolve_shell(&self, config: &AppConfigSchema) -> AppResult<PathBuf> {
+        match self.runtime.resolve(Executable::Powershell, config) {
+            Ok(path) => Ok(path),
+            Err(error) if config.powershell.provider == RuntimeSourceKind::Custom => {
+                let message = format!("自定义 PowerShell 路径不可用：{error}");
+                Err(AppError::Invalid(message))
+            }
+            Err(error) => {
+                if let Some(fallback) = find_system_shell() {
+                    tracing::info!(
+                        %error,
+                        shell = %fallback.display(),
+                        "managed PowerShell unavailable; falling back to system shell"
+                    );
+                    Ok(fallback)
+                } else {
+                    Err(AppError::Invalid(NO_SHELL_ERROR.into()))
+                }
+            }
+        }
+    }
+
+    fn terminal_env(&self, config: &AppConfigSchema) -> Vec<(String, String)> {
+        let mut env_vars = vec![
+            ("TERM".into(), "xterm-256color".into()),
+            ("COLORTERM".into(), "truecolor".into()),
+            ("PYTHONUTF8".into(), "1".into()),
+            ("PYTHONIOENCODING".into(), "utf-8".into()),
+            ("PYTHONUNBUFFERED".into(), "1".into()),
+        ];
+        if let Ok(python) = self.runtime.resolve(Executable::Python, config) {
+            env_vars.push((
+                "POPTOOLS_PYTHON".into(),
+                python.to_string_lossy().into_owned(),
+            ));
+        }
+        if let Ok(adb) = self.runtime.resolve(Executable::Adb, config) {
+            env_vars.push(("POPTOOLS_ADB".into(), adb.to_string_lossy().into_owned()));
+        }
+        env_vars
+    }
+
     pub fn create_group(&self, title: String, color: String) -> AppResult<String> {
         self.edit(&mut self.state.lock(), |groups| {
             let g = TerminalGroupState::from_spec(TerminalGroupSpec {
@@ -180,6 +398,7 @@ impl TerminalSessionManager {
             Ok(id)
         })
     }
+
     pub fn update_group(
         &self,
         id: &str,
@@ -195,6 +414,7 @@ impl TerminalSessionManager {
             Ok(())
         })
     }
+
     pub fn reorder_group(&self, id: &str, index: usize) -> AppResult<()> {
         self.edit(&mut self.state.lock(), |gs| {
             let i = gs
@@ -206,19 +426,25 @@ impl TerminalSessionManager {
             Ok(())
         })
     }
+
     pub fn close_group(&self, id: &str) -> AppResult<()> {
-        let mut s = self.state.lock();
-        let tabs = self.edit(&mut s, |gs| {
-            let i = gs
-                .iter()
-                .position(|g| g.id == id)
-                .ok_or_else(|| AppError::NotFound(id.into()))?;
-            Ok(gs.remove(i).tabs)
-        })?;
-        let live: Vec<_> = tabs.iter().filter_map(|t| s.live.remove(&t.id)).collect();
+        let live = {
+            let mut s = self.state.lock();
+            let tabs = self.edit(&mut s, |gs| {
+                let i = gs
+                    .iter()
+                    .position(|g| g.id == id)
+                    .ok_or_else(|| AppError::NotFound(id.into()))?;
+                Ok(gs.remove(i).tabs)
+            })?;
+            tabs.iter()
+                .filter_map(|t| s.live.remove(&t.id))
+                .collect::<Vec<_>>()
+        };
         drop(live);
         Ok(())
     }
+
     pub fn create_tab(&self, group_id: &str, spec: TerminalTabSpec) -> AppResult<String> {
         self.edit(&mut self.state.lock(), |gs| {
             let id = id();
@@ -231,20 +457,23 @@ impl TerminalSessionManager {
             Ok(id)
         })
     }
+
     pub fn open_tab(self: &Arc<Self>, group_id: &str, spec: TerminalTabSpec) -> AppResult<String> {
         let id = self.create_tab(group_id, spec)?;
         if let Err(error) = self.restart_tab(&id) {
-            self.close_tab(&id)?;
+            let _ = self.close_tab(&id);
             return Err(error);
         }
         Ok(id)
     }
+
     pub fn rename_tab(&self, id: &str, title: String) -> AppResult<()> {
         self.edit(&mut self.state.lock(), |gs| {
             tab(gs, id)?.spec.title = title;
             Ok(())
         })
     }
+
     pub fn activate_tab(&self, id: &str) -> AppResult<()> {
         self.edit(&mut self.state.lock(), |gs| {
             tab(gs, id)?;
@@ -254,6 +483,7 @@ impl TerminalSessionManager {
             Ok(())
         })
     }
+
     pub fn move_tab(&self, id: &str, group_id: &str, index: usize) -> AppResult<()> {
         self.edit(&mut self.state.lock(), |gs| {
             let t = take_tab(gs, id)?;
@@ -262,12 +492,34 @@ impl TerminalSessionManager {
             Ok(())
         })
     }
+
     pub fn close_tab(&self, id: &str) -> AppResult<()> {
-        let mut s = self.state.lock();
-        self.edit(&mut s, |gs| take_tab(gs, id))?;
-        s.live.remove(id);
+        let live = {
+            let mut s = self.state.lock();
+            self.edit(&mut s, |gs| take_tab(gs, id))?;
+            s.live.remove(id)
+        };
+        drop(live);
         Ok(())
     }
+
+    /// Start a saved tab if it has not been started yet. Already running or
+    /// intentionally exited tabs are left untouched.
+    pub fn ensure_tab_started(self: &Arc<Self>, tab_id: &str) -> AppResult<()> {
+        let should_start = {
+            let mut s = self.state.lock();
+            if s.closed {
+                return Err(AppError::Closed);
+            }
+            let t = tab(&mut s.groups, tab_id)?;
+            !t.running && t.exit_code.is_none()
+        };
+        if should_start {
+            self.restart_tab(tab_id)?;
+        }
+        Ok(())
+    }
+
     /// Resume saved tab specifications on terminal activation. Keep failed tabs
     /// in the layout so the user can correct a missing runtime or directory.
     pub fn resume_tabs(self: &Arc<Self>) -> Vec<(String, AppError)> {
@@ -284,6 +536,7 @@ impl TerminalSessionManager {
         }
         failures
     }
+
     pub fn restart_tab(self: &Arc<Self>, tab_id: &str) -> AppResult<()> {
         let handle =
             tokio::runtime::Handle::try_current().map_err(|e| AppError::Invalid(e.to_string()))?;
@@ -291,17 +544,28 @@ impl TerminalSessionManager {
             .upgrade()
             .ok_or(AppError::Closed)?
             .admit(&[PluginKind::Powershell], || {
-                let mut s = self.state.lock();
-                if s.closed {
-                    return Err(AppError::Closed);
-                }
-                let spec = tab(&mut s.groups, tab_id)?.spec.clone();
-                let program = self
-                    .runtime
-                    .resolve(Executable::Powershell, &self.config.load()?)?;
-                let cwd = (!spec.directory.is_empty()).then(|| Path::new(&spec.directory));
-                let (session, mut output, mut exit) =
-                    PortablePtySession::spawn(&program.to_string_lossy(), &[], cwd, &[], 100, 30)?;
+                let (spec, cols, rows) = {
+                    let mut s = self.state.lock();
+                    if s.closed {
+                        return Err(AppError::Closed);
+                    }
+                    let spec = tab(&mut s.groups, tab_id)?.spec.clone();
+                    (spec, s.cols, s.rows)
+                };
+                let config = self.config.load()?;
+                let program = self.resolve_shell(&config)?;
+                let args = shell_launch_args(&program);
+                let env_vars = self.terminal_env(&config);
+                let cwd = resolve_working_directory(&spec.directory);
+                let (session, mut output, mut exit) = PortablePtySession::spawn(
+                    &program.to_string_lossy(),
+                    &args,
+                    cwd.as_deref(),
+                    &env_vars,
+                    cols,
+                    rows,
+                )?;
+                let session = Arc::new(session);
                 let id = tab_id.to_owned();
                 let weak = Arc::downgrade(self);
                 let generation = Uuid::new_v4();
@@ -328,11 +592,17 @@ impl TerminalSessionManager {
                             });
                         }
                         if let Some(dir) = parser.feed(&bytes) {
-                            if let Err(error) = manager.edit(&mut state, |gs| {
-                                tab(gs, &id)?.spec.directory = dir.to_string_lossy().into_owned();
-                                Ok(())
-                            }) {
-                                tracing::warn!(%error,"could not persist terminal directory");
+                            let next_dir = dir.to_string_lossy().into_owned();
+                            let unchanged = tab(&mut state.groups, &id)
+                                .is_ok_and(|t| t.spec.directory == next_dir);
+                            let update = (!unchanged).then(|| {
+                                manager.edit(&mut state, |gs| {
+                                    tab(gs, &id)?.spec.directory = next_dir;
+                                    Ok(())
+                                })
+                            });
+                            if let Some(Err(error)) = update {
+                                tracing::warn!(%error, "could not persist terminal directory");
                             }
                         }
                     }
@@ -356,21 +626,34 @@ impl TerminalSessionManager {
                         }
                     }
                 });
-                s.live.insert(
-                    tab_id.into(),
-                    Live {
-                        generation,
-                        session: Arc::new(session),
-                        reader,
-                    },
-                );
-                let t = tab(&mut s.groups, tab_id)?;
-                t.running = true;
-                t.exit_code = None;
-                self.changed();
+                let new_live = Live {
+                    generation,
+                    session,
+                    reader,
+                };
+                let old_live = {
+                    let mut s = self.state.lock();
+                    if s.closed {
+                        drop(s);
+                        drop(new_live);
+                        return Err(AppError::Closed);
+                    }
+                    let Ok(t) = tab(&mut s.groups, tab_id) else {
+                        drop(s);
+                        drop(new_live);
+                        return Err(AppError::NotFound(tab_id.into()));
+                    };
+                    t.running = true;
+                    t.exit_code = None;
+                    let replaced = s.live.insert(tab_id.into(), new_live);
+                    self.changed();
+                    replaced
+                };
+                drop(old_live);
                 Ok(())
             })
     }
+
     fn session(&self, id: &str) -> AppResult<Arc<PortablePtySession>> {
         self.state
             .lock()
@@ -379,26 +662,193 @@ impl TerminalSessionManager {
             .map(|s| s.session.clone())
             .ok_or_else(|| AppError::NotFound(id.into()))
     }
+
     pub fn write(&self, id: &str, bytes: &[u8]) -> AppResult<()> {
         Ok(self.session(id)?.write(bytes)?)
     }
+
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> AppResult<()> {
-        Ok(self.session(id)?.resize(cols, rows)?)
+        let session = {
+            let mut s = self.state.lock();
+            s.cols = cols.max(2);
+            s.rows = rows.max(1);
+            s.live
+                .get(id)
+                .map(|l| l.session.clone())
+                .ok_or_else(|| AppError::NotFound(id.into()))?
+        };
+        Ok(session.resize(cols, rows)?)
     }
+
     pub fn shutdown(&self) {
-        let mut s = self.state.lock();
-        s.closed = true;
-        s.live.clear();
-        for t in s.groups.iter_mut().flat_map(|g| &mut g.tabs) {
-            t.running = false;
-        }
-        self.changed();
+        let drained = {
+            let mut s = self.state.lock();
+            s.closed = true;
+            let drained = s.live.drain().map(|(_, live)| live).collect::<Vec<_>>();
+            for t in s.groups.iter_mut().flat_map(|g| &mut g.tabs) {
+                t.running = false;
+            }
+            self.changed();
+            drained
+        };
+        drop(drained);
     }
 }
+
 impl ResourceGuard for TerminalSessionManager {
     fn occupation_reason(&self, resource: &ResourceKind) -> Option<String> {
         (*resource == ResourceKind::Plugin(PluginKind::Powershell)
             && !self.state.lock().live.is_empty())
         .then(|| "PowerShell terminal sessions are open".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poptools_domain::AppPaths;
+    use poptools_platform::create_platform_integration;
+    use std::{error::Error, time::Duration};
+    use tempfile::tempdir;
+
+    struct TestHarness {
+        manager: Arc<TerminalSessionManager>,
+        rx: tokio::sync::broadcast::Receiver<AppEvent>,
+        _occupation: Arc<ResourceOccupationCoordinator>,
+    }
+
+    fn test_manager(dir: &Path) -> Result<TestHarness, Box<dyn Error>> {
+        let paths = AppPaths::new(dir);
+        paths.ensure()?;
+        let (events, rx) = tokio::sync::broadcast::channel(256);
+        let config = Arc::new(JsonConfigRepository::new(paths.clone()));
+        let terminator = create_platform_integration().process_terminator();
+        let runtime = Arc::new(RuntimeEnvironment::new(paths, terminator));
+        let occupation = Arc::new(ResourceOccupationCoordinator::default());
+        let manager = Arc::new(TerminalSessionManager::new(
+            config,
+            runtime,
+            Arc::downgrade(&occupation),
+            events,
+        )?);
+        Ok(TestHarness {
+            manager,
+            rx,
+            _occupation: occupation,
+        })
+    }
+
+    #[test]
+    fn launch_args_match_shell_family() {
+        assert_eq!(
+            shell_launch_args(Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe"))[..3],
+            ["-NoLogo", "-NoExit", "-Command"]
+        );
+        assert_eq!(
+            shell_launch_args(Path::new(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            ))[..3],
+            ["-NoLogo", "-NoExit", "-Command"]
+        );
+        assert_eq!(
+            shell_launch_args(Path::new(r"C:\Windows\System32\cmd.exe")),
+            vec!["/K", "chcp 65001 >nul"]
+        );
+        assert_eq!(shell_launch_args(Path::new("/bin/zsh")), vec!["-i"]);
+        assert!(shell_launch_args(Path::new("/tmp/custom-runner")).is_empty());
+    }
+
+    #[test]
+    fn working_directory_falls_back_when_missing() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        assert_eq!(
+            resolve_working_directory(&dir.path().to_string_lossy()),
+            Some(dir.path().to_path_buf())
+        );
+        let missing = dir.path().join("does-not-exist");
+        let resolved = resolve_working_directory(&missing.to_string_lossy());
+        assert!(resolved.as_deref().is_some_and(Path::is_dir));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn opens_writes_reads_resizes_via_fallback() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let mut harness = test_manager(dir.path())?;
+        let group_id = harness
+            .manager
+            .create_group("工作区".into(), "blue".into())?;
+        let tab_id = harness.manager.open_tab(
+            &group_id,
+            TerminalTabSpec {
+                title: "PowerShell".into(),
+                directory: dir.path().join("does-not-exist").to_string_lossy().into(),
+                active: true,
+            },
+        )?;
+
+        harness.manager.resize(&tab_id, 110, 32)?;
+        harness
+            .manager
+            .write(&tab_id, b"echo POPTOOLS_TERM_OK\r\n")?;
+
+        let mut received = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), harness.rx.recv()).await {
+                Ok(Ok(AppEvent::TerminalData {
+                    tab_id: event_tab,
+                    data_base64_or_utf8,
+                })) if event_tab == tab_id => {
+                    received.push_str(&data_base64_or_utf8);
+                    if received.contains("POPTOOLS_TERM_OK") {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            received.contains("POPTOOLS_TERM_OK"),
+            "expected echoed marker from live terminal, got: {received:?}"
+        );
+        harness.manager.shutdown();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resumes_restored_tab_without_plugin() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let paths = AppPaths::new(dir.path());
+        paths.ensure()?;
+        let config = Arc::new(JsonConfigRepository::new(paths));
+        config.update(|c| {
+            c.terminal.open_groups = vec![TerminalGroupSpec {
+                title: "工作区".into(),
+                color: "blue".into(),
+                collapsed: false,
+                tabs: vec![TerminalTabSpec {
+                    title: "终端 1".into(),
+                    directory: String::new(),
+                    active: true,
+                }],
+            }];
+        })?;
+
+        let harness = test_manager(dir.path())?;
+        let groups = harness.manager.groups();
+        let tab_id = groups
+            .first()
+            .and_then(|g| g.tabs.first())
+            .map(|t| t.id.clone())
+            .ok_or("missing restored tab")?;
+        assert!(!groups[0].tabs[0].running);
+
+        harness.manager.ensure_tab_started(&tab_id)?;
+        let updated = harness.manager.groups();
+        assert!(updated[0].tabs[0].running);
+
+        harness.manager.shutdown();
+        Ok(())
     }
 }

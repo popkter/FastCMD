@@ -9,7 +9,9 @@ export class TerminalStream {
       const sink = this.sinks.get(tab_id);
       if (sink) sink(text);
       else {
-        if (!this.waiting.has(tab_id) && this.waiting.size >= 64) this.waiting.delete(this.waiting.keys().next().value!);
+        if (!this.waiting.has(tab_id) && this.waiting.size >= 64) {
+          this.waiting.delete(this.waiting.keys().next().value!);
+        }
         this.waiting.set(tab_id, ((this.waiting.get(tab_id) ?? '') + text).slice(-262144));
       }
     });
@@ -20,5 +22,8 @@ export class TerminalStream {
     if (pending) sink(pending);
     this.waiting.delete(id);
     return () => { this.sinks.delete(id); };
+  }
+  clear(id: string) {
+    this.waiting.delete(id);
   }
 }

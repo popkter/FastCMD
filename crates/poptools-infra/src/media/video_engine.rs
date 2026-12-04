@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -10,7 +10,10 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use crate::{
-    runtime::background_process::{BackgroundProcess, OutputStream},
+    runtime::{
+        background_process::{BackgroundProcess, OutputStream},
+        runtime_environment::{resolve_shim_target, strip_verbatim_prefix},
+    },
     InfraError,
 };
 
@@ -129,6 +132,63 @@ pub fn local_video_paths(candidates: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+fn resolve_media_binary(configured: &Path) -> Result<PathBuf, InfraError> {
+    if configured.components().count() > 1 {
+        return Ok(strip_verbatim_prefix(configured.to_path_buf()));
+    }
+    let stem = configured
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ffmpeg");
+    let exe_name = format!("{stem}{}", env::consts::EXE_SUFFIX);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            dirs.push(exe_dir.join("runtime").join("ffmpeg"));
+            dirs.push(exe_dir.join("resources").join("ffmpeg"));
+            dirs.push(exe_dir.to_path_buf());
+        }
+    }
+    if let Some(path_env) = env::var_os("PATH") {
+        dirs.extend(env::split_paths(&path_env).filter(|d| d.is_absolute()));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(home) = env::var_os("USERPROFILE").map(PathBuf::from) {
+            dirs.push(
+                home.join("scoop")
+                    .join("apps")
+                    .join("ffmpeg")
+                    .join("current")
+                    .join("bin"),
+            );
+            dirs.push(home.join("scoop").join("shims"));
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+        }
+        if let Some(pf) = env::var_os("ProgramFiles").map(PathBuf::from) {
+            dirs.push(pf.join("ffmpeg").join("bin"));
+            dirs.push(pf.join("FFmpeg").join("bin"));
+        }
+        dirs.push(PathBuf::from(r"C:\ffmpeg\bin"));
+    }
+    for dir in dirs {
+        let candidate = dir.join(&exe_name);
+        if candidate.is_file() {
+            return Ok(resolve_shim_target(&candidate));
+        }
+    }
+    Err(InfraError::Invalid(format!(
+        "未找到 {exe_name}，请安装 FFmpeg 并加入系统 PATH 后重试"
+    )))
+}
+
+fn normalized_input(path: &Path) -> Result<PathBuf, InfraError> {
+    let abs = std::path::absolute(path)?;
+    Ok(strip_verbatim_prefix(abs))
+}
+
 pub struct VideoEngine {
     ffprobe: PathBuf,
     ffmpeg: PathBuf,
@@ -149,7 +209,8 @@ impl VideoEngine {
     }
 
     pub async fn probe_metadata(&self, video_path: &Path) -> Result<VideoMetadata, InfraError> {
-        let mut cmd = Command::new(&self.ffprobe);
+        let ffprobe = resolve_media_binary(&self.ffprobe)?;
+        let mut cmd = Command::new(&ffprobe);
         cmd.args([
             "-v",
             "error",
@@ -162,7 +223,7 @@ impl VideoEngine {
             "json",
             "-i",
         ])
-        .arg(std::path::absolute(video_path)?);
+        .arg(normalized_input(video_path)?);
         let bytes = self.run(&mut cmd, Duration::from_secs(30)).await?;
         let json = std::str::from_utf8(&bytes)
             .map_err(|err| InfraError::Invalid(format!("invalid ffprobe output: {err}")))?;
@@ -181,11 +242,11 @@ impl VideoEngine {
                 "invalid frame timestamp or height".into(),
             ));
         }
-        let mut cmd = self.ffmpeg();
+        let mut cmd = self.ffmpeg()?;
         cmd.arg("-ss")
             .arg(format!("{timestamp_secs:.6}"))
             .arg("-i")
-            .arg(std::path::absolute(video_path)?)
+            .arg(normalized_input(video_path)?)
             .args(["-map", "0:V:0", "-frames:v", "1"]);
         if let Some(height) = max_height {
             cmd.arg("-vf").arg(format!("scale=-1:'min(ih,{height})'"));
@@ -235,9 +296,13 @@ impl VideoEngine {
                 "proxy height must be at least two pixels".into(),
             ));
         }
-        let video = fs::canonicalize(video_path)?;
-        let output = std::path::absolute(output_path)?;
-        if output.canonicalize().is_ok_and(|dest| dest == video) {
+        let video_canonical = fs::canonicalize(video_path)?;
+        let video = strip_verbatim_prefix(video_canonical.clone());
+        let output = normalized_input(output_path)?;
+        if output
+            .canonicalize()
+            .is_ok_and(|dest| dest == video_canonical)
+        {
             return Err(InfraError::Invalid(
                 "proxy destination is the input video".into(),
             ));
@@ -246,7 +311,7 @@ impl VideoEngine {
             .parent()
             .ok_or_else(|| InfraError::Invalid("missing proxy directory".into()))?;
         let temp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
-        let mut cmd = self.ffmpeg();
+        let mut cmd = self.ffmpeg()?;
         cmd.args(["-abort_on", "empty_output", "-i"])
             .arg(video)
             .args(["-map", "0:V:0", "-vf"])
@@ -277,10 +342,11 @@ impl VideoEngine {
         Ok(())
     }
 
-    fn ffmpeg(&self) -> Command {
-        let mut cmd = Command::new(&self.ffmpeg);
+    fn ffmpeg(&self) -> Result<Command, InfraError> {
+        let ffmpeg = resolve_media_binary(&self.ffmpeg)?;
+        let mut cmd = Command::new(&ffmpeg);
         cmd.args(["-nostdin", "-v", "error"]);
-        cmd
+        Ok(cmd)
     }
 
     async fn run(&self, cmd: &mut Command, limit: Duration) -> Result<Vec<u8>, InfraError> {

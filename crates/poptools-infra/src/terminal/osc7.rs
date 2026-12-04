@@ -89,3 +89,29 @@ fn decode_path(uri: &[u8]) -> Option<PathBuf> {
         matches!(decoded.as_slice(), [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic());
     Some(PathBuf::from(if drive_path { &path[1..] } else { path }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_windows_and_utf8_paths_across_split_chunks() {
+        let mut parser = Osc7Parser::new();
+        assert_eq!(parser.feed(b"\x1b]7;file:///C:/Users/"), None);
+        assert_eq!(
+            parser.feed(b"%E6%B5%8B%E8%AF%95/Work\x07PS> "),
+            Some(PathBuf::from("C:/Users/测试/Work"))
+        );
+        assert_eq!(
+            parser.feed(b"\x1b]7;file://localhost/D:/Code/PopTools\x1b\\"),
+            Some(PathBuf::from("D:/Code/PopTools"))
+        );
+    }
+
+    #[test]
+    fn ignores_malformed_authority_or_nul_bytes() {
+        let mut parser = Osc7Parser::new();
+        assert_eq!(parser.feed(b"\x1b]7;file://bad host/C:/Temp\x07"), None);
+        assert_eq!(parser.feed(b"\x1b]7;file:///C:/Temp%00bad\x07"), None);
+    }
+}

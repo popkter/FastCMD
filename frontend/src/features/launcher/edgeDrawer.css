@@ -1,6 +1,36 @@
-.edge-launch.expanded { border-left: 3px solid var(--pt-primary); padding: 15px; animation: slide-in .18s ease-out; }
-.edge-notch { height: 100%; width: 100%; border-radius: 14px 0 0 14px; background: var(--pt-primary); color: var(--pt-primary-foreground); }
+.edge-launch.expanded {
+  border-left: 3px solid var(--pt-primary);
+  border-top: 1px solid var(--pt-outline-variant);
+  border-bottom: 1px solid var(--pt-outline-variant);
+  border-radius: var(--pt-radius-medium, 10px) 0 0 var(--pt-radius-medium, 10px);
+  box-shadow: var(--pt-elevation-popup);
+  padding: 14px;
+  animation: slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.edge-notch {
+  height: 100%; width: 100%; border: 0;
+  border-radius: 14px 0 0 14px;
+  background: var(--pt-primary); color: var(--pt-primary-foreground);
+  box-shadow: -3px 4px 14px var(--pt-popup-shadow, rgba(15, 23, 42, 0.22));
+  transition: background-color 120ms ease, filter 120ms ease;
+}
+.edge-notch:hover { background: var(--pt-primary-hover); }
 .edge-list { display: grid; gap: 6px; }
-.edge-list > button { justify-content: flex-start; }
-@keyframes slide-in { from { transform: translateX(100%); opacity: .5; } }
+.edge-list > button {
+  justify-content: flex-start; gap: 8px; padding: 7px 10px;
+  border-radius: var(--pt-radius-small, 7px);
+  background: var(--pt-surface-container-low);
+  border: 1px solid var(--pt-outline-variant);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.edge-list > button:hover { background: var(--pt-surface-container); border-color: var(--pt-primary); }
+.edge-icon {
+  flex: none; width: 24px; height: 24px; border-radius: 5px;
+  display: grid; place-items: center;
+  color: var(--pt-runtime-badge-text, var(--pt-primary-text));
+  background: var(--pt-runtime-badge, var(--pt-primary-container));
+}
+.edge-icon[data-kind=python] { color: var(--pt-tertiary); background: var(--pt-tertiary-container); }
+.edge-icon[data-kind=batch] { color: var(--pt-success); background: var(--pt-success-container); }
+@keyframes slide-in { from { transform: translateX(100%); opacity: 0.5; } }
 @media (prefers-reduced-motion: reduce) { .edge-launch.expanded { animation: none; } }

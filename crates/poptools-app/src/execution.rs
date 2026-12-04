@@ -5,8 +5,9 @@ use crate::{
 };
 use parking_lot::Mutex;
 use poptools_domain::{
-    AppPaths, CapacityDecision, ConcurrencyPolicy, ConfigRepository, PluginKind, ResourceGuard,
-    ResourceKind, ToolDefinition,
+    AndroidDeviceMode, AppPaths, CapacityDecision, ConcurrencyPolicy, ConfigRepository,
+    ExecutorDefinition, ExecutorKind, PluginKind, PresentationDefinition, ResourceGuard,
+    ResourceKind, ToolDefinition, ToolOrigin, ToolSection,
 };
 use poptools_infra::{
     runtime::{
@@ -142,7 +143,14 @@ impl ExecutionCoordinator {
     }
     /// Resolve the effective bundled or user tool at the time the shell requests it.
     pub async fn start_tool(&self, id: &str, values: Values) -> AppResult<CapacityDecision> {
-        self.start(self.scripts.resolve(id)?, values).await
+        let tool = match self.scripts.resolve(id) {
+            Ok(tool) => tool,
+            Err(AppError::NotFound(_)) if id == "preset.android.scrcpy" => {
+                scrcpy_preset_definition()
+            }
+            Err(err) => return Err(err),
+        };
+        self.start(tool, values).await
     }
     pub async fn start(&self, tool: ToolDefinition, values: Values) -> AppResult<CapacityDecision> {
         let _gate = self.gate.lock().await;
@@ -278,6 +286,11 @@ impl ExecutionCoordinator {
                         "failed".into()
                     },
                 ),
+                Err(poptools_infra::InfraError::Io(ref error))
+                    if error.kind() == std::io::ErrorKind::Interrupted =>
+                {
+                    (None, "已停止".into())
+                }
                 Err(error) => (None, error.to_string()),
             };
             let mut state = sessions.lock();
@@ -374,5 +387,38 @@ impl Drop for ExecutionCoordinator {
                 let _ = cancel.send(());
             }
         }
+    }
+}
+
+fn scrcpy_preset_definition() -> ToolDefinition {
+    ToolDefinition {
+        schema_version: 1,
+        id: "preset.android.scrcpy".into(),
+        revision: 1,
+        origin: ToolOrigin::Builtin,
+        section: ToolSection::Preset,
+        title: "安卓投屏".into(),
+        description: "查看并控制 Android 设备".into(),
+        tags: vec!["Android".into(), "投屏".into(), "scrcpy".into()],
+        editable: false,
+        enabled: true,
+        executor: ExecutorDefinition {
+            kind: ExecutorKind::Internal,
+            command: "scrcpy".into(),
+            args: Vec::new(),
+            cwd: None,
+            timeout_seconds: None,
+            encoding: "utf-8".into(),
+            env: HashMap::new(),
+            requirements: vec!["adb".into(), "scrcpy".into()],
+            android_device_mode: AndroidDeviceMode::Use,
+        },
+        parameters: Vec::new(),
+        presentation: PresentationDefinition {
+            icon: "cast".into(),
+            order: 902,
+            confirm_before_run: false,
+            output_mode: "inline".into(),
+        },
     }
 }

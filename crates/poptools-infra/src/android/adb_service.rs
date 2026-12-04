@@ -186,7 +186,55 @@ impl AdbDeviceService {
         let stdout = self
             .query(config, &["-s", serial, "shell", "dumpsys", "display"])
             .await?;
-        Ok(parse_android_displays(&String::from_utf8_lossy(&stdout)))
+        let displays = parse_android_displays(&String::from_utf8_lossy(&stdout));
+        if !displays.is_empty() {
+            return Ok(displays);
+        }
+        if let Ok(scrcpy_displays) = self.list_displays_via_scrcpy(config, serial).await {
+            if !scrcpy_displays.is_empty() {
+                return Ok(scrcpy_displays);
+            }
+        }
+        Ok(vec![AndroidDisplay {
+            id: 0,
+            name: Some("主屏幕".into()),
+            resolution: None,
+        }])
+    }
+
+    async fn list_displays_via_scrcpy(
+        &self,
+        config: &AppConfigSchema,
+        serial: &str,
+    ) -> Result<Vec<AndroidDisplay>, InfraError> {
+        let scrcpy = crate::runtime::runtime_environment::resolve_shim_target(
+            &self.runtime.resolve(Executable::Scrcpy, config)?,
+        );
+        let adb = self.runtime.resolve(Executable::Adb, config)?;
+        let mut command = Command::new(&scrcpy);
+        command
+            .args(["--serial", serial, "--list-displays"])
+            .env("ADB", adb);
+        if let Some(server) = crate::runtime::runtime_environment::find_scrcpy_server(&scrcpy) {
+            command.env("SCRCPY_SERVER_PATH", server);
+        }
+        let output = Mutex::new(Vec::new());
+        let status = self
+            .runtime
+            .background_process()
+            .run(&mut command, Duration::from_secs(15), |_, bytes| {
+                let mut out = output.lock().unwrap_or_else(|err| err.into_inner());
+                let n = bytes.len().min((256 * 1024usize).saturating_sub(out.len()));
+                out.extend_from_slice(&bytes[..n]);
+            })
+            .await?;
+        let output = output.into_inner().unwrap_or_else(|err| err.into_inner());
+        let displays = parse_android_displays(&String::from_utf8_lossy(&output));
+        if status.success() || !displays.is_empty() {
+            Ok(displays)
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     async fn query(&self, config: &AppConfigSchema, args: &[&str]) -> Result<Vec<u8>, InfraError> {

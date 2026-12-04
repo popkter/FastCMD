@@ -3,6 +3,7 @@ import { MaterialIcon } from '../theme/MaterialIcon';
 import { pickPath } from '../api/desktop';
 import { reportError } from '../api/tauriClient';
 import type { AdbDevice, JsonValue, ParameterDefinition } from '../api/types';
+import { Tooltip } from './Tooltip';
 
 interface Props { field: ParameterDefinition; value: JsonValue; onChange: (value: JsonValue) => void; devices: AdbDevice[] }
 export function ParameterField({field, value, onChange, devices}: Props) {
@@ -27,7 +28,11 @@ export function ParameterField({field, value, onChange, devices}: Props) {
           {choices.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
         : <div className="row"><input {...common} type={type} value={text} step={field.kind === 'integer' ? '1' : 'any'}
           autoComplete={type === 'password' ? 'new-password' : 'off'} onChange={e => onChange(e.target.value)}/>
-          {path && <button type="button" aria-label={'选择' + field.label} onClick={() =>
-            pickPath(field.kind === 'directory').then(v => { if (v !== null) onChange(v); }).catch(reportError)}><MaterialIcon name="folder_open" size={16}/></button>}</div>}
+          {path && <Tooltip content={field.kind === 'directory' ? '选择文件夹' : '选择文件'} placement="top">
+            <button type="button" className="icon" aria-label={'选择' + field.label} onClick={() =>
+              pickPath(field.kind === 'directory').then(v => { if (v !== null) onChange(v); }).catch(reportError)}>
+              <MaterialIcon name="folder_open" size={16}/>
+            </button>
+          </Tooltip>}</div>}
   </div>;
 }

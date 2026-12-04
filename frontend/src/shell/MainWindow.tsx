@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { MaterialIcon } from '../theme/MaterialIcon';
 import { call, release, reportError, subscribe, subscribeAppEvents } from '../api/tauriClient';
+import { Tooltip } from '../shared/Tooltip';
 import { DialogProvider } from './dialogs';
 import { updateLabels, useUpdateSchedule } from '../features/settings/updateSchedule';
 import { NavigationRail, routes, type Route } from './NavigationRail';
@@ -14,6 +15,7 @@ const Presets = lazy(() => import('../features/presets/PresetFunctionsPage'));
 const Settings = lazy(() => import('../features/settings/SettingsPage'));
 const Launcher = lazy(() => import('../features/launcher/FloatingLauncherHost'));
 const Card = lazy(() => import('../features/scripts/ToolCardWindow'));
+
 function Workbench() {
   useUpdateSchedule();
   const [route, select] = useState<Route>('custom');
@@ -27,13 +29,17 @@ function Workbench() {
   const dragging = useVideoDrop(showPreset);
   useEffect(() => {
     const tray = subscribe('tray://preset', descriptor => showPreset(descriptor.tool_id));
-    const events = subscribeAppEvents(e => { if (e.type === 'update_state_changed') setUpdate(e.payload.version && ['available','downloading','ready'].includes(e.payload.state) ? updateLabels[e.payload.state] : ''); });
+    const events = subscribeAppEvents(e => {
+      if (e.type === 'update_state_changed') {
+        setUpdate(e.payload.version && ['available', 'downloading', 'ready'].includes(e.payload.state) ? updateLabels[e.payload.state] : '');
+      }
+    });
     call('get_config').then(c => { if (c.update.pending_update) setUpdate('更新已准备好'); }).catch(reportError);
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
-      if (e.altKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); e.stopPropagation(); select(routes[Number(e.key)-1]); }
+      if (e.altKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); e.stopPropagation(); select(routes[Number(e.key) - 1]); }
       if (!e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); select('custom'); focusSearch(n => n+1); }
+      if (e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); select('custom'); focusSearch(n => n + 1); }
       if (e.key.toLowerCase() === 't') { e.preventDefault(); e.stopPropagation(); select('terminal'); window.dispatchEvent(new Event('workbench-new-terminal')); }
     };
     window.addEventListener('keydown', key, true);
@@ -47,6 +53,7 @@ function Workbench() {
       {route === 'settings' && <Settings/>}
     </main></div>{dragging && <div className="drop-overlay"><MaterialIcon name="video_file" size={48}/><h2>松开以预览视频</h2></div>}</TitleSlot.Provider>;
 }
+
 export function MainWindow() {
   const params = new URLSearchParams(location.search);
   const [error, setError] = useState('');
@@ -57,5 +64,11 @@ export function MainWindow() {
   }, []);
   return <DialogProvider><Suspense fallback={<p className="loading">正在加载工作区…</p>}>
     {params.get('mode') === 'card' ? <Card toolId={params.get('toolId') || ''}/> : params.get('mode') === 'launcher' ? <Launcher/> : <Workbench/>}
-  </Suspense>{error && <div role="alert" className="error-toast">{error}<button className="icon" aria-label="关闭提示" onClick={() => setError('')}><MaterialIcon name="close"/></button></div>}</DialogProvider>;
+  </Suspense>{error && <div role="alert" className="error-toast">
+    <MaterialIcon name="error" size={18}/>
+    <span>{error}</span>
+    <Tooltip content="关闭提示">
+      <button className="icon" aria-label="关闭提示" onClick={() => setError('')}><MaterialIcon name="close" size={16}/></button>
+    </Tooltip>
+  </div>}</DialogProvider>;
 }

@@ -16,19 +16,19 @@ pub async fn terminal_create_tab(
     group_id: String,
     spec: TerminalTabSpec,
 ) -> CommandResult<String> {
-    state
-        .container
-        .terminal
-        .open_tab(&group_id, spec)
+    let terminal = state.container.terminal.clone();
+    tokio::task::spawn_blocking(move || terminal.open_tab(&group_id, spec))
+        .await
+        .map_err(std::io::Error::other)?
         .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn terminal_close_tab(state: State<'_, AppState>, tab_id: String) -> CommandResult<()> {
-    state
-        .container
-        .terminal
-        .close_tab(&tab_id)
+    let terminal = state.container.terminal.clone();
+    tokio::task::spawn_blocking(move || terminal.close_tab(&tab_id))
+        .await
+        .map_err(std::io::Error::other)?
         .map_err(Into::into)
 }
 
@@ -37,11 +37,14 @@ pub async fn terminal_activate_tab(
     state: State<'_, AppState>,
     tab_id: String,
 ) -> CommandResult<()> {
-    state
-        .container
-        .terminal
-        .activate_tab(&tab_id)
-        .map_err(Into::into)
+    let terminal = state.container.terminal.clone();
+    tokio::task::spawn_blocking(move || {
+        terminal.activate_tab(&tab_id)?;
+        terminal.ensure_tab_started(&tab_id)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+    .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -63,10 +66,10 @@ pub async fn terminal_write_input(
     tab_id: String,
     data: String,
 ) -> CommandResult<()> {
-    state
-        .container
-        .terminal
-        .write(&tab_id, data.as_bytes())
+    let terminal = state.container.terminal.clone();
+    tokio::task::spawn_blocking(move || terminal.write(&tab_id, data.as_bytes()))
+        .await
+        .map_err(std::io::Error::other)?
         .map_err(Into::into)
 }
 
@@ -77,19 +80,19 @@ pub async fn terminal_resize(
     cols: u16,
     rows: u16,
 ) -> CommandResult<()> {
-    state
-        .container
-        .terminal
-        .resize(&tab_id, cols, rows)
+    let terminal = state.container.terminal.clone();
+    tokio::task::spawn_blocking(move || terminal.resize(&tab_id, cols, rows))
+        .await
+        .map_err(std::io::Error::other)?
         .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn terminal_restart_tab(state: State<'_, AppState>, tab_id: String) -> CommandResult<()> {
-    state
-        .container
-        .terminal
-        .restart_tab(&tab_id)
+    let terminal = state.container.terminal.clone();
+    tokio::task::spawn_blocking(move || terminal.restart_tab(&tab_id))
+        .await
+        .map_err(std::io::Error::other)?
         .map_err(Into::into)
 }
 

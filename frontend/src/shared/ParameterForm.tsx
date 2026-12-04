@@ -1,6 +1,7 @@
 import { MaterialIcon } from '../theme/MaterialIcon';
 import type { AdbDevice, ParameterDefinition, Values } from '../api/types';
 import { ParameterField } from './ParameterField';
+import { Tooltip } from './Tooltip';
 
 export function initialValues(fields: ParameterDefinition[], toolId?: string): Values {
   let saved: Values = {};
@@ -17,6 +18,8 @@ export function ParameterForm({fields, values, onChange, saveDefault, devices = 
 }) {
   return <div className="fields">{fields.map(field => <div className="parameter-row" key={field.id}><ParameterField field={field}
     value={values[field.id] ?? field.default} devices={devices} onChange={v => onChange({...values, [field.id]: v})}/>
-    {saveDefault && field.kind !== 'secret' && <button type="button" className="save-default" aria-label={'保存默认值 ' + field.label} title="保存默认值" onClick={() => saveDefault(field.id)}><MaterialIcon name="save" size={16}/></button>}
+    {saveDefault && field.kind !== 'secret' && <Tooltip content="保存当前值为默认值" placement="left">
+      <button type="button" className="save-default" aria-label={'保存默认值 ' + field.label} onClick={() => saveDefault(field.id)}><MaterialIcon name="save" size={16}/></button>
+    </Tooltip>}
   </div>)}</div>;
 }

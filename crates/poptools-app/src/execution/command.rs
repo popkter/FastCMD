@@ -5,7 +5,7 @@ use poptools_domain::{
 };
 use poptools_infra::{
     android::{scrcpy_service::scrcpy_command, ScrcpyLaunchOptions},
-    runtime::runtime_environment::{Executable, RuntimeEnvironment},
+    runtime::runtime_environment::{strip_verbatim_prefix, Executable, RuntimeEnvironment},
 };
 use serde_json::Value;
 use std::{collections::HashMap, fs, path::PathBuf};
@@ -194,7 +194,9 @@ pub(super) fn build(
             let target = if source.starts_with("https://") || source.starts_with("http://") {
                 source
             } else if source_file.is_file() {
-                source_file.canonicalize()?.to_string_lossy().into_owned()
+                strip_verbatim_prefix(source_file.canonicalize()?)
+                    .to_string_lossy()
+                    .into_owned()
             } else {
                 return Err(AppError::Invalid(
                     "expected a web URL or an existing file".into(),

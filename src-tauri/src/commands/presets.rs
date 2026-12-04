@@ -7,6 +7,7 @@ use poptools_domain::ConfigRepository;
 use poptools_infra::{
     android::{AdbDevice, AndroidDisplay},
     media::CachedFrame,
+    runtime::runtime_environment::strip_verbatim_prefix,
 };
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
@@ -94,6 +95,7 @@ pub async fn video_open_source(
         .ok_or_else(|| AppError::NotFound("selected video".into()))?;
     let media = poptools_infra::media::local_video_paths(&[path])
         .pop()
+        .map(strip_verbatim_prefix)
         .ok_or_else(|| AppError::Invalid("expected a local video".into()))?;
     app.asset_protocol_scope().allow_file(&media)?;
     Ok(media)
@@ -180,7 +182,7 @@ pub async fn video_prepare_proxy(
     app: AppHandle,
     height: u32,
 ) -> CommandResult<PathBuf> {
-    let path = state.container.video_preview.build_proxy(height).await?;
+    let path = strip_verbatim_prefix(state.container.video_preview.build_proxy(height).await?);
     app.asset_protocol_scope().allow_file(&path)?;
     Ok(path)
 }

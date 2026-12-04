@@ -1,24 +1,534 @@
-.terminal-page { height: 100%; display: flex; flex-direction: column; }
-.terminal-workspace { flex: 1; min-height: 250px; overflow: hidden; display: flex; flex-direction: column; background: var(--pt-terminal-background); border-radius: 7px; }
-.terminal-workspace.vertical { flex-direction: row; }
-.terminal-tabs { background: var(--pt-surface-container-low); padding: 6px; overflow: auto; }
-.terminal-tabs.horizontal, .horizontal .terminal-group { display: flex; gap: 6px; align-items: center; }
-.terminal-tabs.vertical { width: clamp(170px, 22vw, 290px); flex-shrink: 0; }
-.terminal-tabs.vertical .terminal-group { display: grid; gap: 3px; margin-bottom: 7px; }
-.terminal-tabs button { border: 0; white-space: nowrap; background: transparent; padding: 4px; font-size: 12px; }
-.terminal-tabs .icon { min-width: 21px; height: 24px; }
-.terminal-tabs .icon svg { width: 13px; height: 13px; }
-.terminal-tab, .group-pill { gap: 2px; padding: 3px; }
-.terminal-tab.selected { background: var(--pt-primary-container); color: var(--pt-primary-text); border-radius: var(--pt-radius-small); }
-.terminal-views { min-height: 0; min-width: 0; flex: 1; position: relative; }
-.terminal-view { position: absolute; inset: 8px; }
-.terminal-view .xterm { height: 100%; }
+/* Legacy 1:1 parity with DeveloperConsole.qml & TerminalTabBar.qml */
 
-.terminal-tab { min-width: 118px; max-width: 210px; height: 32px; }
-.terminal-tab.selected { color: var(--pt-text-primary); background: var(--pt-terminal-background); }
-.terminal-tab > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; overflow: hidden; }
-.terminal-tab .tab-more { opacity: 0; }
-.terminal-tab:is(:hover,:focus-within) .tab-more { opacity: 1; }
-.tab-menu { position: fixed; z-index: 6; display: grid; width: 140px; padding: 5px; border: 1px solid var(--pt-outline-variant); box-shadow: 0 6px 20px #0002; }
-.tab-menu button { justify-content: flex-start; border: 0; background: transparent; }
-.tab-menu button:hover { background: var(--pt-navigation-hover); }
+.group-color-slate  { --group-accent: #63748b; }
+.group-color-blue   { --group-accent: #276dc4; }
+.group-color-red    { --group-accent: #ba4342; }
+.group-color-amber  { --group-accent: #926100; }
+.group-color-green  { --group-accent: #347543; }
+.group-color-pink   { --group-accent: #a73f76; }
+.group-color-purple { --group-accent: #7850ad; }
+.group-color-teal   { --group-accent: #007876; }
+
+[data-mode='dark'] .group-color-slate  { --group-accent: #a5b4c8; }
+[data-mode='dark'] .group-color-blue   { --group-accent: #8bbcff; }
+[data-mode='dark'] .group-color-red    { --group-accent: #ff9c99; }
+[data-mode='dark'] .group-color-amber  { --group-accent: #ffd47a; }
+[data-mode='dark'] .group-color-green  { --group-accent: #91d29a; }
+[data-mode='dark'] .group-color-pink   { --group-accent: #ffa6d2; }
+[data-mode='dark'] .group-color-purple { --group-accent: #d4b0ff; }
+[data-mode='dark'] .group-color-teal   { --group-accent: #71d9d0; }
+
+.terminal-page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-workspace {
+  flex: 1;
+  min-height: 250px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+  border-radius: var(--pt-radius-medium, 10px);
+}
+
+.terminal-workspace.vertical {
+  flex-direction: row;
+}
+
+.terminal-sidebar-surface {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  max-width: 360px;
+  border-radius: var(--pt-radius-medium, 10px);
+  background: var(--pt-terminal-background);
+  overflow: hidden;
+}
+
+.terminal-sidebar-divider {
+  flex: 0 0 12px;
+  width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  user-select: none;
+}
+
+.terminal-sidebar-grip {
+  width: 4px;
+  height: 40px;
+  border-radius: 2px;
+  background: var(--pt-text-secondary);
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.terminal-sidebar-divider:hover .terminal-sidebar-grip,
+.terminal-sidebar-divider.dragging .terminal-sidebar-grip {
+  opacity: 1;
+}
+
+.terminal-sidebar-divider.dragging .terminal-sidebar-grip {
+  background: var(--pt-primary);
+}
+
+.terminal-views {
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  position: relative;
+  border-radius: var(--pt-radius-medium, 10px);
+  background: var(--pt-terminal-background);
+  overflow: hidden;
+}
+
+.pt-glass .terminal-views,
+.pt-glass .terminal-sidebar-surface {
+  background: color-mix(in srgb, var(--pt-terminal-background) 78%, transparent);
+}
+
+.terminal-view-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-view {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 8px 10px;
+  position: relative;
+}
+
+.terminal-view .xterm {
+  height: 100%;
+}
+
+.terminal-view .xterm-viewport {
+  background-color: transparent !important;
+}
+
+.terminal-fallback {
+  margin: 0;
+  height: 100%;
+  overflow: auto;
+  font: 14px/1.35 var(--pt-mono);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.terminal-exited-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--pt-surface-container);
+  border-top: 1px solid var(--pt-outline-variant);
+  font-size: 13px;
+  color: var(--pt-text-secondary);
+}
+
+.terminal-empty {
+  height: 100%;
+  color: var(--pt-text-primary);
+}
+
+.terminal-empty > .material-icon {
+  color: var(--pt-text-secondary);
+}
+
+.terminal-empty h2 {
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.terminal-empty p {
+  max-width: 340px;
+  font-size: 14px;
+}
+
+/* Tab Bar (Horizontal in TitleBar & Vertical in Sidebar) */
+.terminal-tabs {
+  display: flex;
+  min-width: 0;
+  background: transparent;
+}
+
+.terminal-tabs.horizontal {
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  max-width: 100%;
+}
+
+.terminal-tabs.vertical {
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  padding: 6px;
+  gap: 6px;
+}
+
+.terminal-tab-strip {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.terminal-tabs.horizontal .terminal-tab-strip {
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal-tabs.horizontal .terminal-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.terminal-tabs.vertical .terminal-tab-strip {
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.terminal-tabs.horizontal .terminal-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.terminal-tabs.vertical .terminal-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tab-scroll-btn {
+  width: 24px;
+  min-width: 24px;
+  height: 28px;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.vertical-new-tab {
+  width: 100%;
+  height: 32px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--pt-radius-small, 7px);
+  background: transparent;
+  color: var(--pt-text-primary);
+  font-size: 13px;
+}
+
+.vertical-new-tab:hover {
+  background: var(--pt-terminal-tab-hover);
+}
+
+/* Group Pill */
+.group-pill {
+  height: 32px;
+  gap: 2px;
+  padding: 0 4px;
+  border-radius: var(--pt-radius-small, 7px);
+  background: color-mix(in srgb, var(--group-accent) 12%, transparent);
+  border: 1px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.group-pill:hover,
+.group-pill.collapsed-active {
+  background: color-mix(in srgb, var(--group-accent) 24%, transparent);
+}
+
+.group-pill.collapsed-active,
+.group-pill:focus-within {
+  border-color: var(--group-accent);
+}
+
+.group-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  gap: 6px;
+  justify-content: flex-start;
+  font-size: 13px;
+  color: var(--pt-chrome-foreground);
+}
+
+.terminal-tabs.vertical .group-toggle {
+  color: var(--pt-text-primary);
+}
+
+.group-toggle:hover {
+  background: transparent;
+}
+
+.group-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--group-accent);
+}
+
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 96px;
+}
+
+.terminal-tabs.vertical .group-name {
+  max-width: none;
+  flex: 1;
+  text-align: left;
+}
+
+.group-pill .group-action {
+  min-width: 22px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.group-pill:is(:hover, :focus-within) .group-action {
+  opacity: 1;
+}
+
+/* Terminal Tab Item */
+.terminal-tab {
+  position: relative;
+  height: 32px;
+  min-width: 120px;
+  max-width: 180px;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: var(--pt-radius-small, 7px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pt-chrome-foreground);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.terminal-tabs.vertical .terminal-tab {
+  max-width: none;
+  min-width: 0;
+  width: 100%;
+  color: var(--pt-text-secondary);
+}
+
+.terminal-tabs.vertical .terminal-tab.grouped {
+  margin-left: 8px;
+  width: calc(100% - 8px);
+}
+
+.terminal-tab:hover {
+  background: var(--pt-terminal-tab-hover);
+}
+
+.terminal-tab.selected {
+  background: var(--pt-list-selected, var(--pt-primary-container));
+  color: var(--pt-text-primary);
+}
+
+[data-mode='dark'] .terminal-tab.selected {
+  background: #43546A;
+  border-color: var(--pt-terminal-tab-border);
+}
+
+.terminal-tabs.vertical .terminal-tab.selected {
+  background: color-mix(in srgb, var(--pt-primary) 26%, var(--pt-terminal-background));
+  border-color: var(--pt-navigation-active-border, var(--pt-primary));
+  color: var(--pt-text-primary);
+}
+
+.terminal-tab.grouped::after {
+  content: '';
+  position: absolute;
+  background: var(--group-accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.terminal-tabs.horizontal .terminal-tab.grouped::after {
+  left: 4px;
+  right: 4px;
+  bottom: 0;
+  height: 2px;
+}
+
+.terminal-tabs.vertical .terminal-tab.grouped::after {
+  left: -7px;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+}
+
+.tab-active-pill {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--pt-navigation-active-border, var(--pt-primary));
+}
+
+.tab-trigger {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  gap: 7px;
+  justify-content: flex-start;
+  font-size: 13px;
+  color: inherit;
+}
+
+.tab-trigger:hover,
+.tab-trigger[aria-pressed='true'] {
+  background: transparent;
+}
+
+.tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-tab.exited .tab-title {
+  opacity: 0.65;
+}
+
+.tab-rename-form {
+  flex: 1;
+  min-width: 0;
+}
+
+.tab-rename-form input {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 13px;
+  border-radius: 4px;
+  background: var(--pt-terminal-background);
+  border: 1px solid var(--pt-primary);
+}
+
+.terminal-tab .icon {
+  min-width: 20px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.terminal-tab .tab-more,
+.terminal-tab .tab-close {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.terminal-tab.selected .tab-close,
+.terminal-tab:is(:hover, :focus-within) .tab-close,
+.terminal-tab:is(:hover, :focus-within) .tab-more {
+  opacity: 1;
+}
+
+/* Context Menus (matching AppMenu.qml / AppPopupSurface.qml) */
+.tab-menu {
+  position: fixed;
+  z-index: 40;
+  display: grid;
+  min-width: 176px;
+  padding: 5px;
+  gap: 2px;
+  border-radius: var(--pt-radius-medium, 10px);
+  background: var(--pt-popup-surface);
+  border: 1px solid var(--pt-outline-variant);
+  box-shadow: 0 8px 24px var(--pt-popup-shadow, rgba(15, 23, 42, 0.16));
+}
+
+.tab-menu button {
+  height: 34px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--pt-radius-small, 7px);
+  background: transparent;
+  font-size: 13px;
+  color: var(--pt-text-primary);
+}
+
+.tab-menu button:hover:not(:disabled) {
+  background: var(--pt-popup-hover, var(--pt-navigation-hover));
+}
+
+.tab-menu button.destructive {
+  color: var(--pt-error-color);
+}
+
+.tab-menu button.destructive:hover:not(:disabled) {
+  background: var(--pt-error-container);
+}
+
+.menu-separator {
+  border: 0;
+  border-top: 1px solid var(--pt-outline-variant);
+  margin: 4px 6px;
+}
+
+/* Group Dialog Color Swatches (matching TerminalTabBar.qml groupEditor) */
+.group-color-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+}
+
+.group-color-swatch {
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--pt-radius-small, 7px);
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+
+.group-color-swatch:hover {
+  background: color-mix(in srgb, var(--group-accent) 16%, transparent);
+}
+
+.group-color-swatch.selected {
+  border-color: var(--group-accent);
+  background: color-mix(in srgb, var(--group-accent) 14%, transparent);
+}
+
+.group-color-swatch .swatch-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--group-accent);
+}
