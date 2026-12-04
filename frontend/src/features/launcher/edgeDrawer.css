@@ -2,5 +2,5 @@
 .edge-notch { height: 100%; width: 100%; border-radius: 14px 0 0 14px; background: var(--pt-primary); color: var(--pt-primary-foreground); }
 .edge-list { display: grid; gap: 6px; }
 .edge-list > button { justify-content: flex-start; }
-@keyframes slide-in { from { transform: translateX(20px); opacity: .5; } }
+@keyframes slide-in { from { transform: translateX(100%); opacity: .5; } }
 @media (prefers-reduced-motion: reduce) { .edge-launch.expanded { animation: none; } }

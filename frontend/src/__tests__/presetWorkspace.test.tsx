@@ -19,21 +19,21 @@ it('imports only visited presets, retaining keep-alive views and disposing trans
   view.rerender(workspace('preset.colors'));
   const hex = await screen.findByLabelText('HEX');
   fireEvent.change(hex,{target:{value:'#804080C0'}});
-  expect(screen.getByRole('slider',{name:/Alpha/})).toHaveValue('128');
+  expect(screen.getByRole('slider',{name:/透明度/})).toHaveValue('128');
   expect([...loaded]).toEqual(['Colors']);
 
   view.rerender(workspace('preset.video_preview'));
-  const drawer = await screen.findByRole('button',{name:/Playlist/});
+  const drawer = await screen.findByRole('button',{name:/播放列表/});
   fireEvent.click(drawer);
   expect(screen.queryByLabelText('HEX')).toBeNull();
   expect(loaded.size).toBe(2);
 
   view.rerender(workspace('preset.android.recording'));
-  await screen.findByRole('heading',{name:'Android recording'});
+  await screen.findByRole('heading',{name:'屏幕录制'});
   expect(drawer).not.toBeVisible();
   expect(loaded.has('AndroidScrcpy')).toBe(false);
   view.rerender(workspace('preset.android.scrcpy'));
-  await screen.findByRole('heading',{name:'Android mirroring'});
+  await screen.findByRole('heading',{name:'安卓投屏'});
   expect(loaded).toEqual(new Set(['VideoPreview','AndroidRecording','AndroidScrcpy','Colors']));
   expect(presets.map(p => p.component_key).sort()).toEqual([...loaded].sort());
 
@@ -54,9 +54,9 @@ it('launches mirroring with the selected device and its enumerated display', asy
   try {
     render(<PresetWorkspace presets={presets} selected="preset.android.scrcpy"/>);
     await screen.findByRole('option',{name:'one'});
-    fireEvent.change(screen.getByLabelText('Android device'),{target:{value:'two'}});
+    fireEvent.change(screen.getByLabelText('Android 设备'),{target:{value:'two'}});
     await screen.findByRole('option',{name:/9 · External/});
-    fireEvent.click(screen.getByRole('button',{name:'Start mirroring'}));
+    fireEvent.click(screen.getByRole('button',{name:'开始投屏'}));
     await waitFor(() => expect(start).toHaveBeenCalledWith({toolId:'preset.android.scrcpy',values:{__android_device__:'two',displayId:9}}));
   } finally { devices.mockRestore(); displays.mockRestore(); start.mockRestore(); }
 });
@@ -68,7 +68,7 @@ it('resumes the selected playlist entry and sends transport controls to its medi
   try {
     await call('video_add_files',{files:['one.mp4','two.mp4']});
     const view = render(<PresetWorkspace presets={presets} selected="preset.video_preview"/>);
-    fireEvent.click(await screen.findByRole('button',{name:'Playlist (2)'}));
+    fireEvent.click(await screen.findByRole('button',{name:'播放列表（2）'}));
     function loadMedia() {
       const video = view.container.querySelector('video')!;
       Object.defineProperty(video,'duration',{configurable:true,value:10});
@@ -77,16 +77,16 @@ it('resumes the selected playlist entry and sends transport controls to its medi
       return video;
     }
     const first = loadMedia();
-    fireEvent.change(screen.getByLabelText('Scrub timeline'),{target:{value:'3.75'}});
+    fireEvent.change(screen.getByLabelText('拖动时间轴'),{target:{value:'3.75'}});
     fireEvent.seeked(first);
     await waitFor(async () => expect((await call('video_get_state')).playback.position).toBe(3.75));
     fireEvent.click(screen.getByRole('button',{name:/^two.mp4/}));
     await waitFor(() => expect(first.isConnected).toBe(false));
     const second = loadMedia();
     expect(second.currentTime).toBe(0);
-    fireEvent.click(screen.getByRole('button',{name:'Play'}));
+    fireEvent.click(screen.getByRole('button',{name:'播放'}));
     await waitFor(() => expect(play).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText('Volume'),{target:{value:'.4'}});
+    fireEvent.change(screen.getByLabelText('音量'),{target:{value:'.4'}});
     await waitFor(() => expect(second.volume).toBe(.4));
     fireEvent.keyDown(window,{key:'ArrowRight'});
     await waitFor(() => expect(second.currentTime).toBeCloseTo(1/30));

@@ -8,7 +8,7 @@ export async function call<K extends keyof Commands>(name: K, ...args: Parameter
   if (isDesktop()) return invoke<Awaited<ReturnType<Commands[K]>>>(name, args[0]);
   const { preview } = await import('./preview');
   const handler = preview[name] as ((...params: Parameters<Commands[K]>) => ReturnType<Commands[K]>) | undefined;
-  if (!handler) throw new Error('This operation requires the desktop runtime.');
+  if (!handler) throw new Error('请在桌面版工作台中执行此操作。');
   return await handler(...args);
 }
 

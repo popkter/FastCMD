@@ -1,3 +1,4 @@
+import { MaterialIcon } from '../theme/MaterialIcon';
 import type { AdbDevice, ParameterDefinition, Values } from '../api/types';
 import { ParameterField } from './ParameterField';
 
@@ -11,9 +12,11 @@ export function initialValues(fields: ParameterDefinition[], toolId?: string): V
 export function saveDefaults(toolId: string, fields: ParameterDefinition[], values: Values) {
   localStorage.setItem('pt.defaults.' + toolId, JSON.stringify(Object.fromEntries(fields.filter(f => f.kind !== 'secret').map(f => [f.id, values[f.id] ?? f.default]))));
 }
-export function ParameterForm({fields, values, onChange, devices = []}: {
-  fields: ParameterDefinition[]; values: Values; onChange: (values: Values) => void; devices?: AdbDevice[];
+export function ParameterForm({fields, values, onChange, saveDefault, devices = []}: {
+  fields: ParameterDefinition[]; values: Values; onChange: (values: Values) => void; devices?: AdbDevice[]; saveDefault?: (id: string) => void;
 }) {
-  return <div className="fields">{fields.map(field => <ParameterField key={field.id} field={field}
-    value={values[field.id] ?? field.default} devices={devices} onChange={v => onChange({...values, [field.id]: v})}/>)}</div>;
+  return <div className="fields">{fields.map(field => <div className="parameter-row" key={field.id}><ParameterField field={field}
+    value={values[field.id] ?? field.default} devices={devices} onChange={v => onChange({...values, [field.id]: v})}/>
+    {saveDefault && field.kind !== 'secret' && <button type="button" className="save-default" aria-label={'保存默认值 ' + field.label} title="保存默认值" onClick={() => saveDefault(field.id)}><MaterialIcon name="save" size={16}/></button>}
+  </div>)}</div>;
 }

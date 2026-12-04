@@ -12,7 +12,7 @@ export function TerminalView({tabId, running, visible, stream}: {tabId: string; 
   const active = useRef<() => void>(() => {});
   useEffect(() => {
     const element = host.current!;
-    const term = new Terminal({cursorBlink: true, scrollback: 5000, fontSize: 14, fontFamily: 'Consolas, monospace'});
+    const term = new Terminal({cursorBlink: true, scrollback: 5000, fontSize: 14, fontFamily: 'Cascadia Mono, Consolas, monospace'});
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(element);
@@ -39,8 +39,8 @@ export function TerminalView({tabId, running, visible, stream}: {tabId: string; 
     observer.observe(element);
     const paint = () => {
       const style = getComputedStyle(document.documentElement);
-      term.options.theme = { background: style.getPropertyValue('--pt-console-background').trim().slice(0,7) || '#11161e',
-        foreground: style.getPropertyValue('--pt-console-text').trim() || '#eef2f8', cursor: style.getPropertyValue('--pt-primary').trim() || '#7777ff' };
+      term.options.theme = { background: style.getPropertyValue('--pt-terminal-background').trim().slice(0,7) || '#11161e',
+        foreground: style.getPropertyValue(style.colorScheme === 'dark' ? '--pt-console-text' : '--pt-text-primary').trim() || '#eef2f8', cursor: style.getPropertyValue('--pt-primary').trim() || '#7777ff' };
     };
     const theme = new MutationObserver(paint);
     theme.observe(document.documentElement, {attributes: true, attributeFilter: ['style']});
@@ -48,5 +48,5 @@ export function TerminalView({tabId, running, visible, stream}: {tabId: string; 
     return () => { window.removeEventListener('workbench-terminal-restarted', restarted); observer.disconnect(); theme.disconnect(); detach(); input.dispose(); resized.dispose(); term.dispose(); active.current = () => {}; };
   }, [tabId, stream]);
   useEffect(() => { if (visible) active.current(); }, [visible, running]);
-  return <div className="terminal-view" hidden={!visible} ref={host} aria-label="Terminal session"/>;
+  return <div className="terminal-view" hidden={!visible} ref={host} aria-label="终端会话"/>;
 }

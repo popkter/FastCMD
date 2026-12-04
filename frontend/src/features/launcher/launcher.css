@@ -1,6 +1,11 @@
-.launcher-host, .launcher-host > section { height: 100%; overflow: auto; }
+.launcher-host { height: 100%; overflow: hidden; }
+.launcher-host > section { height: 100%; overflow-x: hidden; overflow-y: auto; }
 .launcher-host header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .launcher-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding-bottom: 10px; }
 .launcher-controls input[type=search] { flex: 1 1 130px; }
 .launcher-controls select { width: auto; }
 .launcher-controls button, .launcher-controls select { padding: 5px 8px; }
+
+.launcher-sort { position: relative; display: inline-flex; align-items: center; padding: 5px 10px; border: 1px solid var(--pt-outline); border-radius: 6px; }
+.launcher-sort select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.launcher-sort:focus-within { outline: 2px solid var(--pt-primary); }

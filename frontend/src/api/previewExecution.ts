@@ -24,7 +24,7 @@ export function previewExecution(config: () => AppConfigSchema, find: (id: strin
     if (timer === undefined) return false;
     window.clearTimeout(timer);
     running.delete(id);
-    const status = stopped ? 'Stopped' : 'Preview finished';
+    const status = stopped ? '已停止' : '执行成功';
     output(id, status);
     emitPreview({type: 'execution_state_changed', payload: {tool_id: id, running: false, status, exit_code: stopped ? null : 0}});
     return true;
@@ -36,8 +36,8 @@ export function previewExecution(config: () => AppConfigSchema, find: (id: strin
     persist('config', next);
     const timer = window.setTimeout(() => finish(id, false), 1800);
     running.set(id, timer);
-    emitPreview({type: 'execution_state_changed', payload: {tool_id: id, running: true, status: 'Preview running', exit_code: null}});
-    output(id, 'Preview run · ' + tool.title + ' (desktop runtime required for execution)');
+    emitPreview({type: 'execution_state_changed', payload: {tool_id: id, running: true, status: '运行中', exit_code: null}});
+    output(id, '预览运行 · ' + tool.title + '（实际执行需要桌面环境）');
   }
   return {
     run_tool: async ({toolId}) => {
@@ -53,7 +53,7 @@ export function previewExecution(config: () => AppConfigSchema, find: (id: strin
       return {decision: 'start'};
     },
     confirm_replacement: async () => {
-      if (!pending) throw new Error('No pending replacement.');
+      if (!pending) throw new Error('没有待确认的替换。');
       const {id, victim} = pending; pending = null;
       if (running.size >= config().execution.custom_script_concurrency) finish(victim, true);
       start(id);

@@ -50,10 +50,10 @@ export default function VideoTimeline({position, duration, fps, seek, active, so
     };
   }, [active, duration, start, span, source]);
   return <div className="video-timeline"><div className="row"><output className="timecode">{clockTime(position)} / {clockTime(duration)}</output>
-    <label className="inline push">Timeline zoom<select value={zoom} onChange={e => setZoom(Number(e.target.value))}>
+    <label className="inline push">时间轴缩放<select value={zoom} onChange={e => setZoom(Number(e.target.value))}>
       {[1,2,4,8,16].map(n => <option value={n} key={n}>{n}×</option>)}</select></label></div>
-    <div className="filmstrip">{frames.map(f => <button key={f.time} aria-label={'Seek to ' + clockTime(f.time)} onClick={() => seek(f.time)}>
+    <div className="filmstrip">{frames.map(f => <button key={f.time} aria-label={'跳转至 ' + clockTime(f.time)} onClick={() => seek(f.time)}>
       <img alt="" src={f.url}/></button>)}<i className="playhead" style={{left:Math.min(99.8,Math.max(0,(position-start)/(span||1)*100))+'%'}}/></div>
-    <input aria-label="Scrub timeline" type="range" min={0} max={duration} step={1/fps} disabled={!duration}
+    <input aria-label="拖动时间轴" type="range" min={0} max={duration} step={1/fps} disabled={!duration}
       value={position} onChange={e => seek(Number(e.target.value))}/>{error && <small role="status">{error}</small>}</div>;
 }

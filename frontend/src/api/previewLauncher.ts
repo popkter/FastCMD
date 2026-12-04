@@ -16,7 +16,7 @@ async function openCard({toolId}: {toolId:string}) {
   const existing = cards.get(toolId);
   if (existing && !existing.closed) { existing.focus(); return; }
   const win = window.open('?mode=card&toolId='+encodeURIComponent(toolId),'_blank');
-  if (!win) throw new Error('Allow pop-up windows to open a script card.');
+  if (!win) throw new Error('请允许弹出窗口以打开脚本卡片。');
   win.opener = null; cards.set(toolId,win); changed();
 }
 async function closeCard({toolId}: {toolId:string}) {

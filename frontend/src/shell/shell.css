@@ -1,0 +1,35 @@
+.titlebar, .workbench, .rail { background: var(--pt-chrome-background); color: var(--pt-chrome-foreground); }
+.titlebar { height: 40px; display: flex; align-items: center; user-select: none; }
+.app-mark { width: 40px; flex: none; display: grid; place-content: center; height: 100%; }
+.app-mark img { pointer-events: none; }
+.title-actions, .title-actions .actions { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.title-actions { overflow-x: auto; scrollbar-width: none; }
+.title-actions button { border: 0; border-radius: 6px; height: 30px; padding: 0 8px; background: transparent; color: var(--pt-chrome-foreground); }
+.title-actions button:hover { background: var(--pt-navigation-hover); }
+.title-actions button.primary { background: var(--pt-primary-container); color: var(--pt-primary-text); }
+.title-actions select { width: auto; max-width: 190px; padding: 3px 6px; height: 28px; }
+.title-divider { border-left: 1px solid var(--pt-outline); height: 16px; margin: 0 8px; }
+.drag-space { flex: 1 0 64px; height: 100%; }
+.window-controls { display: flex; align-self: stretch; }
+.window-controls button { width: 47px; border: 0; border-radius: 0; background: transparent; }
+.window-controls svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1; fill: none; }
+.window-controls button:hover { background: var(--pt-navigation-hover); }
+.window-controls button:last-child:hover { background: #C42B1C; color: white; }
+.workbench { display: flex; height: calc(100% - 40px); padding: 0 8px 8px 0; }
+.rail { position: relative; z-index: 3; flex: 0 0 40px; width: 40px; padding: 5px; }
+.rail button { width: 30px; height: 30px; justify-content: flex-start; display: flex; margin-bottom: 10px; padding: 5px;
+  overflow: hidden; border: 0; border-radius: 7px; background: var(--pt-chrome-background); color: var(--pt-navigation-icon);
+  white-space: nowrap; gap: 8px; transition: width .16s ease, background-color .12s; }
+.rail button span:last-child { opacity: 0; transition: opacity .15s; }
+.rail button:is(:hover,:focus-visible) { position: relative; width: 132px; background: var(--pt-navigation-hover); box-shadow: 0 2px 5px #0002; }
+.rail button:is(:hover,:focus-visible) span:last-child { opacity: 1; }
+.rail button[aria-current] { background: var(--pt-navigation-selected); color: #fff; }
+.workspace { min-width: 0; flex: 1; overflow: auto; border-radius: 7px; background: var(--pt-workspace-background); color: var(--pt-text-primary); }
+.workspace > div:has(.scripts-page) { height: 100%; }
+.terminal-page.page { padding: 0; }
+.terminal-workspace { background: var(--pt-terminal-background); border: 0; border-radius: 7px; }
+.title-actions .terminal-tabs { padding: 0; background: transparent; }
+.title-actions .terminal-tabs button { padding: 0 4px; }
+@media (prefers-reduced-motion: reduce) { .rail button, .rail button span { transition: none; } }
+
+.title-actions > button { font-weight: 400; font-size: 13px; gap: 6px; }

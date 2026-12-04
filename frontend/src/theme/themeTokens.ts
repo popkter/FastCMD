@@ -1,3 +1,6 @@
+import { qmlPalette } from './qmlPalette';
+import material from '../../../resources/themes/material3.json';
+
 export interface ThemeDocument {
   colors: Record<string, string>;
   darkColors: Record<string, string>;
@@ -17,7 +20,17 @@ export function applyTheme(root: HTMLElement, theme: ThemeDocument, style: strin
     root.style.setProperty(key, value);
     properties.push(key);
   }
-  for (const [key, color] of Object.entries(dark ? theme.darkColors : theme.colors)) token('--pt-' + kebab(key), cssColor(color));
+  for (const [key,pair] of Object.entries(qmlPalette)) token('--pt-' + kebab(key), pair[dark ? 1 : 0]);
+  token('--pt-input-border', dark ? 'var(--pt-outline)' : '#A8CFFF');
+  const colors = dark ? theme.darkColors : theme.colors;
+  const bundled = dark ? material.darkColors : material.colors;
+  for (const [key,color] of Object.entries(colors)) {
+    // Stock Material colors fall through to the QML defaults. Preserve catalog overrides.
+    if (style === 'material3' && color === bundled[key as keyof typeof bundled]
+        && key in qmlPalette) continue;
+    token('--pt-' + kebab(key), cssColor(color));
+  }
+  root.dataset.mode = dark ? 'dark' : 'light';
   for (const [key, radius] of Object.entries(theme.radius)) token('--pt-radius-' + kebab(key), radius + 'px');
   root.classList.toggle('pt-glass', style === 'glass');
   root.dataset.theme = style;

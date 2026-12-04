@@ -1,0 +1,24 @@
+.terminal-page { height: 100%; display: flex; flex-direction: column; }
+.terminal-workspace { flex: 1; min-height: 250px; overflow: hidden; display: flex; flex-direction: column; background: var(--pt-terminal-background); border-radius: 7px; }
+.terminal-workspace.vertical { flex-direction: row; }
+.terminal-tabs { background: var(--pt-surface-container-low); padding: 6px; overflow: auto; }
+.terminal-tabs.horizontal, .horizontal .terminal-group { display: flex; gap: 6px; align-items: center; }
+.terminal-tabs.vertical { width: clamp(170px, 22vw, 290px); flex-shrink: 0; }
+.terminal-tabs.vertical .terminal-group { display: grid; gap: 3px; margin-bottom: 7px; }
+.terminal-tabs button { border: 0; white-space: nowrap; background: transparent; padding: 4px; font-size: 12px; }
+.terminal-tabs .icon { min-width: 21px; height: 24px; }
+.terminal-tabs .icon svg { width: 13px; height: 13px; }
+.terminal-tab, .group-pill { gap: 2px; padding: 3px; }
+.terminal-tab.selected { background: var(--pt-primary-container); color: var(--pt-primary-text); border-radius: var(--pt-radius-small); }
+.terminal-views { min-height: 0; min-width: 0; flex: 1; position: relative; }
+.terminal-view { position: absolute; inset: 8px; }
+.terminal-view .xterm { height: 100%; }
+
+.terminal-tab { min-width: 118px; max-width: 210px; height: 32px; }
+.terminal-tab.selected { color: var(--pt-text-primary); background: var(--pt-terminal-background); }
+.terminal-tab > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; overflow: hidden; }
+.terminal-tab .tab-more { opacity: 0; }
+.terminal-tab:is(:hover,:focus-within) .tab-more { opacity: 1; }
+.tab-menu { position: fixed; z-index: 6; display: grid; width: 140px; padding: 5px; border: 1px solid var(--pt-outline-variant); box-shadow: 0 6px 20px #0002; }
+.tab-menu button { justify-content: flex-start; border: 0; background: transparent; }
+.tab-menu button:hover { background: var(--pt-navigation-hover); }

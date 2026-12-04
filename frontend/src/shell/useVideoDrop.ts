@@ -10,7 +10,7 @@ export function useVideoDrop(onVideo: (id: string) => void) {
       const files = paths.filter(p => videoFile.test(p));
       if (!files.length) return;
       const target = (await call('list_presets')).find(p => p.supports_video_drop);
-      if (!target) throw new Error('Video preview is unavailable.');
+      if (!target) throw new Error('视频预览不可用。');
       await call('video_add_files', {files}); onVideo(target.tool_id);
     }
     if (isDesktop()) return release(subscribeDrop((active, paths) => {

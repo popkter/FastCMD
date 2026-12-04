@@ -8,5 +8,5 @@ export default function ToolCardWindow({toolId}: {toolId: string}) {
   const [tool, refresh] = useLoad<ToolDefinition | null>(toolId, () => call('get_tool', {toolId}), null);
   const states = useExecutionStates();
   return <main className="card-window">{tool ? <ScriptDetailDrawer card key={tool.id + '/' + tool.revision} tool={tool} {...states[tool.id]} onChanged={refresh}/>
-    : <p>Loading script…</p>}</main>;
+    : <p>正在加载脚本…</p>}</main>;
 }

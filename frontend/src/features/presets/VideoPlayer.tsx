@@ -1,3 +1,4 @@
+import { TitleActions } from '../../shell/TitleActions';
 import { useEffect, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { call, describeError, isDesktop, reportError } from '../../api/tauriClient';
@@ -94,11 +95,11 @@ export default function VideoPlayer({path, playback, active, registerSave}: {
       if (!v.paused && Math.abs(saved.current-v.currentTime) >= 2) save().catch(reportError);
     }} onSeeked={() => save().catch(reportError)}
     onEnded={() => setting({playing:false}).catch(reportError)}
-    onError={() => { setReady(false); setError('The WebView could not play this video.'); }}/>
+    onError={() => { setReady(false); setError('无法播放此视频。'); }}/>
     <VideoCanvas media={media} ready={ready} playing={playback.playing} resolution={playback.resolution} active={active}/>
     {error && <p role="status">{error} {isDesktop() && !proxy && <button disabled={preparing} onClick={prepareProxy}>
-      {preparing ? 'Preparing…' : 'Prepare video-only proxy'}</button>}</p>}{proxy && <small>Playing video-only proxy</small>}
-    <VideoToolbar playback={playback} ready={ready} step={n => step(n).catch(reportError)} setting={s => setting(s).catch(reportError)}/>
+      {preparing ? '正在生成…' : '生成视频代理'}</button>}</p>}{proxy && <small>正在播放无声代理视频</small>}
+    <TitleActions active={active}><VideoToolbar playback={playback} ready={ready} step={n => step(n).catch(reportError)} setting={s => setting(s).catch(reportError)}/></TitleActions>
     <VideoTimeline source={source} position={time} duration={duration || playback.duration || 0} fps={playback.fps} seek={seek} active={active}/>
   </>;
 }

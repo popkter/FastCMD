@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Pin, Undo2 } from 'lucide-react';
+import { MaterialIcon } from '../../theme/MaterialIcon';
 import { call, release, reportError, subscribe } from '../../api/tauriClient';
 import type { ToolSortMode } from '../../api/types';
 import { useLoad } from '../../shared/useLoad';
@@ -30,12 +30,12 @@ export default function FloatingLauncherHost() {
       for (const toolId of ids) await call('launcher_return_card',{toolId}).catch(reportError);
     } finally { setRecalling(false); refresh(); }
   }
-  const controls = <div className="launcher-controls"><input type="search" aria-label="Search scripts" placeholder="Search scripts" value={query} onChange={e => search(e.target.value)}/>
-    <select aria-label="Sort scripts" value={sort} onChange={e => setSort(e.target.value as ToolSortMode)}>
-      <option value="name">Name</option><option value="usage">Usage</option><option value="added_time">Added</option><option value="custom">Custom order</option></select>
-    <button aria-label="Pin launcher" aria-pressed={state.pinned} onClick={() => call('launcher_set_pinned',{pinned:!state.pinned}).catch(reportError)}><Pin/></button>
-    <button disabled={recalling || !state.open_cards.length} onClick={() => recall(state.open_cards)}><Undo2/>Recall all ({state.open_cards.length})</button></div>;
-  return <main className="launcher-host" data-style={state.style}><Suspense fallback={<p role="status">Loading launcher…</p>}>
+  const controls = <div className="launcher-controls"><input type="search" aria-label="搜索脚本" placeholder="搜索脚本…" value={query} onChange={e => search(e.target.value)}/>
+    <label className="launcher-sort">排序<select aria-label="排序" value={sort} onChange={e => setSort(e.target.value as ToolSortMode)}>
+      <option value="name">名称</option><option value="usage">使用次数</option><option value="added_time">添加时间</option><option value="custom">自定义排序</option></select></label>
+    <button aria-label={state.style === 'zio' ? '置顶腰带' : '置顶'} title={state.pinned ? '取消置顶' : '置顶'} aria-pressed={state.pinned} onClick={() => call('launcher_set_pinned',{pinned:!state.pinned}).catch(reportError)}><MaterialIcon name="push_pin"/>{state.style !== 'zio' && '置顶'}</button>
+    <button disabled={recalling || !state.open_cards.length} onClick={() => recall(state.open_cards)}><MaterialIcon name="layers_clear"/>{state.style === 'zio' ? '回收' : '回收全部'}（{state.open_cards.length}）</button></div>;
+  return <main className="launcher-host" data-style={state.style}><Suspense fallback={<p role="status">正在加载悬浮窗…</p>}>
     <View state={state} tools={scripts.filter(t => t.enabled && t.section === 'custom')} controls={controls}
       toggle={() => call('launcher_set_expanded',{expanded:!state.expanded}).catch(reportError)}
       open={toolId => call('open_tool_card_window',{toolId}).catch(reportError)}/>

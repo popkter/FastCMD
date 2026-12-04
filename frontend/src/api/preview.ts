@@ -13,14 +13,14 @@ const config = () => stored('config', defaultConfig);
 const tools = () => stored('tools', samples);
 const find = (id: string) => {
   const tool = tools().find(t => t.id === id);
-  if (!tool) throw new Error('Script no longer exists.');
+  if (!tool) throw new Error('脚本已不存在。');
   return tool;
 };
 function save(tool: ToolDefinition, create: boolean) {
-  if (!tool.title.trim() || !tool.executor.command.trim() || !executors.includes(tool.executor.kind)) throw new Error('A script needs a title and an external command.');
+  if (!tool.title.trim() || !tool.executor.command.trim() || !executors.includes(tool.executor.kind)) throw new Error('请输入脚本名称与外部命令。');
   const list = tools();
   const old = list.find(t => t.id === tool.id);
-  if (create ? !!old : old?.revision !== tool.revision) throw { code: 'conflict', message: 'A script with this ID already exists or has changed.' };
+  if (create ? !!old : old?.revision !== tool.revision) throw { code: 'conflict', message: '脚本标识已存在或脚本已更改。' };
   const next = { ...tool, revision: create ? 1 : tool.revision + 1, parameters: previewParameters(tool) };
   persist('tools', create ? [next, ...list] : list.map(t => t.id === tool.id ? next : t));
   return next;
@@ -37,7 +37,7 @@ export const preview: Partial<Commands> = {
   list_presets: async () => presets,
   list_tools: async ({query, mode}) => {
     const metadata = config().custom_tools;
-    const list = tools().filter(t => [t.title,t.description,t.executor.kind].join(' ').toLowerCase().includes(query?.toLowerCase() || ''));
+    const list = tools().filter(t => [t.title,t.description,t.executor.kind,...t.tags].join(' ').toLowerCase().includes(query?.toLowerCase() || ''));
     switch (mode ?? metadata.sort_mode) {
       case 'name': return list.sort((a,b) => a.title.localeCompare(b.title));
       case 'usage': return list.sort((a,b) => (metadata.usage_count[b.id] || 0) - (metadata.usage_count[a.id] || 0));
@@ -54,7 +54,8 @@ export const preview: Partial<Commands> = {
   },
   set_tool_sort_mode: async ({mode}) => { const next = config(); next.custom_tools.sort_mode = mode; persist('config', next); },
   analyze_tool_adb: async ({toolId}) => {
-    const adb = /\badb\b/.test(find(toolId).executor.command);
+    const exec = find(toolId).executor;
+    const adb = exec.android_device_mode === 'use' || (exec.android_device_mode !== 'none' && /\badb\b/i.test([exec.command,...exec.args,...exec.requirements].join(' ')));
     return {uses_adb: adb, needs_device: adb, explicit_target: false, reason: ''};
   },
   android_list_devices: async () => [],
@@ -72,10 +73,10 @@ export const preview: Partial<Commands> = {
   },
   import_script_clipboard: async ({text}) => {
     const data = JSON.parse(text);
-    if (data.format && (data.format !== 'poptools.custom-script' || data.format_version !== 1)) throw new Error('Unsupported clipboard format.');
+    if (data.format && (data.format !== 'poptools.custom-script' || data.format_version !== 1)) throw new Error('不支持此剪贴板格式。');
     const raw = data.tool ?? data;
     if (typeof raw.title !== 'string' || typeof raw.id !== 'string' || typeof raw.executor?.command !== 'string' || raw.section !== 'custom'
-      || (raw.description !== undefined && typeof raw.description !== 'string') || !executors.includes(raw.executor.kind)) throw new Error('Clipboard does not contain a custom script.');
+      || (raw.description !== undefined && typeof raw.description !== 'string') || !executors.includes(raw.executor.kind)) throw new Error('剪贴板中没有有效的自定义脚本。');
     const base = newTool();
     return save({...base, ...raw, executor: {...base.executor, ...raw.executor}, origin: 'custom'}, true);
   },
@@ -85,5 +86,5 @@ export const preview: Partial<Commands> = {
   recording_status: async () => ({recording:false,capture_directory:null}),
   list_plugins: async () => (['python','android','powershell'] as const).map(kind => ({kind,record:null})),
   get_user_guide: () => guide['../../../resources/help/guide.json'](),
-  get_app_info: async () => ({product_name: 'Pop’s Workbench', version: '2.0.0-alpha.1', data_dir: 'Browser storage'}),
+  get_app_info: async () => ({product_name: 'Pop’s Workbench', version: '2.0.0-alpha.1', data_dir: '浏览器本地存储'}),
 };

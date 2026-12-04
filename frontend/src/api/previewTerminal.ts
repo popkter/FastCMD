@@ -6,12 +6,12 @@ import { persist, stored } from './previewFixtures';
 const groups = stored<TerminalGroup[]>('groups', []);
 function group(id: string) {
   const found = groups.find(g => g.id === id);
-  if (!found) throw new Error('Group no longer exists.');
+  if (!found) throw new Error('分组已不存在。');
   return found;
 }
 function tab(id: string) {
   const found = groups.flatMap(g => g.tabs).find(t => t.id === id);
-  if (!found) throw new Error('Tab no longer exists.');
+  if (!found) throw new Error('标签已不存在。');
   return found;
 }
 function changed() {
@@ -37,7 +37,7 @@ export const previewTerminal = {
     const id = crypto.randomUUID();
     group(groupId).tabs.push({ ...spec, id, running: true, exit_code: null });
     changed();
-    data(id, 'Browser preview terminal\r\n$ ');
+    data(id, '浏览器预览终端\r\n$ ');
     return id;
   },
   terminal_activate_tab: async ({tabId}) => {
@@ -49,7 +49,7 @@ export const previewTerminal = {
     changed();
   },
   terminal_rename_tab: async ({tabId, title}) => { tab(tabId).title = title; changed(); },
-  terminal_restart_tab: async ({tabId}) => { data(tabId, '\r\nBrowser preview terminal\r\n$ '); },
+  terminal_restart_tab: async ({tabId}) => { data(tabId, '\r\n浏览器预览终端\r\n$ '); },
   terminal_move_tab_to_group: async ({tabId, groupId, index}) => {
     const source = tab(tabId);
     for (const g of groups) g.tabs = g.tabs.filter(t => t.id !== tabId);

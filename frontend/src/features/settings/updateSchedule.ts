@@ -2,6 +2,10 @@ import { useEffect } from 'react';
 import type { UpdateConfig } from '../../api/types';
 import { call, isDesktop } from '../../api/tauriClient';
 
+export const updateLabels: Record<string,string> = {
+  checking:'正在检查更新', available:'有新版本可用', current:'已是最新版本', failed:'更新失败', downloading:'下载更新', ready:'更新已准备好',
+};
+
 export function checkDue(settings: UpdateConfig, now: Date, started: boolean) {
   switch (settings.update_check_frequency) {
     case 'never': return false;

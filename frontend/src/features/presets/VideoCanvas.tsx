@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Copy, RotateCcw } from 'lucide-react';
+import { MaterialIcon } from '../../theme/MaterialIcon';
 import { useAction } from '../../shared/useAction';
 
 export default function VideoCanvas({media, playing, resolution, ready, active}: {
@@ -43,18 +43,18 @@ export default function VideoCanvas({media, playing, resolution, ready, active}:
     surface.addEventListener('wheel', zoom, {passive:false});
     return () => surface.removeEventListener('wheel',zoom);
   }, []);
-  return <><div className="video-stage"><canvas aria-label="Video viewport" ref={canvas}
+  return <><div className="video-stage"><canvas aria-label="视频画面" ref={canvas}
     onPointerDown={e => { drag.current = {x:e.clientX,y:e.clientY}; e.currentTarget.setPointerCapture(e.pointerId); }}
     onPointerMove={e => {
       if (!drag.current) return;
       const x = e.clientX-drag.current.x, y = e.clientY-drag.current.y;
       drag.current = {x:e.clientX,y:e.clientY}; setView(v => ({...v,x:v.x+x,y:v.y+y}));
     }} onLostPointerCapture={() => { drag.current = null; }}/>
-    {!ready && <p>Waiting for video…</p>}</div>
-    <div className="actions wrap"><button onClick={() => setView({zoom:1,x:0,y:0})}><RotateCcw/>Reset view</button>
+    {!ready && <p>等待视频…</p>}</div>
+    <div className="actions wrap"><button onClick={() => setView({zoom:1,x:0,y:0})}><MaterialIcon name="restart_alt"/>重置视图</button>
       <output>{Math.round(view.zoom*100)}%</output><button disabled={!ready} onClick={() => run(async () => {
         const blob = await new Promise<Blob>((resolve,reject) => canvas.current!.toBlob(value =>
-          value ? resolve(value) : reject(new Error('Could not capture the viewport.')), 'image/png'));
-        await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]); return 'Viewport copied';
-      })}><Copy/>Copy viewport</button><output>{message}</output></div></>;
+          value ? resolve(value) : reject(new Error('无法截取当前画面。')), 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]); return '已复制截图';
+      })}><MaterialIcon name="content_copy"/>截图</button><output>{message}</output></div></>;
 }

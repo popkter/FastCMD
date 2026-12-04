@@ -4,7 +4,7 @@ import type { AppConfigSchema, ExecutorKind, PresetDescriptor, ToolDefinition } 
 const runtime = { provider: 'managed' as const, custom_executable: null, custom_version: '' };
 export const defaultConfig: AppConfigSchema = {
   schema_version: 2,
-  appearance: { theme_mode: 'system', theme_style: 'material3', language: 'en', last_section: 'custom', console_expanded: true, user_guide_seen: false },
+  appearance: { theme_mode: 'system', theme_style: 'material3', language: 'zh-CN', last_section: 'custom', console_expanded: true, user_guide_seen: false },
   terminal: { enabled: true, history_list_view_enabled: false, tab_layout: 'horizontal', sidebar_width: 200, open_groups: [] },
   floating_launcher: { enabled: true, style: 'default', position: { screen: '', vertical_ratio: 0.5 }, dock_screen: '' },
   execution: { custom_script_concurrency: 2, default_timeout_seconds: 300, confirm_untrusted_commands: true },
@@ -19,9 +19,9 @@ function sample(id: string, title: string, description: string, kind: ExecutorKi
   return tool;
 }
 export const samples = [
-  sample('custom.inventory', 'Workspace inventory', 'List the files in a project directory.', 'powershell', 'Get-ChildItem -Path "${directory@dir:.}"', ['Filesystem']),
-  sample('custom.python', 'Python version', 'Print the version of the active Python interpreter.', 'python', 'import sys\nprint(sys.version)', ['Runtime']),
-  sample('custom.git', 'Repository status', 'Inspect the current branch and working tree.', 'bash', 'git status --short --branch', ['Git']),
+  sample('custom.inventory', '工作区文件列表', '列出项目目录中的文件。', 'powershell', 'Get-ChildItem -Path "${目录@dir:.}"', ['文件系统']),
+  sample('custom.python', 'Python 版本', '显示当前 Python 解释器的版本。', 'python', 'import sys\nprint(sys.version)', ['运行环境']),
+  sample('custom.git', '仓库状态', '查看当前分支与工作区状态。', 'bash', 'git status --short --branch', ['Git']),
 ];
 export const presets: PresetDescriptor[] = [
   ['preset.video_preview', 'video_preview', 'VideoPreview'],

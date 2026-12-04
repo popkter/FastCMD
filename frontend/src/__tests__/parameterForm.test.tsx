@@ -26,8 +26,8 @@ it('edits all eleven parameter kinds and dispatches the correct path picker', as
   await user.selectOptions(screen.getByLabelText('choice'), 'B');
   await user.click(screen.getByRole('radio', {name:'Second'}));
   await user.selectOptions(screen.getByLabelText('android_device'), 'serial-1');
-  await user.click(screen.getByRole('button', {name:'Browse for file'}));
-  await user.click(screen.getByRole('button', {name:'Browse for directory'}));
+  await user.click(screen.getByRole('button', {name:'选择file'}));
+  await user.click(screen.getByRole('button', {name:'选择directory'}));
   expect(pickPath).toHaveBeenCalledWith(true);
   expect(pickPath).toHaveBeenCalledWith(false);
   expect(screen.getByLabelText('secret')).toHaveAttribute('type','password');

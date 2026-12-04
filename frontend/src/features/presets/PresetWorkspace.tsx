@@ -21,8 +21,8 @@ export default function PresetWorkspace({ presets, selected }: { presets: Preset
     if (!active && !(descriptor.keep_alive && visited.has(descriptor.tool_id))) return null;
     const View = views[descriptor.component_key];
     return <section key={descriptor.tool_id} hidden={!active} className="glass-surface feature-panel">
-      <Suspense fallback={<p role="status">Loading workspace…</p>}>
-        {View ? <View descriptor={descriptor} active={active}/> : <p>Unknown preset: {descriptor.component_key}</p>}
+      <Suspense fallback={<p role="status">正在加载工作区…</p>}>
+        {View ? <View descriptor={descriptor} active={active}/> : <p>未知预设 {descriptor.component_key}</p>}
       </Suspense>
     </section>;
   })}</div>;

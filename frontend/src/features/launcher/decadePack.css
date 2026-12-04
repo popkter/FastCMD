@@ -1,11 +1,28 @@
-.decade-pack { color-scheme: dark; color: #f5f1f4; background: #161419; }
-.decade-pack { border: 5px ridge #a02c69; padding: 9px; background: repeating-linear-gradient(120deg,#151219 0 10px,#211821 11px 14px); }
-.decade-pack button, .decade-pack select, .decade-pack input[type=search] { background: #2d222c; color: #f6e9f0; border-color: #76445e; }
-.decade-deck article { border: 1px solid #b0447b; background: linear-gradient(110deg,#4e263c,#221d25); box-shadow: 3px 3px 0 #0b090b; }
-.decade-pack .deck-face { width: 100%; justify-content: flex-start; background: transparent; border: none; text-align: left; padding: 12px; }
-.deck-stripe { width: 17px; height: 30px; background: repeating-linear-gradient(90deg,#e23890 0 3px,#23131d 3px 5px); }
-.deck-back { padding: 0 12px 12px; animation: turn-card .24s ease-out; }
-.deck-back button { margin-top: 8px; }
-@keyframes turn-card { from { transform: perspective(300px) rotateX(-65deg); opacity: .3; } }
-.decade-deck { display: grid; gap: 6px; }
-@media (prefers-reduced-motion: reduce) { .deck-back { animation: none; } }
+.decade-pack { color-scheme: dark; color: #f8f2f7; background: linear-gradient(110deg,#17191D,#101014);
+  border: 2px solid #5c6066; padding: 10px 12px 24px; clip-path: polygon(0 0,100% 0,100% 100%,min(19%,28px) 100%,0 calc(100% - min(19%,28px))); }
+.decade-pack.closed { padding: 0; background: linear-gradient(90deg,#17191d 81%,#080a0d 82%,#35393f 87%,#17191d 93%); }
+.decade-pack.closed header, .decade-pack.closed .pack-entry { height: 100%; width: 100%; }
+.decade-pack .pack-entry { color: #d7c4d1; background: transparent; border: 0; gap: 6px; }
+.closed .pack-entry { display: flex; flex-direction: column; justify-content: center; }
+.pack-entry img { height: 12px; width: 26px; }.pack-entry b { font: bold 10px var(--pt-mono); letter-spacing: 2px; }
+.pack-plate { position: relative; display: grid; place-items: center; width: 52px; height: 49px; background: #0a0c10;
+  border: 1px solid #43474f; color: #62666f; font: italic 900 17px var(--pt-mono); }
+.pack-plate i, .deck-stripe { background: repeating-linear-gradient(90deg,#f12786 0 3px,transparent 3px 5px,#d8cfd8 5px 6px,transparent 6px 8px); }
+.pack-plate i { position: absolute; inset: 4px 3px auto; height: 6px; }
+.pack-plate::after { content: ''; width: 102%; height: 7px; position: absolute; transform: rotate(-37deg); background: #282c32; border: 1px solid #454a53; }
+.decade-pack button, .decade-pack select, .decade-pack input[type=search] { background: #29272f; color: #f8f2f7; border-color: #51414d; }
+.decade-pack.expanded { display: flex; flex-direction: column; }
+.decade-deck { min-height: 0; flex: 1; overflow-y: auto; padding: 5px 8px 8px; background: repeating-linear-gradient(90deg,#1b1d21 0 4px,#141519 4px 6px); }
+.decade-deck article { position: relative; border: 1px solid #f12786; border-radius: 7px; margin-bottom: -105px;
+  box-shadow: 0 -3px 7px #0007, inset 0 1px #ff88be; background: linear-gradient(125deg,#352c37,#17171d 52%,#29272f); }
+.decade-deck article:last-child, .decade-deck article.flipped { margin-bottom: 0; }
+.decade-pack .deck-face { display: grid; grid-template-columns: 1fr 26px; grid-template-rows: 6px 30px 1fr; gap: 3px;
+  text-align: left; width: 100%; height: 165px; padding: 8px 12px; background: transparent; border: 0; color: #f8f2f7; }
+.deck-face strong { grid-column: 1; grid-row: 2; font-size: 15px; }
+.deck-camera { grid-column: 2; grid-row: 1 / 3; width: 24px; height: 24px; }
+.deck-stripe { width: 42px; height: 6px; }
+.deck-art { grid-column: 1 / -1; justify-self: center; display: grid; place-items: center; width: 59px; height: 59px;
+  transform: rotate(45deg); border: 2px solid #f12786; box-shadow: 0 0 0 5px #27242b, 0 0 0 6px #5c6066; color: #ff88be; background: #101014; }
+.deck-art .material-icon { transform: rotate(-45deg); }
+.deck-back { padding: 2px 12px 12px; color: #ff88be; }.deck-back button { margin-top: 6px; }
+.decade-pack footer { display: flex; justify-content: space-between; padding: 6px 10px 0; font-size: 12px; color: #d7c4d1; }

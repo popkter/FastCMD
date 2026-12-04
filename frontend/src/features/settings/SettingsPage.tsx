@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
-import { Archive, BookOpen, Download, Info, Palette, Puzzle, Upload } from 'lucide-react';
-import { call, release, subscribe } from '../../api/tauriClient';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
+import { call, isDesktop, release, subscribe } from '../../api/tauriClient';
 import { pickPath } from '../../api/desktop';
 import type { LauncherStyle, ThemeMode } from '../../api/types';
 import { useTheme } from '../../theme/ThemeProvider';
+import { MaterialIcon } from '../../theme/MaterialIcon';
+import appIcon from '../../../../resources/icons/app-icon-ui.png';
 import { useAction } from '../../shared/useAction';
 import { useLoad } from '../../shared/useLoad';
 import { useDialogs } from '../../shell/dialogs';
 import PluginManagerPanel from './PluginManagerPanel';
 import UpdatePanel from './UpdatePanel';
 import UserGuideDialog from './UserGuideDialog';
+import { Segments } from './Segments';
 import './settings.css';
 
 function Appearance() {
@@ -22,56 +25,64 @@ function Appearance() {
     if (theme.theme_style !== 'glass') previous.current = theme.theme_style;
     run(() => theme.change({theme_mode:mode,theme_style:style}));
   }
-  return <><h2>Appearance</h2><div className="fields">
-    <label>Theme<select disabled={busy} value={theme.theme_style} onChange={e => change(e.target.value,theme.theme_mode)}>
-      {theme.themes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-    <label>Color mode<select disabled={busy} value={theme.theme_mode} onChange={e => change(theme.theme_style,e.target.value as ThemeMode)}>
-      <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-    <label className="inline"><input type="checkbox" disabled={busy} checked={theme.theme_style === 'glass'}
-      onChange={e => change(e.target.checked ? 'glass' : previous.current,theme.theme_mode)}/>LiquidGlass</label>
-    {launcher && <><label>Floating launcher style<select disabled={busy} value={launcher.style} onChange={e => {
-      const style = e.target.value as LauncherStyle;
-      run(async () => { await call('launcher_set_style',{style}); refresh(); });
-    }}><option value="default">Edge drawer</option><option value="decade">Decade pack</option><option value="zio">Zio dock</option></select></label>
-    <label className="inline"><input type="checkbox" checked={launcher.visible} disabled={busy} onChange={e => {
-      const visible = e.target.checked; run(async () => { await call('launcher_set_visible',{visible}); refresh(); });
-    }}/>Show floating launcher</label></>}
-    <output>{message}</output></div></>;
+  async function chooseLauncher(style: LauncherStyle | 'off') {
+    if (style !== 'off') await call('launcher_set_style',{style});
+    await call('launcher_set_visible',{visible:style !== 'off'}); refresh();
+  }
+  const names: Record<string,string> = {material3:'Material 3',winxp:'WinXP',mario:'Super Mario',glass:'Glass'};
+  return <><Segments label="主题模式" options={[[ 'light','浅色'],['dark','深色'],['system','系统']]} disabled={busy} value={theme.theme_mode}
+    change={mode => change(theme.theme_style,mode)}/>
+    <label className="setting-row">Glass 液态玻璃<input type="checkbox" role="switch" disabled={busy} checked={theme.theme_style === 'glass'}
+      onChange={e => change(e.target.checked ? 'glass' : previous.current,theme.theme_mode)}/></label>
+    <label className="setting-row">主题风格<select disabled={busy} value={theme.theme_style} onChange={e => change(e.target.value,theme.theme_mode)}>
+      {theme.themes.map(t => <option key={t.id} value={t.id}>{names[t.id] || t.name}</option>)}</select></label>
+    {launcher && <Segments label="悬浮窗样式" options={[[ 'off','关闭'],['default','默认'],['decade','Decade'],['zio','ZIO']]}
+      disabled={busy} value={launcher.visible ? launcher.style : 'off'} change={s => run(() => chooseLauncher(s))}/>}
+    <output>{message}</output></>;
 }
 function WorkspaceData() {
   const {busy,run,message} = useAction();
   const {confirm} = useDialogs();
-  return <><h2>Workspace data</h2><p>Back up scripts and tool definitions to a folder.</p><div className="actions wrap">
-    <button disabled={busy} onClick={() => run(async () => {
-      const target = await pickPath(true);
-      if (target) { await call('export_workspace_backup',{target}); return 'Exported to '+target; }
-    })}><Upload/>Export backup</button>
+  const [info] = useLoad('storage',() => call('get_app_info'),null);
+  return <><div className="setting-row"><span>存储目录</span><button className="path-button" title={info?.data_dir} disabled={!info} onClick={() => run(async () => {
+    if (info && isDesktop()) await revealItemInDir(info.data_dir);
+    else if (info) return info.data_dir;
+  })}>{info?.data_dir}</button></div><div className="settings-buttons">
     <button disabled={busy} onClick={() => run(async () => {
       const source = await pickPath(true);
-      if (!source || !await confirm('Merge workspace backup?', 'Merge tools and scripts from '+source+' into this workspace. Matching files will be replaced.', 'Merge backup')) return;
+      if (!source || !await confirm('导入脚本', '从“'+source+'”导入脚本？同名文件将被替换。', '导入')) return;
       const backup = await call('import_workspace_backup',{source});
       window.dispatchEvent(new Event('workbench-library-changed'));
-      return 'Merged backup. Previous workspace saved to '+backup;
-    })}><Download/>Merge import</button></div><output>{message}</output></>;
+      return '导入完成，原工作区已备份到 '+backup;
+    })}><MaterialIcon name="file_download" size={16}/>导入脚本</button>
+    <button disabled={busy} onClick={() => run(async () => {
+      const target = await pickPath(true);
+      if (target) { await call('export_workspace_backup',{target}); return '已导出到 '+target; }
+    })}><MaterialIcon name="file_upload" size={16}/>导出脚本</button></div><output>{message}</output></>;
 }
 function About() {
   const [info] = useLoad('app-info',() => call('get_app_info'),null);
   const [guide, setGuide] = useState(false);
-  return <><h2>About</h2>{info && <><strong>{info.product_name} · {info.version}</strong>
-    <p>Workspace folder</p><code>{info.data_dir}</code></>}
-    <button onClick={() => setGuide(true)}><BookOpen/>Open user guide</button>
+  const {run,message} = useAction();
+  const website = 'https://github.com/popkter/PopToolProject';
+  function visit(url: string) {
+    if (isDesktop()) run(() => openUrl(url));
+    else window.open(url,'_blank','noopener,noreferrer');
+  }
+  return <><div className="row"><img width="40" height="40" src={appIcon} alt=""/>
+    <div><strong>泡泡的工作台 · Pop’s Workbench</strong><p className="muted">脚本、设备与日常工具 · v{info?.version}</p></div></div>
+    <div className="settings-buttons">{[['访问官网','language',website],['GitHub','code',website],['反馈问题','feedback',website+'/issues']].map(([label,icon,url]) =>
+      <button key={label} onClick={() => visit(url)}><MaterialIcon name={icon} size={16}/>{label}</button>)}
+      <button onClick={() => setGuide(true)}><MaterialIcon name="menu_book" size={16}/>用户手册</button></div><output>{message}</output>
     {guide && <UserGuideDialog onClose={() => setGuide(false)}/>}</>;
 }
-const sections = [
-  {title:'Appearance',icon:Palette,Panel:Appearance}, {title:'Workspace data',icon:Archive,Panel:WorkspaceData},
-  {title:'Runtime & plugins',icon:Puzzle,Panel:PluginManagerPanel}, {title:'Updates',icon:Download,Panel:UpdatePanel},
-  {title:'About',icon:Info,Panel:About},
-];
+function Card({title,description,icon,children}: {title:string; description:string; icon:string; children:ReactNode}) {
+  return <section className="glass-surface settings-body"><header><span className="settings-icon"><MaterialIcon name={icon} size={24}/></span><div><h2>{title}</h2><small>{description}</small></div></header>{children}</section>;
+}
 export default function SettingsPage() {
-  const [selected, select] = useState(0);
-  const Panel = sections[selected].Panel;
-  return <section className="page"><header className="page-heading"><h1>Settings</h1></header>
-    <div className="settings-grid"><nav aria-label="Settings sections" className="glass-surface settings-nav">{sections.map(({title,icon:Icon},i) =>
-      <button key={title} aria-current={i === selected ? 'page' : undefined} onClick={() => select(i)}><Icon/>{title}</button>)}</nav>
-    <section className="glass-surface settings-body"><Panel/></section></div></section>;
+  return <div className="page settings-page"><div className="settings-grid">
+    <div><Card title="外观与交互" description="选择主题，设置日常使用方式" icon="palette"><Appearance/></Card><Card title="脚本与数据" description="查看本地目录，迁移和备份自定义脚本" icon="folder"><WorkspaceData/></Card>
+      <Card title="应用更新" description="管理检查频率与版本渠道" icon="autorenew"><UpdatePanel/></Card></div>
+    <div><Card title="运行环境" description="为 Python、Android 工具与 PowerShell 选择应用管理或本地环境" icon="extension"><PluginManagerPanel/></Card><Card title="关于与帮助" description="应用信息、使用说明与问题反馈" icon="info"><About/></Card></div>
+  </div></div>;
 }

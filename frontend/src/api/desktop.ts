@@ -5,7 +5,7 @@ import { isDesktop } from './tauriClient';
 
 export async function pickPath(directory: boolean) {
   if (isDesktop()) return open({ multiple: false, directory });
-  return window.prompt(directory ? 'Directory path' : 'File path');
+  return window.prompt(directory ? '目录路径' : '文件路径');
 }
 export function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   if (isDesktop()) return getCurrentWindow()[action]();
