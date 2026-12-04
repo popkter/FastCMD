@@ -43,10 +43,15 @@ impl ExitState {
 }
 
 fn resource_root(bundle: &Path) -> io::Result<PathBuf> {
-    // Tauri preserves parent segments in resource globs as "_up_".
-    let bundled = bundle.join("_up_").join("resources");
-    if bundled.join("tools/builtin-tools.json").is_file() {
-        return Ok(bundled);
+    // Tauri installer bundles preserve parent segments in resource globs as "_up_",
+    // while portable distributions place "resources/" directly next to the executable.
+    for candidate in [
+        bundle.join("_up_").join("resources"),
+        bundle.join("resources"),
+    ] {
+        if candidate.join("tools/builtin-tools.json").is_file() {
+            return Ok(candidate);
+        }
     }
     #[cfg(debug_assertions)]
     {
@@ -57,7 +62,7 @@ fn resource_root(bundle: &Path) -> io::Result<PathBuf> {
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        format!("missing bundled resources in {}", bundled.display()),
+        format!("missing bundled resources in {}", bundle.display()),
     ))
 }
 
@@ -241,6 +246,11 @@ mod tests {
         std::fs::create_dir_all(expected.join("tools"))?;
         std::fs::write(expected.join("tools/builtin-tools.json"), "[]")?;
         assert_eq!(resource_root(bundle.path())?, expected);
+        let portable = tempfile::tempdir()?;
+        let portable_resources = portable.path().join("resources");
+        std::fs::create_dir_all(portable_resources.join("tools"))?;
+        std::fs::write(portable_resources.join("tools/builtin-tools.json"), "[]")?;
+        assert_eq!(resource_root(portable.path())?, portable_resources);
         let resources = dir.join("../resources");
         for resource in [
             "tools/builtin-tools.json",
