@@ -25,13 +25,28 @@ use std::{
 use tokio::sync::{oneshot, watch};
 
 type Values = HashMap<String, Value>;
+const SCRCPY_PRESET: &str = "preset.android.scrcpy";
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct ScrcpyWindowSession {
+    pub pid: u32,
+    pub title: String,
+}
+
 struct Active {
     id: String,
     title: String,
     scrcpy: bool,
+    projection_target: Option<(String, u32)>,
+    window: Option<ScrcpyWindowSession>,
     resources: Vec<PluginKind>,
     stop: Option<oneshot::Sender<()>>,
     done: watch::Receiver<bool>,
+}
+enum StartIntent {
+    New,
+    ConfirmReplacement(String),
+    SwitchDisplay,
 }
 struct Pending {
     tool: ToolDefinition,
@@ -141,26 +156,86 @@ impl ExecutionCoordinator {
             .map(|a| a.id.clone())
             .collect()
     }
+
+    pub fn scrcpy_window_session(&self) -> Option<ScrcpyWindowSession> {
+        self.sessions
+            .lock()
+            .active
+            .iter()
+            .find_map(|active| active.window.clone())
+    }
+
+    pub async fn stop_scrcpy_window_session(&self, pid: u32, title: &str) -> bool {
+        // Hold the start/stop gate across the identity check and cancellation.
+        // A timeout from an old window must never stop its replacement.
+        let _gate = self.gate.lock().await;
+        if self
+            .scrcpy_window_session()
+            .is_some_and(|s| s.pid == pid && s.title == title)
+        {
+            self.stop_locked(SCRCPY_PRESET).await
+        } else {
+            false
+        }
+    }
     /// Resolve the effective bundled or user tool at the time the shell requests it.
     pub async fn start_tool(&self, id: &str, values: Values) -> AppResult<CapacityDecision> {
-        let tool = match self.scripts.resolve(id) {
-            Ok(tool) => tool,
-            Err(AppError::NotFound(_)) if id == "preset.android.scrcpy" => {
-                scrcpy_preset_definition()
+        self.start(self.resolve_tool(id)?, values).await
+    }
+    fn resolve_tool(&self, id: &str) -> AppResult<ToolDefinition> {
+        match self.scripts.resolve(id) {
+            Err(AppError::NotFound(_)) if id == SCRCPY_PRESET => Ok(scrcpy_preset_definition()),
+            result => result,
+        }
+    }
+    pub async fn project_scrcpy_display(&self, serial: String, display_id: i32) -> AppResult<()> {
+        if serial.is_empty() || serial.contains(|c: char| c.is_whitespace() || c.is_control()) {
+            return Err(AppError::Invalid("invalid Android device serial".into()));
+        }
+        let display_id = u32::try_from(display_id)
+            .map_err(|_| AppError::Invalid("invalid display ID".into()))?;
+        let target = (serial, display_id);
+        let _gate = self.gate.lock().await;
+        {
+            let state = self.sessions.lock();
+            if state.closed {
+                return Err(AppError::Closed);
             }
-            Err(err) => return Err(err),
-        };
-        self.start(tool, values).await
+            if state.active.iter().any(|active| {
+                active.id == SCRCPY_PRESET && active.projection_target.as_ref() == Some(&target)
+            }) {
+                return Ok(());
+            }
+        }
+        let tool = self.resolve_tool(SCRCPY_PRESET)?;
+        if tool.executor.kind != ExecutorKind::Internal
+            || !tool.executor.command.eq_ignore_ascii_case("scrcpy")
+        {
+            return Err(AppError::Invalid(
+                "projection preset must use scrcpy".into(),
+            ));
+        }
+        let values = HashMap::from([
+            ("__android_device__".into(), Value::from(target.0)),
+            ("displayId".into(), Value::from(display_id)),
+        ]);
+        match self
+            .start_locked(tool, values, StartIntent::SwitchDisplay)
+            .await?
+        {
+            CapacityDecision::StartScrcpy => Ok(()),
+            _ => Err(AppError::Busy("scrcpy is already in use".into())),
+        }
     }
     pub async fn start(&self, tool: ToolDefinition, values: Values) -> AppResult<CapacityDecision> {
         let _gate = self.gate.lock().await;
-        self.start_locked(tool, values, None).await
+        self.start_locked(tool, values, StartIntent::New).await
     }
     async fn start_locked(
         &self,
         tool: ToolDefinition,
         values: Values,
-        confirmed: Option<String>,
+        intent: StartIntent,
     ) -> AppResult<CapacityDecision> {
         let config = self.config.load()?;
         let policy = ConcurrencyPolicy::new(config.execution.custom_script_concurrency);
@@ -169,13 +244,15 @@ impl ExecutionCoordinator {
             if state.closed {
                 return Err(AppError::Closed);
             }
-            if state.active.iter().any(|a| a.id == tool.id) {
-                return Ok(CapacityDecision::AlreadyRunning);
-            }
-            let decision = state.decide(&policy, &tool);
+            let decision = match state.active.iter().find(|a| a.id == tool.id) {
+                Some(active) if matches!(intent, StartIntent::SwitchDisplay) && active.scrcpy => {
+                    CapacityDecision::StartScrcpy
+                }
+                Some(_) => return Ok(CapacityDecision::AlreadyRunning),
+                None => state.decide(&policy, &tool),
+            };
             match &decision {
-                CapacityDecision::Replace { victim_id }
-                    if confirmed.as_ref() != Some(victim_id) =>
+                CapacityDecision::Replace { victim_id } if !matches!(&intent, StartIntent::ConfirmReplacement(id) if id == victim_id) =>
                 {
                     state.request_replacement(&self.events, tool, values, victim_id);
                     return Ok(decision);
@@ -201,7 +278,7 @@ impl ExecutionCoordinator {
         };
         let uses_adb = scrcpy || self.scripts.analysis.analyze(&tool).uses_adb;
         let occupation = self.occupation.upgrade().ok_or(AppError::Closed)?;
-        let mut cmd = occupation.admit(&resources, || {
+        let (mut cmd, projection) = occupation.admit(&resources, || {
             let cmd = command::build(
                 &tool,
                 values.clone(),
@@ -214,6 +291,9 @@ impl ExecutionCoordinator {
             Ok(cmd)
         })?;
         let _reservation = Starting(&self.sessions);
+        if matches!(intent, StartIntent::SwitchDisplay) {
+            self.stop_locked(SCRCPY_PRESET).await;
+        }
         if let CapacityDecision::Replace { victim_id } = &decision {
             self.stop_locked(victim_id).await;
             let mut state = self.sessions.lock();
@@ -223,6 +303,15 @@ impl ExecutionCoordinator {
             }
         }
         let child = self.runner.spawn(&mut cmd)?;
+        let window = match projection.as_ref().and_then(|p| p.window_title.clone()) {
+            Some(title) => Some(ScrcpyWindowSession {
+                pid: child
+                    .id()
+                    .ok_or_else(|| AppError::Invalid("missing scrcpy process ID".into()))?,
+                title,
+            }),
+            None => None,
+        };
         let (stop, cancel) = oneshot::channel();
         let (finished, done) = watch::channel(false);
         let id = tool.id;
@@ -237,6 +326,8 @@ impl ExecutionCoordinator {
             id: id.clone(),
             title: tool.title,
             scrcpy,
+            projection_target: projection.map(|p| (p.serial, p.display_id)),
+            window,
             resources: resources.clone(),
             stop: Some(stop),
             done,
@@ -322,8 +413,12 @@ impl ExecutionCoordinator {
             .pending
             .take()
             .ok_or_else(|| AppError::NotFound("pending replacement".into()))?;
-        self.start_locked(pending.tool, pending.values, Some(pending.victim))
-            .await
+        self.start_locked(
+            pending.tool,
+            pending.values,
+            StartIntent::ConfirmReplacement(pending.victim),
+        )
+        .await
     }
     pub async fn cancel_replacement(&self) -> bool {
         let _gate = self.gate.lock().await;
@@ -393,7 +488,7 @@ impl Drop for ExecutionCoordinator {
 fn scrcpy_preset_definition() -> ToolDefinition {
     ToolDefinition {
         schema_version: 1,
-        id: "preset.android.scrcpy".into(),
+        id: SCRCPY_PRESET.into(),
         revision: 1,
         origin: ToolOrigin::Builtin,
         section: ToolSection::Preset,

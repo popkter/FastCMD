@@ -306,6 +306,133 @@ async fn running_process_replacement_and_cancellation_wait_for_exit(
     Ok(())
 }
 
+#[cfg(windows)]
+async fn wait_for_embedded_projection(
+    app: &ApplicationContainer,
+    title: &str,
+    serial: &str,
+    display_id: i32,
+) -> Result<(), tokio::time::error::Elapsed> {
+    let display = format!("--display-id={display_id}");
+    let arguments = [
+        "--serial",
+        serial,
+        &display,
+        "--window-title",
+        title,
+        "--window-borderless",
+        "--no-audio",
+        "--window-x=-32000",
+        "--window-y=-32000",
+        "--window-width=1",
+        "--window-height=1",
+    ];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if app
+                .console
+                .snapshot("preset.android.scrcpy")
+                .iter()
+                .any(|line| {
+                    arguments.iter().all(|arg| line.text.contains(arg))
+                        && !line.text.contains("--no-window-aspect-ratio-lock")
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn embedded_projection_switches_display_and_ignores_a_stale_windows_session(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempdir()?;
+    let app = build(&root.path().join("data"), Arc::new(Desktop::default()))?;
+    let adb = root.path().join("adb.cmd");
+    let scrcpy = root.path().join("scrcpy.cmd");
+    std::fs::write(&adb, "@echo off\r\n")?;
+    std::fs::write(
+        &scrcpy,
+        "@echo off\r\nif \"%~1\"==\"--version\" exit /b 0\r\necho %*\r\nping -n 8 127.0.0.1 >nul\r\n",
+    )?;
+    std::fs::write(root.path().join("scrcpy-server"), [])?;
+    app.config_repo.update(|c| {
+        c.android.runtime.provider = RuntimeSourceKind::Custom;
+        c.android.runtime.custom_executable = Some(adb.to_string_lossy().into_owned());
+        c.android.custom_scrcpy = Some(scrcpy.to_string_lossy().into_owned());
+        c.android.selected_device = "usb123".into();
+    })?;
+
+    let id = "preset.android.scrcpy";
+    assert!(app.execution.scrcpy_window_session().is_none());
+    app.execution.start_tool(id, Default::default()).await?;
+    let first = app
+        .execution
+        .scrcpy_window_session()
+        .ok_or("missing session")?;
+    assert_ne!(first.pid, 0);
+    wait_for_embedded_projection(&app, &first.title, "usb123", 0).await?;
+    app.execution
+        .project_scrcpy_display("usb123".into(), 0)
+        .await?;
+    assert!(app
+        .execution
+        .project_scrcpy_display("usb123".into(), -1)
+        .await
+        .is_err());
+    assert!(app
+        .execution
+        .project_scrcpy_display("".into(), 0)
+        .await
+        .is_err());
+    assert_eq!(app.execution.scrcpy_window_session().as_ref(), Some(&first));
+    app.execution
+        .project_scrcpy_display("usb123".into(), 7)
+        .await?;
+    let next = app
+        .execution
+        .scrcpy_window_session()
+        .ok_or("missing replacement")?;
+    assert_ne!(first.title, next.title);
+    wait_for_embedded_projection(&app, &next.title, "usb123", 7).await?;
+    assert!(
+        !app.execution
+            .stop_scrcpy_window_session(next.pid, &first.title)
+            .await
+    );
+    assert_eq!(app.execution.scrcpy_window_session().as_ref(), Some(&next));
+    app.execution
+        .project_scrcpy_display("usb456".into(), 7)
+        .await?;
+    let other = app
+        .execution
+        .scrcpy_window_session()
+        .ok_or("missing device switch")?;
+    assert_ne!(other.title, next.title);
+    wait_for_embedded_projection(&app, &other.title, "usb456", 7).await?;
+    assert!(
+        app.execution
+            .stop_scrcpy_window_session(other.pid, &other.title)
+            .await
+    );
+    assert!(app.execution.scrcpy_window_session().is_none());
+    app.execution
+        .project_scrcpy_display("usb123".into(), i32::MAX)
+        .await?;
+    let last = app
+        .execution
+        .scrcpy_window_session()
+        .ok_or("missing idle launch")?;
+    wait_for_embedded_projection(&app, &last.title, "usb123", i32::MAX).await?;
+    app.lifecycle.shutdown_all().await;
+    assert!(app.execution.scrcpy_window_session().is_none());
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recording_holds_android_until_muxer_finishes_then_exports_both_files(
 ) -> Result<(), Box<dyn std::error::Error>> {

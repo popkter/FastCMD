@@ -617,6 +617,8 @@ Item {
                         HoverHandler { id: tabHover }
                         HoverTips {
                             id: tabTip
+                            // Keep embedded actions above the tab-wide selection area.
+                            z: 1
                             expansionDirection: root.vertical ? Qt.Horizontal : Qt.Vertical
                             hovered: tabHover.hovered
                             activationSource: tabHoverArea

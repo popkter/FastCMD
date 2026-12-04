@@ -24,6 +24,7 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 - **`src/controllers/app_controller.h`** -> `class AppController : public QObject`
   - Constructor: `explicit AppController(RustBridge *bridge, AndroidController *androidController, ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);`
   - Public methods needed by `main.cpp` / `SystemTrayController` / `FloatingLauncherController`:
+    - `void setMainWindow(QWindow *window);` supplies the native parent for the Windows projection area.
     - `Q_INVOKABLE void navigate(const QString &section);`
     - `Q_INVOKABLE void selectTool(const QString &toolId);`
     - `Q_INVOKABLE void reloadTools();`

@@ -160,6 +160,19 @@ pub fn scrcpy_command(
     Ok(cmd)
 }
 
+/// Start the SDL window out of view until the desktop shell attaches it.
+/// The shell fits the child to the video aspect ratio, including on scrcpy 3.x.
+pub fn prepare_embedded_window(cmd: &mut Command) {
+    cmd.args([
+        "--no-audio",
+        "--window-borderless",
+        "--window-x=-32000",
+        "--window-y=-32000",
+        "--window-width=1",
+        "--window-height=1",
+    ]);
+}
+
 impl Drop for ScrcpyController {
     fn drop(&mut self) {
         if let Err(error) = self.kill() {

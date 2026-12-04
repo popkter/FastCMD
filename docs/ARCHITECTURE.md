@@ -1,23 +1,24 @@
-# Pop’s Workbench v2 — Rust + Tauri v2 Architecture Blueprint
+# Pop’s Workbench v2 — Rust and Qt 6 Architecture
 
-> **Version**: `2.0.0-alpha.1` · **Stack**: Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest) + Tauri v2 + React 19 / TypeScript / Vite / xterm.js  
+> **Version** `2.0.0-alpha.1` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
+>
 > **Target Platforms**: Windows 10/11 x64, macOS 12+ arm64/x64
 
 ---
 
 ## 1. Architectural Vision
 
-Pop’s Workbench v2 replaces the monolithic Python/PySide6/QML v1 architecture with a **compile-time-enforced Clean Modular Monolith** built on a Rust Cargo Workspace and Tauri v2:
+Pop’s Workbench v2 runs the Qt desktop shell and Rust application services in the same process. QML views use C++ controllers for user actions and state changes. The controllers call Rust services across a C ABI.
 
-1. **Compile-Time Layer Isolation**: Cargo crate dependencies physically prevent `domain` from importing I/O/UI, `infra`/`platform` from depending on `app`/`tauri`, and `app` from coupling to Tauri window/WebView details.
-2. **Elimination of God Controllers**: Every heavy v1 ViewModel (`VideoPreviewController` 1460 LOC, `DeveloperConsoleController` 1052 LOC, `AppController` 919 LOC, `FloatingLauncherController` 742 LOC) is decomposed into focused Rust application services + thin Tauri command adapters + modular React feature slices.
-3. **Zero Global State & Zero Monkey-Patching**: Immutable `AppPaths` is constructed once and passed explicitly; plugin mutation locks and resource occupation checks go through `ResourceOccupationCoordinator` via explicit `ResourceGuard` trait registration; application teardown follows deterministic 4-phase `LifecycleManager`.
-4. **High-Throughput O(Δ) Console & Event-Driven OS Hooks**: Bounded ring-buffer console emits incremental line deltas to a virtualized React console; Windows foreground tracking uses event-driven `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` rather than 250ms polling.
-5. **Open/Closed Extensibility**: Preset tools register declaratively in `PresetRegistry` and lazy-load in the frontend; Floating Launcher morphologies (`default` edge drawer, `decade` mechanical pack, `zio` bottom dock) implement the `LauncherStrategy` trait and load dedicated frontend views.
+1. Cargo keeps application services independent of the desktop shell. The outermost Rust crate, `poptools-ffi`, exposes the application handle, commands and events to C++.
+2. The Qt entry point constructs the controllers and exposes them to QML. Window management, system tray integration and single-instance activation live in the shell.
+3. Services receive an immutable `AppPaths`. Plugin mutation locks and resource occupation checks go through `ResourceOccupationCoordinator` using registered `ResourceGuard` implementations. The `LifecycleManager` coordinates shutdown in four phases.
+4. The console ring buffer publishes incremental line deltas. On Windows, the Rust platform layer tracks foreground changes with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`.
+5. `PresetRegistry` describes the built-in presets. The floating launcher uses `LauncherStrategy` implementations for the default edge drawer, Decade pack and ZIO dock. QML supplies the corresponding views.
 
 ---
 
-## 2. Cargo Workspace & Frontend Layering
+## 2. Cargo Workspace and Desktop Shell
 
 ```text
 PopToolProjectV2/
@@ -27,18 +28,25 @@ PopToolProjectV2/
 │   ├── poptools-domain/               # Pure Rust domain models, v1->v2 migrations, policies, traits
 │   ├── poptools-platform/             # OS abstractions (Windows / macOS): chrome, backdrop, foreground hook, process tree
 │   ├── poptools-infra/                # Atomic storage, repos, archive/plugin/runtime, PTY, ADB/scrcpy, FFmpeg video, updater, themes
-│   └── poptools-app/                  # ApplicationContainer, LifecycleManager, OccupationCoordinator, PresetRegistry, Execution & Feature Services
-├── src-tauri/                         # Thin Tauri v2 desktop shell, tray, multi-window manager, typed IPC commands/events
-└── frontend/                          # React 19 + TypeScript + Vite + xterm.js modular UI
+│   ├── poptools-app/                  # ApplicationContainer, LifecycleManager, OccupationCoordinator, PresetRegistry, Execution & Feature Services
+│   └── poptools-ffi/                  # C ABI, application handle, JSON command dispatch and event callbacks
+└── qt-shell/
+    ├── src/                          # Qt entry point, RustBridge, controllers and platform integration
+    ├── qml/                          # Qt Quick application, views, dialogs and themes
+    └── terminal/                     # Native Qt Quick terminal item and bundled libvterm
 ```
 
 ### Dependency DAG
 
 ```text
-frontend (React/TS)
-   │  typed Tauri invoke / events
+qt-shell/qml (Qt Quick views)
+   │  QObject properties, invokable methods and signals
    ▼
-src-tauri (Thin Tauri v2 Shell)
+qt-shell/src (C++ controllers and RustBridge)
+   │  C ABI
+   ▼
+poptools-ffi (application handle, JSON RPC and event delivery)
+   ├──► poptools-domain, poptools-platform, poptools-infra
    ▼
 poptools-app (Use Cases, Coordinators, Feature Services)
    ├──► poptools-infra (Storage, Media, Runtime, PTY, Android, Updater)
@@ -81,13 +89,20 @@ poptools-app (Use Cases, Coordinators, Feature Services)
 - **`ConsoleRingBuffer`**: Bounded per-tool & global line ring buffer (e.g., 10,000 lines max) emitting O(Δ) `ConsoleDelta` events.
 - **Feature Services**: `ScriptCatalogService`, `ExecutionCoordinator`, `TerminalSessionManager` (with OSC 7 CWD stream parser), `VideoPreviewService` (`PlaybackEngine` + `ScrubCoordinator` + `FilmstripService` + `PlaylistStore`), `AndroidRecordingService`, `FloatingLauncherService` (`LauncherStrategy` implementations), `WorkspaceBackupService`.
 
-### 3.4 `src-tauri` & `frontend`
-- **`src-tauri`**: Thin Tauri v2 shell exposing typed commands & events (`console://delta`, `terminal://data`, `execution://state`, `launcher://state`, `updater://state`, `video://frame`), system tray via `TrayCommandPort`, single-instance activation (`tauri-plugin-single-instance`), multi-window management (Main, Floating Launcher, Independent Script Cards).
-- **`frontend`**: React 19 + TypeScript + Vite app featuring:
-  - Dynamic JSON Theme Engine (`material3`, `winxp`, `mario`, `glass`) + LiquidGlass backdrop effects
-  - Virtualized `ConsolePanel` consuming incremental `ConsoleDelta`
-  - `xterm.js` multi-tab grouped Terminal with split `TerminalTabBar`
-  - Custom Scripts Workbench + Parameter Form + Independent Tool Card view
-  - Lazy-loaded `PresetWorkspace` (`React.lazy`) driven by `PresetRegistry`
-  - Strategy-switched `FloatingLauncherHost` (`EdgeDrawerView`, `DecadePackView`, `ZioDockView`)
-  - Settings, Runtime/Plugin Manager, Python Doctor, Update Dialog, Interactive User Guide
+### 3.4 `poptools-ffi` and `qt-shell`
+
+The FFI handle owns the Tokio runtime, `ApplicationContainer` and event subscription. `RustBridge` sends UTF-8 JSON requests through `poptools_invoke` and queues incoming application events onto the Qt thread. Video frame bytes use a separate FFI function. The public header defines ownership of returned strings and buffers. [C ABI](../crates/poptools-ffi/include/poptools_ffi.h) · [RPC contract](../qt-shell/RPC_CONTRACT.md)
+
+`qt-shell/src/main.cpp` registers the native terminal item, installs the video image provider and exposes controllers to the QML engine before loading `qt-shell/qml/Main.qml`. QML implements the terminal, custom scripts, presets, settings, floating launcher and tool cards. [C++ controller interfaces](../qt-shell/CPP_INTERFACES.md)
+
+## 4. Building the Windows desktop shell
+
+Use an x64 Visual Studio developer shell with CMake 3.21+, Ninja and a compatible Qt 6 MSVC SDK. In the repository root, set `QTDIR` to the SDK prefix containing `lib/cmake/Qt6`, then run the following commands. An existing configured build directory can reuse its cached SDK path.
+
+```powershell
+cargo build --release --locked -p poptools-ffi
+cmake -S qt-shell -B qt-shell/build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:QTDIR"
+cmake --build qt-shell/build --target poptools_workbench
+```
+
+The Ninja target produces `qt-shell/build/poptools_workbench.exe`. The Windows distribution places `poptools_ffi.dll` from `target/release` alongside the executable and includes the Qt runtime libraries, plugins and QML modules. The shell locates the application's `qt-shell/qml/Main.qml` and `resources/` relative to the executable or its ancestors. [Build targets](../qt-shell/CMakeLists.txt) · [Startup](../qt-shell/src/main.cpp)

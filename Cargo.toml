@@ -6,7 +6,6 @@ members = [
   "crates/poptools-infra",
   "crates/poptools-app",
   "crates/poptools-ffi",
-  "src-tauri",
 ]
 
 [workspace.package]
@@ -45,12 +44,6 @@ chrono = { version = "0.4", features = ["serde"] }
 parking_lot = "0.12"
 pinyin = "0.10"
 base64 = "0.22"
-tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
-url = "2"
-tauri-build = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
 
 # Version and feature selections for later implementation steps. Move an entry
 # into workspace.dependencies when its first crate starts using it.

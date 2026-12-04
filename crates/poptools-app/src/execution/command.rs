@@ -4,7 +4,10 @@ use poptools_domain::{
     ToolDefinition,
 };
 use poptools_infra::{
-    android::{scrcpy_service::scrcpy_command, ScrcpyLaunchOptions},
+    android::{
+        scrcpy_service::{prepare_embedded_window, scrcpy_command},
+        ScrcpyLaunchOptions,
+    },
     runtime::runtime_environment::{strip_verbatim_prefix, Executable, RuntimeEnvironment},
 };
 use serde_json::Value;
@@ -51,7 +54,7 @@ pub(super) fn build(
     config: &AppConfigSchema,
     paths: &AppPaths,
     uses_adb: bool,
-) -> AppResult<Command> {
+) -> AppResult<(Command, Option<ScrcpyLaunchOptions>)> {
     tool.validate()?;
     if !tool.enabled {
         return Err(AppError::Invalid("tool is disabled".into()));
@@ -84,23 +87,28 @@ pub(super) fn build(
         .unwrap_or(&config.android.selected_device);
     let output = paths.outputs_dir().join(Uuid::new_v4().to_string());
     let source_file = script_path(paths, source.trim_matches('"'));
+    let mut projection = None;
     let mut cmd = match exec.kind {
         ExecutorKind::Internal if source.eq_ignore_ascii_case("scrcpy") => {
             let display = values
                 .get("displayId")
                 .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
                 .unwrap_or_else(|| "0".into());
-            Command::from(scrcpy_command(
-                runtime,
-                config,
-                &ScrcpyLaunchOptions {
-                    serial: device.into(),
-                    display_id: display
-                        .parse()
-                        .map_err(|_| AppError::Invalid("invalid display ID".into()))?,
-                    ..Default::default()
-                },
-            )?)
+            let options = ScrcpyLaunchOptions {
+                serial: device.into(),
+                display_id: display
+                    .parse()
+                    .map_err(|_| AppError::Invalid("invalid display ID".into()))?,
+                window_title: (cfg!(windows) && tool.id == super::SCRCPY_PRESET)
+                    .then(|| format!("PopTools-scrcpy-{}", Uuid::new_v4().simple())),
+                ..Default::default()
+            };
+            let mut cmd = scrcpy_command(runtime, config, &options)?;
+            if options.window_title.is_some() {
+                prepare_embedded_window(&mut cmd);
+            }
+            projection = Some(options);
+            Command::from(cmd)
         }
         ExecutorKind::Internal => {
             return Err(AppError::Invalid(
@@ -248,5 +256,5 @@ pub(super) fn build(
     for (k, v) in &exec.env {
         cmd.env(k, render(v)?);
     }
-    Ok(cmd)
+    Ok((cmd, projection))
 }

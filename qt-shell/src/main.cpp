@@ -1,0 +1,218 @@
+#include "rust_bridge.h"
+#include "controllers/android_controller.h"
+#include "controllers/app_controller.h"
+#include "controllers/developer_console_controller.h"
+#include "controllers/floating_launcher_controller.h"
+#include "controllers/plugin_controller.h"
+#include "controllers/preset_controller.h"
+#include "controllers/scrcpy_display_controller.h"
+#include "controllers/settings_controller.h"
+#include "controllers/update_controller.h"
+#include "controllers/video_preview_controller.h"
+#include "platform/desktop_backdrop.h"
+#include "platform/single_instance.h"
+#include "platform/system_tray.h"
+#include "platform/window_chrome.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
+#include <QMessageBox>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickImageProvider>
+#include <QSessionManager>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QWindow>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shobjidl.h>
+#endif
+
+extern "C" void poptools_register_terminal_type();
+
+namespace {
+struct BundlePaths {
+    QString resources;
+    QString mainQml;
+};
+
+BundlePaths findBundle() {
+    QDir dir(QCoreApplication::applicationDirPath());
+    do {
+        const QString resources = dir.filePath(QStringLiteral("resources"));
+        const QString qml = dir.filePath(QStringLiteral("qt-shell/qml/Main.qml"));
+        if (QFileInfo(resources).isDir() && QFileInfo(qml).isFile())
+            return {QDir::cleanPath(resources), QDir::cleanPath(qml)};
+    } while (dir.cdUp());
+    return {};
+}
+
+QString dataDirectory() {
+    const QString overridePath = qEnvironmentVariable("POPTOOLS_DATA_DIR");
+    if (!overridePath.isEmpty()) return QDir(overridePath).absolutePath();
+#ifdef Q_OS_WIN
+    const QString local = qEnvironmentVariable("LOCALAPPDATA");
+    if (!local.isEmpty()) return QDir(local).filePath(QStringLiteral("PopTools"));
+#endif
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
+        .filePath(QStringLiteral("PopTools"));
+}
+
+QString terminalDirectory(const QStringList &args) {
+    if (!args.contains(QStringLiteral("--terminal"))) return {};
+    const qsizetype index = args.indexOf(QStringLiteral("--cwd"));
+    if (index >= 0 && index + 1 < args.size()) {
+        const QFileInfo directory(args.at(index + 1));
+        if (directory.isDir()) return directory.absoluteFilePath();
+    }
+    return QDir::homePath();
+}
+}
+
+int main(int argc, char *argv[]) {
+    qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+    SystemBackdropController::prepareSystemBackdrops();
+#ifdef Q_OS_WIN
+    SetCurrentProcessExplicitAppUserModelID(L"PopTools.ZhangPaopaoToolbox");
+#endif
+    QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("PopTools"));
+    QCoreApplication::setApplicationName(QStringLiteral("泡泡的工作台 · Pop’s Workbench"));
+    app.setFont(QFont(QStringLiteral("Microsoft YaHei UI"), 10));
+    const QString terminalCwd = terminalDirectory(app.arguments());
+    const QString data = dataDirectory();
+    SingleInstanceLock instance(QDir(data).filePath(QStringLiteral("poptools.lock")));
+    if (!instance.tryAcquire()) {
+        QJsonObject payload{{QStringLiteral("action"), QStringLiteral("activate")}};
+        if (!terminalCwd.isEmpty()) {
+            payload.insert(QStringLiteral("action"), QStringLiteral("open_terminal"));
+            payload.insert(QStringLiteral("cwd"), terminalCwd);
+        }
+        if (instance.activateRunningInstance(payload)) return 0;
+        QMessageBox::warning(nullptr, app.applicationName(), QStringLiteral("无法激活已运行的实例。"));
+        return 1;
+    }
+    QList<QJsonObject> pendingActivations;
+    const auto bufferActivation = QObject::connect(&instance, &SingleInstanceLock::activationReceived,
+        &app, [&pendingActivations](const QJsonObject &payload) {
+            if (pendingActivations.size() >= 32) pendingActivations.removeFirst();
+            pendingActivations.append(payload);
+        });
+    if (!instance.startActivationServer()) {
+        QMessageBox::critical(nullptr, app.applicationName(), QStringLiteral("无法启动单实例激活服务。"));
+        return 1;
+    }
+    const auto bundle = findBundle();
+    if (bundle.mainQml.isEmpty()) {
+        QMessageBox::critical(nullptr, app.applicationName(), QStringLiteral("找不到 resources 或 qt-shell/qml/Main.qml。"));
+        return 1;
+    }
+    const QString iconFont = QDir(bundle.resources).filePath(QStringLiteral("fonts/MaterialIconsRound-Regular.otf"));
+    if (QFileInfo::exists(iconFont)) QFontDatabase::addApplicationFont(iconFont);
+
+    RustBridge bridge;
+    QString error;
+    if (!bridge.initialize(bundle.resources, data, &error)) {
+        QMessageBox::critical(nullptr, app.applicationName(), error);
+        return 1;
+    }
+    QCoreApplication::setApplicationVersion(bridge.invoke(QStringLiteral("get_app_info"))
+        .object().value(QStringLiteral("version")).toString());
+    poptools_register_terminal_type();
+
+    PluginController pluginController(&bridge);
+    SettingsController settingsController(&bridge, &pluginController);
+    AndroidController androidController(&bridge);
+    ScrcpyDisplayController scrcpyDisplayController(&bridge, &androidController);
+    AppController appController(&bridge, &androidController, &scrcpyDisplayController);
+    PresetController presetController(&bridge, &androidController);
+    DeveloperConsoleController developerConsoleController(&bridge, terminalCwd);
+    UpdateController updateController(&bridge);
+    VideoPreviewController videoPreviewController(&bridge);
+    SystemTrayController trayController(&app);
+    FloatingLauncherController floatingController(&bridge, &appController, &settingsController);
+    SystemBackdropController systemBackdropController;
+    app.setWindowIcon(trayController.icon());
+    trayController.setAppController(&appController);
+    QObject::connect(&app, &QApplication::commitDataRequest, &trayController,
+        [&trayController](QSessionManager &) { trayController.quitApplication(); });
+
+    // The engine owns the provider and QML windows; every context controller
+    // remains alive throughout engine destruction.
+    QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("video"), videoPreviewController.createImageProvider());
+    auto *context = engine.rootContext();
+    context->setContextProperty(QStringLiteral("systemBackdropController"), &systemBackdropController);
+    context->setContextProperty(QStringLiteral("videoPreviewController"), &videoPreviewController);
+    context->setContextProperty(QStringLiteral("appController"), &appController);
+    context->setContextProperty(QStringLiteral("settingsController"), &settingsController);
+    context->setContextProperty(QStringLiteral("presetController"), &presetController);
+    context->setContextProperty(QStringLiteral("developerConsoleController"), &developerConsoleController);
+    context->setContextProperty(QStringLiteral("androidController"), &androidController);
+    context->setContextProperty(QStringLiteral("trayController"), &trayController);
+    context->setContextProperty(QStringLiteral("updateController"), &updateController);
+    context->setContextProperty(QStringLiteral("floatingController"), &floatingController);
+
+    bool shuttingDown = false;
+    const auto shutdown = [&] {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        trayController.quitApplication();
+        floatingController.shutdown();
+        videoPreviewController.shutdown();
+        developerConsoleController.shutdown();
+        updateController.shutdown();
+        systemBackdropController.shutdown();
+        bridge.shutdown();
+    };
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &bridge, shutdown);
+    engine.load(QUrl::fromLocalFile(bundle.mainQml));
+    auto *window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QWindow *>(engine.rootObjects().first());
+    if (!window) {
+        shutdown();
+        return 1;
+    }
+    WindowChromeController chrome(window);
+    appController.setMainWindow(window);
+    window->setIcon(trayController.icon());
+    chrome.setDarkTheme(settingsController.darkTheme());
+    QObject::connect(&settingsController, &SettingsController::darkThemeChanged, &chrome,
+        [&] { chrome.setDarkTheme(settingsController.darkTheme()); });
+    QObject::connect(window, SIGNAL(chromeBackgroundColorChanged()), &chrome, SLOT(syncTitleBarTheme()));
+    QObject::connect(window, SIGNAL(chromeForegroundColorChanged()), &chrome, SLOT(syncTitleBarTheme()));
+    QObject::connect(window, SIGNAL(drawWindowBorderChanged()), &chrome, SLOT(syncTitleBarTheme()));
+    QObject::connect(window, SIGNAL(glassBackgroundReadyChanged()), &chrome, SLOT(syncTitleBarTheme()));
+
+    trayController.setMainWindow(window);
+    floatingController.setMainWindow(window);
+    const auto activate = [&](const QJsonObject &payload) {
+        trayController.show_window();
+        if (payload.value(QStringLiteral("action")).toString() != QStringLiteral("open_terminal")) return;
+        const QString cwd = payload.value(QStringLiteral("cwd")).toString();
+        if (!QFileInfo(cwd).isDir()) return;
+        window->setProperty("settingsSelected", false);
+        window->setProperty("developerSelected", true);
+        developerConsoleController.openTerminalInDirectory(cwd);
+        if (!developerConsoleController.pluginInstalled()) developerConsoleController.requestTerminalAccess();
+    };
+    QObject::disconnect(bufferActivation);
+    QObject::connect(&instance, &SingleInstanceLock::activationReceived, window, activate);
+    window->show();
+    if (!terminalCwd.isEmpty()) {
+        window->setProperty("developerSelected", true);
+        if (developerConsoleController.pluginInstalled()) developerConsoleController.ensureStarted();
+        else developerConsoleController.requestTerminalAccess();
+    }
+    for (const auto &payload : pendingActivations) activate(payload);
+    pendingActivations.clear();
+    const int result = app.exec();
+    shutdown();
+    return result;
+}
+
+

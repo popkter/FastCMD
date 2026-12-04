@@ -1,0 +1,655 @@
+#include "app_controller.h"
+#include "android_controller.h"
+#include "scrcpy_display_controller.h"
+#include "../platform/scrcpy_window_host.h"
+#include "../rust_bridge.h"
+#include <QClipboard>
+#include <QCursor>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QRegion>
+#include <QScreen>
+#include <QUrl>
+#include <QUuid>
+#include <QWindow>
+
+namespace {
+const QString scrcpyToolId = QStringLiteral("preset.android.scrcpy");
+QJsonObject toolArg(const QString &id) { return {{QStringLiteral("tool_id"),id}}; }
+QString idOf(const QVariant &v) { return v.toMap().value(QStringLiteral("id")).toString(); }
+QString titleOf(const QVariantMap &v) { return v.value(QStringLiteral("title")).toString(); }
+QVariantMap importError(const QString &message) {
+    return {{QStringLiteral("status"),QStringLiteral("error")},{QStringLiteral("message"),message}};
+}
+QVariantMap menuItem(const QVariantMap &t) {
+    return {{QStringLiteral("id"),t.value(QStringLiteral("id"))},
+        {QStringLiteral("toolId"),t.value(QStringLiteral("id"))},
+        {QStringLiteral("title"),t.value(QStringLiteral("title"))},
+        {QStringLiteral("iconName"),t.value(QStringLiteral("presentation")).toMap().value(QStringLiteral("icon"),QStringLiteral("extension"))}};
+}
+}
+AppController::AppController(RustBridge *bridge, AndroidController *androidController,
+    ScrcpyDisplayController *scrcpyDisplayController, QObject *parent)
+    : QObject(parent), m_bridge(bridge), m_android(androidController), m_scrcpy(scrcpyDisplayController),
+      m_projection(new ScrcpyWindowHost(this)), m_model(new ToolListModel(this)) {
+    connect(scrcpyDisplayController, &ScrcpyDisplayController::displayRequested, this,
+            [this](const QString &serial, int displayId) { requestProjection({serial, displayId}); });
+    connect(scrcpyDisplayController, &ScrcpyDisplayController::projectionDeviceLost, this, [this] {
+        if (runningFor(scrcpyToolId)) requestProjection({});
+    });
+    connect(m_projection, &ScrcpyWindowHost::embeddingFailed, this,
+            [this](quint32 pid, const QString &title, const QString &message) {
+        m_projectionError = message;
+        setToolStatus(scrcpyToolId, message);
+        appendConsoleMessage(message + QLatin1Char('\n'));
+        m_bridge->invokeAsync(QStringLiteral("stop_scrcpy_window_session"),
+            {{QStringLiteral("pid"), static_cast<qint64>(pid)}, {QStringLiteral("title"), title}},
+            this, [this](const RustResult &result) {
+                if (!result.ok) appendConsoleMessage(result.errorMessage + QLatin1Char('\n'));
+            });
+    });
+    connect(bridge,&RustBridge::appEventReceived,this,[this](const QString &type,const QJsonValue &payload) {
+        const auto p=payload.toObject();
+        const auto id=p.value(QStringLiteral("tool_id")).toString();
+        if (type==QStringLiteral("console_delta")) applyConsoleDelta(p);
+        else if (type==QStringLiteral("launcher_state_changed")) refreshCards();
+        else if (type==QStringLiteral("execution_state_changed")) {
+            const bool active=p.value(QStringLiteral("running")).toBool();
+            if (active) m_running.insert(id); else m_running.remove(id);
+            updateRunningIndicators();
+            auto status=p.value(QStringLiteral("status")).toString();
+            if (status==QStringLiteral("running")) status=QStringLiteral("运行中");
+            else if (status==QStringLiteral("completed")) status=QStringLiteral("执行成功");
+            else if (status==QStringLiteral("failed")) status=QStringLiteral("执行失败");
+            else if (status.isEmpty()) status=active?QStringLiteral("运行中"):
+                (p.value(QStringLiteral("exit_code")).toInt()==0?QStringLiteral("执行成功"):QStringLiteral("执行失败"));
+            if (id == scrcpyToolId) {
+                if (active) {
+                    m_projectionError.clear();
+                    refreshScrcpyWindowSession();
+                } else {
+                    m_projection->setSession(0, {});
+                    if (!m_projectionError.isEmpty()) status = m_projectionError;
+                }
+            }
+            setToolStatus(id,status);
+            if (id==m_selected) emit runningChanged();
+            refreshMetadata(); emit toolUsageChanged(id); emit recentToolsChanged();
+        } else if (type==QStringLiteral("execution_capacity_requested")) {
+            const auto victim=p.value(QStringLiteral("victim_tool_id")).toString();
+            const auto requested=p.value(QStringLiteral("requested_tool_id")).toString();
+            emit executionCapacityRequested(p.value(QStringLiteral("victim_title")).toString(titleOf(toolData(victim))),
+                                            titleOf(toolData(requested)));
+        }
+    });
+    const auto config=bridge->invoke(QStringLiteral("get_config")).object();
+    m_section=config.value(QStringLiteral("appearance")).toObject().value(QStringLiteral("last_section")).toString(QStringLiteral("custom"));
+    reloadTools();
+    refreshCards();
+    loadConsole(QString());
+    if (m_model->count()>0) selectTool(m_model->data(m_model->index(0),ToolListModel::IdRole).toString());
+    m_ready=true;
+}
+QString AppController::sectionTitle() const {
+    return m_section==QStringLiteral("preset")?QStringLiteral("预设功能"):QStringLiteral("客制脚本");
+}
+void AppController::refreshMetadata() {
+    const auto r=m_bridge->invoke(QStringLiteral("get_config"));
+    if (!r.ok) return;
+    m_metadata=r.object().value(QStringLiteral("custom_tools")).toObject();
+    const auto sort=m_metadata.value(QStringLiteral("sort_mode")).toString(QStringLiteral("added_time"));
+    if (m_sort!=sort) { m_sort=sort; emit toolSortModeChanged(); }
+}
+void AppController::reloadTools() {
+    refreshMetadata();
+    const auto r=m_bridge->invoke(QStringLiteral("list_tools"),{{QStringLiteral("mode"),m_sort}});
+    if (!r.ok) { setToolStatus(m_selected,r.errorMessage); return; }
+    m_tools.clear(); m_raw.clear(); m_data.clear();
+    for (const auto &item:r.array()) {
+        const auto raw=item.toObject();
+        const auto id=raw.value(QStringLiteral("id")).toString();
+        m_raw.insert(id,raw);
+        auto t=raw;
+        t.insert(QStringLiteral("workspace"),id==QStringLiteral("preset.android.scrcpy")?QStringLiteral("scrcpy"):
+            (raw.value(QStringLiteral("section")).toString()==QStringLiteral("preset")?QStringLiteral("preset"):QStringLiteral("command")));
+        const auto adb=m_bridge->invoke(QStringLiteral("analyze_tool_adb"),toolArg(id)).object();
+        const bool uses=adb.value(QStringLiteral("uses_adb")).toBool();
+        t.insert(QStringLiteral("uses_android_device"),uses);
+        t.insert(QStringLiteral("requires_android_device"),adb.value(QStringLiteral("needs_device")).toBool());
+        t.insert(QStringLiteral("android_explicit_target"),adb.value(QStringLiteral("explicit_target")).toBool());
+        t.insert(QStringLiteral("android_detection_reason"),adb.value(QStringLiteral("reason")).toString());
+        QJsonArray parameters;
+        for (const auto &entry:raw.value(QStringLiteral("parameters")).toArray()) {
+            auto parameter=entry.toObject();
+            if (parameter.value(QStringLiteral("kind")).toString()==QStringLiteral("android_device")) {
+                if (uses) continue;
+                parameter.insert(QStringLiteral("kind"),QStringLiteral("text"));
+            }
+            parameters.append(parameter);
+        }
+        t.insert(QStringLiteral("parameters"),parameters);
+        const auto data=QJsonValue(t).toVariant().toMap();
+        m_tools.append(data); m_data.insert(id,data);
+    }
+    const auto running=m_bridge->invoke(QStringLiteral("running_tools"));
+    if (running.ok) {
+        m_running.clear();
+        for (const auto &v:running.array()) m_running.insert(v.toString());
+    }
+    if (!m_raw.contains(m_selected)) m_selected.clear();
+    for (auto it=m_console.begin();it!=m_console.end();) {
+        if (!it.key().isEmpty() && !m_raw.contains(it.key())) it=m_console.erase(it); else ++it;
+    }
+    refreshModel(); selectionChanged();
+    emit toolsChanged(); emit customToolsChanged(); emit recentToolsChanged();
+}
+void AppController::refreshModel() {
+    QVariantList sectionTools;
+    for (const auto &v:m_tools) if (v.toMap().value(QStringLiteral("section")).toString()==m_section) sectionTools.append(v);
+    m_model->setTools(sectionTools);
+    const auto query=m_queries.value(m_section);
+    if (!query.trimmed().isEmpty()) {
+        const auto result=m_bridge->invoke(QStringLiteral("list_tools"),{{QStringLiteral("query"),query},
+            {QStringLiteral("mode"),m_sort},{QStringLiteral("section"),m_section}});
+        if (result.ok) {
+            QVariantList filtered;
+            for (const auto &v:result.array()) filtered.append(toolData(v.toObject().value(QStringLiteral("id")).toString()));
+            m_model->setVisibleTools(filtered);
+        }
+    }
+    m_model->setSelectedToolId(m_selected);
+    updateRunningIndicators();
+}
+void AppController::navigate(const QString &section) {
+    if (section==m_section || (section!=QStringLiteral("custom") && section!=QStringLiteral("preset"))) return;
+    m_selections[m_section]=m_selected;
+    m_section=section; m_selected=m_selections.value(section);
+    if (!m_raw.contains(m_selected)) m_selected.clear();
+    refreshModel();
+    if (m_selected.isEmpty() && m_model->count()) m_selected=m_model->data(m_model->index(0),ToolListModel::IdRole).toString();
+    m_model->setSelectedToolId(m_selected); loadConsole(m_selected);
+    emit sectionChanged(); emit sectionTitleChanged(); selectionChanged();
+}
+void AppController::selectTool(const QString &id) {
+    if (!m_raw.contains(id)) return;
+    const auto target=m_raw.value(id).value(QStringLiteral("section")).toString();
+    if (target!=m_section) navigate(target);
+    m_selected=id; m_selections[m_section]=id;
+    m_model->setSelectedToolId(id); loadConsole(id); selectionChanged();
+}
+void AppController::clearToolSelection() {
+    m_selected.clear(); m_model->setSelectedToolId({}); selectionChanged();
+}
+void AppController::selectionChanged() {
+    emit selectedToolDataChanged(); emit selectedToolChanged(); emit runningChanged();
+    emit statusTextChanged(); emit consoleTextChanged();
+}
+QVariantMap AppController::toolData(const QString &id) const { return m_data.value(id); }
+bool AppController::isCustomScript(const QString &id) const {
+    const auto t=m_raw.value(id);
+    return t.value(QStringLiteral("section")).toString()==QStringLiteral("custom") &&
+        t.value(QStringLiteral("executor")).toObject().value(QStringLiteral("kind")).toString()!=QStringLiteral("internal");
+}
+QVariantList AppController::presetMenuItems() const {
+    QVariantList result;
+    for (const auto &v:m_tools) if (v.toMap().value(QStringLiteral("section")).toString()==QStringLiteral("preset") &&
+        idOf(v)!=QStringLiteral("preset.android.scrcpy")) result.append(menuItem(v.toMap()));
+    return result;
+}
+QVariantList AppController::recentMenuItems() const {
+    QVariantList result;
+    for (const auto &v:m_metadata.value(QStringLiteral("recent_tools")).toArray())
+        if (isCustomScript(v.toString())) result.append(menuItem(toolData(v.toString())));
+    return result;
+}
+void AppController::openRecentToolFromTray(const QString &id) {
+    if (!isCustomScript(id)) return;
+    const auto t=toolData(id);
+    if (t.value(QStringLiteral("parameters")).toList().isEmpty() && !t.value(QStringLiteral("uses_android_device")).toBool()) runTool(id,{});
+    else emit recentToolDialogRequested(id);
+}
+void AppController::openPresetToolFromTray(const QString &id) {
+    if (m_raw.contains(id)) { selectTool(id); emit recentToolDialogRequested(id); }
+}
+void AppController::refreshCards() {
+    const auto result=m_bridge->invoke(QStringLiteral("launcher_get_state"));
+    if (!result.ok) return;
+    QSet<QString> cards;
+    const auto state=result.object();
+    for (const auto &v:state.value(QStringLiteral("open_cards")).toArray()) cards.insert(v.toString());
+    for (const auto &v:state.value(QStringLiteral("returning_cards")).toArray()) cards.insert(v.toString());
+    if (cards!=m_cards) { m_cards=cards; emit openCardIdsChanged(); }
+}
+void AppController::setCardOpen(const QString &id,bool open) {
+    if (id.isEmpty()) return;
+    const auto result=m_bridge->invoke(open?QStringLiteral("launcher_open_card"):QStringLiteral("launcher_close_card"),toolArg(id));
+    if (result.ok) refreshCards(); else setToolStatus(id,result.errorMessage);
+}
+QObject *AppController::createToolSession(const QString &id) {
+    if (!m_raw.contains(id)) return nullptr;
+    loadConsole(id); return new ToolSessionController(this,id);
+}
+QString AppController::toolSortModeLabel() const {
+    if (m_sort==QStringLiteral("name")) return QStringLiteral("按名称");
+    if (m_sort==QStringLiteral("usage")) return QStringLiteral("按使用频率");
+    if (m_sort==QStringLiteral("custom")) return QStringLiteral("自定义排序");
+    return QStringLiteral("按添加时间");
+}
+bool AppController::setToolSortMode(const QString &mode) {
+    const auto r=m_bridge->invoke(QStringLiteral("set_tool_sort_mode"),{{QStringLiteral("mode"),mode}});
+    if (!r.ok) { setToolStatus(m_selected,r.errorMessage); return false; }
+    reloadTools(); return true;
+}
+void AppController::setSectionSearchQuery(const QString &section,const QString &query) {
+    if (m_queries.value(section)==query) return;
+    m_queries[section]=query; if (section==m_section) refreshModel(); emit toolSearchQueryChanged();
+}
+bool AppController::moveTool(const QString &id,int index) {
+    QStringList ids;
+    for (const auto &v:m_tools) if (isCustomScript(idOf(v))) ids.append(idOf(v));
+    if (!ids.removeOne(id)) return false;
+    ids.insert(qBound(0,index,static_cast<int>(ids.size())),id);
+    const auto r=m_bridge->invoke(QStringLiteral("reorder_custom_tools"),{{QStringLiteral("ids"),QJsonArray::fromStringList(ids)}});
+    if (r.ok) reloadTools();
+    return r.ok;
+}
+bool AppController::moveToolRelative(const QString &id,const QString &anchor,bool after) {
+    if (id==anchor) return true;
+    QStringList ids;
+    for (const auto &v:m_tools) if (isCustomScript(idOf(v)) && idOf(v)!=id) ids.append(idOf(v));
+    const auto index=ids.indexOf(anchor);
+    return index>=0 && moveTool(id,static_cast<int>(index)+(after?1:0));
+}
+void AppController::setToolStatus(const QString &id,const QString &status) {
+    m_status[id]=status; emit toolStatusChanged(id);
+    if (id==m_selected) emit statusTextChanged();
+}
+QString AppController::statusFor(const QString &id) const {
+    return m_status.value(id,runningFor(id)?QStringLiteral("运行中"):QStringLiteral("就绪"));
+}
+int AppController::usageFor(const QString &id) const {
+    return m_metadata.value(QStringLiteral("usage_count")).toObject().value(id).toInt();
+}
+bool AppController::runTool(const QString &id,const QVariantMap &values) {
+    if (!m_raw.contains(id)) return false;
+    if (id == scrcpyToolId) {
+        auto *displays = static_cast<ScrcpyDisplayController *>(m_scrcpy);
+        if (!displays || !displays->deviceAvailable()) {
+            setToolStatus(id, QStringLiteral("等待 Android 设备"));
+            return false;
+        }
+        requestProjection({displays->deviceSerial(), displays->selectedDisplayId()});
+        return true;
+    }
+    auto args=QJsonObject::fromVariantMap(values);
+    args.remove(QStringLiteral("__android_device__"));
+    const auto t=toolData(id);
+    if (t.value(QStringLiteral("uses_android_device")).toBool() && m_android) {
+        const auto serial=static_cast<AndroidController*>(m_android)->availableDeviceForTool(id);
+        if (serial.isEmpty() && t.value(QStringLiteral("requires_android_device")).toBool()) {
+            setToolStatus(id,QStringLiteral("等待 Android 设备"));
+            return false;
+        }
+        if (!serial.isEmpty()) {
+            args.insert(QStringLiteral("__android_device__"),serial);
+            for (const auto &v:m_raw.value(id).value(QStringLiteral("parameters")).toArray())
+                if (v.toObject().value(QStringLiteral("kind")).toString()==QStringLiteral("android_device"))
+                    args.insert(v.toObject().value(QStringLiteral("id")).toString(),serial);
+        }
+    }
+    auto rpc=toolArg(id); rpc.insert(QStringLiteral("values"),args);
+    const auto r=m_bridge->invoke(QStringLiteral("run_tool"),rpc);
+    if (!r.ok) { setToolStatus(id,r.errorMessage); return false; }
+    const auto decision=r.object().value(QStringLiteral("decision")).toString();
+    return decision==QStringLiteral("start") || decision==QStringLiteral("start_scrcpy") || decision==QStringLiteral("replace");
+}
+void AppController::stopTool(const QString &id) {
+    if (id.isEmpty()) return;
+    if (id == scrcpyToolId) {
+        requestProjection({});
+        return;
+    }
+    m_bridge->invokeAsync(QStringLiteral("stop_tool"),toolArg(id),this,[this,id](const RustResult &r){
+        if (!r.ok) setToolStatus(id,r.errorMessage);
+    });
+}
+bool AppController::runningFor(const QString &id) const {
+    return m_running.contains(id) || (id == scrcpyToolId && m_applyingProjection);
+}
+void AppController::updateRunningIndicators() {
+    auto running = m_running;
+    if (m_applyingProjection) running.insert(scrcpyToolId);
+    m_model->setRunningToolIds(running);
+}
+void AppController::requestProjection(ProjectionRequest request) {
+    if (m_applyingProjection) {
+        // While scrcpy exits, keep the last selection or explicit stop.
+        m_queuedProjection = request;
+        return;
+    }
+    m_applyingProjection = true;
+    updateRunningIndicators();
+    if (m_selected == scrcpyToolId) emit runningChanged();
+    dispatchProjection(request);
+}
+void AppController::dispatchProjection(ProjectionRequest request) {
+    const bool stop = request.serial.isEmpty();
+    const auto method = stop ? QStringLiteral("stop_tool") : QStringLiteral("project_scrcpy_display");
+    const auto args = stop ? toolArg(scrcpyToolId) : QJsonObject{
+        {QStringLiteral("serial"), request.serial}, {QStringLiteral("display_id"), request.displayId}};
+    m_bridge->invokeAsync(method, args, this, [this](const RustResult &result) {
+        if (m_queuedProjection) {
+            auto next = *m_queuedProjection;
+            m_queuedProjection.reset();
+            dispatchProjection(next);
+            return;
+        }
+        m_applyingProjection = false;
+        if (!result.ok) {
+            m_projectionError = result.errorMessage;
+            setToolStatus(scrcpyToolId, result.errorMessage);
+            appendConsoleMessage(result.errorMessage + QLatin1Char('\n'));
+        }
+        refreshScrcpyWindowSession();
+        updateRunningIndicators();
+        if (m_selected == scrcpyToolId) emit runningChanged();
+    });
+}
+void AppController::confirmExecutionReplacement() { const auto r=m_bridge->invoke(QStringLiteral("confirm_replacement")); if (!r.ok) setToolStatus(m_selected,r.errorMessage); }
+void AppController::cancelExecutionReplacement() { m_bridge->invoke(QStringLiteral("cancel_replacement")); }
+void AppController::appendLine(Console &c,const QString &line,bool fromRust) {
+    c.lines.push_back({line,fromRust}); c.characters+=line.size();
+    while (c.lines.size()>10000 || c.characters>200000) {
+        c.characters-=c.lines.front().text.size();
+        if (c.lines.front().fromRust) ++c.locallyEvicted;
+        c.lines.pop_front();
+    }
+}
+void AppController::loadConsole(const QString &id) {
+    if (m_console.contains(id)) return;
+    const auto r=m_bridge->invoke(QStringLiteral("get_console_snapshot"),toolArg(id));
+    if (!r.ok) return;
+    auto &c=m_console[id];
+    for (const auto &v:r.array()) {
+        const auto line=v.toObject(); appendLine(c,line.value(QStringLiteral("text")).toString()+QLatin1Char('\n'));
+        c.lastSeq=line.value(QStringLiteral("seq")).toInteger(-1);
+    }
+}
+void AppController::applyConsoleDelta(const QJsonObject &delta) {
+    const auto id=delta.value(QStringLiteral("tool_id")).toString();
+    const auto appended=delta.value(QStringLiteral("appended")).toArray();
+    if (id == scrcpyToolId) {
+        for (const auto &line : appended)
+            m_projection->observeOutput(line.toObject().value(QStringLiteral("text")).toString() + QLatin1Char('\n'));
+    }
+    if (!m_console.contains(id) && !delta.value(QStringLiteral("reset")).toBool()) {
+        loadConsole(id);
+        if (m_console.contains(id)) {
+            emit toolConsoleChanged(id); if (id.isEmpty()) emit consoleTextChanged(); return;
+        }
+    }
+    auto &c=m_console[id];
+    if (delta.value(QStringLiteral("reset")).toBool()) c=Console{};
+    if (!appended.isEmpty() && appended.last().toObject().value(QStringLiteral("seq")).toInteger(-1)<=c.lastSeq) return;
+    qsizetype trim=delta.value(QStringLiteral("trimmed_count")).toInteger();
+    const auto alreadyEvicted=qMin(trim,c.locallyEvicted);
+    trim-=alreadyEvicted; c.locallyEvicted-=alreadyEvicted;
+    // Rust trims backend lines, never a UI-only message.
+    while (trim>0 && !c.lines.empty()) {
+        const auto &line=c.lines.front();
+        if (line.fromRust) --trim;
+        c.characters-=line.text.size(); c.lines.pop_front();
+    }
+    for (const auto &v:appended) {
+        auto l=v.toObject(); const auto seq=l.value(QStringLiteral("seq")).toInteger(-1);
+        if (seq<=c.lastSeq) continue;
+        appendLine(c,l.value(QStringLiteral("text")).toString()+QLatin1Char('\n')); c.lastSeq=seq;
+    }
+    emit toolConsoleChanged(id); if (id.isEmpty()) emit consoleTextChanged();
+}
+QString AppController::consoleFor(const QString &id) const {
+    const auto it=m_console.constFind(id); if (it==m_console.cend()) return {};
+    QString result; result.reserve(it->characters);
+    for (const auto &line:it->lines) result+=line.text;
+    return result;
+}
+void AppController::clearToolConsole(const QString &id) {
+    const auto r=m_bridge->invoke(QStringLiteral("clear_console"),toolArg(id));
+    if (!r.ok) setToolStatus(id,r.errorMessage); // The Rust reset event is authoritative.
+}
+void AppController::appendConsoleMessage(const QString &text) {
+    loadConsole(QString()); appendLine(m_console[QString()],text,false);
+    emit consoleTextChanged();
+}
+void AppController::setMainWindow(QWindow *window) {
+    m_projection->setHostWindow(window);
+}
+void AppController::refreshScrcpyWindowSession() {
+    const auto result = m_bridge->invoke(QStringLiteral("scrcpy_window_session"));
+    if (!result.ok) {
+        setToolStatus(scrcpyToolId, result.errorMessage);
+        return;
+    }
+    const auto session = result.object();
+    m_projection->setSession(static_cast<quint32>(session.value(QStringLiteral("pid")).toInteger()),
+                             session.value(QStringLiteral("title")).toString());
+}
+void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bool visible) {
+    m_projection->setGeometry(QRect(x, y, width, height), visible);
+}
+bool AppController::saveCommand(QJsonObject tool,const QString &title,const QString &description,
+    const QString &kind,const QString &command,const QString &icon,const QString &mode,bool create) {
+    if (title.trimmed().isEmpty() || command.trimmed().isEmpty()) { emit commandSaveFailed(QStringLiteral("请输入脚本名称和命令")); return false; }
+    auto executor=tool.value(QStringLiteral("executor")).toObject();
+    executor.insert(QStringLiteral("kind"),kind); executor.insert(QStringLiteral("command"),command);
+    executor.insert(QStringLiteral("args"),QJsonArray{}); executor.insert(QStringLiteral("android_device_mode"),mode);
+    auto presentation=tool.value(QStringLiteral("presentation")).toObject();
+    if (!icon.isEmpty()) presentation.insert(QStringLiteral("icon"),icon);
+    const auto parsed=m_bridge->invoke(QStringLiteral("parse_parameter_templates"),{{QStringLiteral("command"),command},
+        {QStringLiteral("args"),QJsonArray{}},{QStringLiteral("existing"),tool.value(QStringLiteral("parameters")).toArray()}});
+    if (!parsed.ok) { emit commandSaveFailed(parsed.errorMessage); return false; }
+    tool.insert(QStringLiteral("title"),title.trimmed()); tool.insert(QStringLiteral("description"),description);
+    tool.insert(QStringLiteral("executor"),executor); tool.insert(QStringLiteral("presentation"),presentation);
+    tool.insert(QStringLiteral("parameters"),parsed.array());
+    const auto result=m_bridge->invoke(create?QStringLiteral("create_custom_tool"):QStringLiteral("update_custom_tool"),{{QStringLiteral("tool"),tool}});
+    if (!result.ok) { emit commandSaveFailed(result.errorMessage); return false; }
+    reloadTools(); selectTool(result.object().value(QStringLiteral("id")).toString(tool.value(QStringLiteral("id")).toString())); return true;
+}
+bool AppController::createCommand(const QString &title,const QString &description,const QString &kind,
+    const QString &command,const QString &icon,const QString &mode) {
+    QJsonObject tool{{QStringLiteral("id"),QStringLiteral("custom.")+QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {QStringLiteral("origin"),QStringLiteral("custom")},{QStringLiteral("section"),QStringLiteral("custom")}};
+    return saveCommand(tool,title,description,kind,command,icon,mode,true);
+}
+bool AppController::saveSelected(const QString &title,const QString &description,const QString &kind,
+    const QString &command,const QString &icon,const QString &mode) {
+    if (!m_raw.contains(m_selected) || running() || !selectedTool().value(QStringLiteral("editable")).toBool()) {
+        emit commandSaveFailed(QStringLiteral("当前脚本不可编辑或正在运行")); return false;
+    }
+    return saveCommand(m_raw.value(m_selected),title,description,kind,command,icon,mode,false);
+}
+bool AppController::updateDefault(const QString &toolId,const QString &parameterId,const QString &value) {
+    if (!m_raw.contains(toolId) || runningFor(toolId)) return false;
+    auto tool=m_raw.value(toolId); auto parameters=tool.value(QStringLiteral("parameters")).toArray();
+    bool found=false;
+    for (qsizetype i=0;i<parameters.size();++i) {
+        auto p=parameters.at(i).toObject();
+        if (p.value(QStringLiteral("id")).toString()==parameterId) { p.insert(QStringLiteral("default"),value); parameters[i]=p; found=true; break; }
+    }
+    if (!found) return false;
+    const auto executor=tool.value(QStringLiteral("executor")).toObject();
+    const auto parsed=m_bridge->invoke(QStringLiteral("parse_parameter_templates"),{
+        {QStringLiteral("command"),executor.value(QStringLiteral("command"))},
+        {QStringLiteral("args"),executor.value(QStringLiteral("args")).toArray()},
+        {QStringLiteral("existing"),parameters}});
+    if (!parsed.ok) { setToolStatus(toolId,parsed.errorMessage); return false; }
+    bool retained=false;
+    for (const auto &entry:parsed.array()) {
+        const auto p=entry.toObject();
+        if (p.value(QStringLiteral("id")).toString()==parameterId &&
+            p.value(QStringLiteral("default")).toVariant().toString()==value) { retained=true; break; }
+    }
+    if (!retained) {
+        setToolStatus(toolId,QStringLiteral("请在命令编辑器中修改参数模板的默认值"));
+        return false;
+    }
+    tool.insert(QStringLiteral("parameters"),parameters);
+    const auto r=m_bridge->invoke(QStringLiteral("update_custom_tool"),{{QStringLiteral("tool"),tool}});
+    if (r.ok) reloadTools(); else setToolStatus(toolId,r.errorMessage);
+    return r.ok;
+}
+bool AppController::deleteSelected() {
+    if (!isCustomScript(m_selected) || running()) return false;
+    const auto r=m_bridge->invoke(QStringLiteral("delete_custom_tool"),toolArg(m_selected));
+    if (!r.ok) { setToolStatus(m_selected,r.errorMessage); return false; }
+    reloadTools(); return true;
+}
+QString AppController::localPathFromUrl(const QString &url) const { const QUrl u(url); return u.isLocalFile()?u.toLocalFile():url; }
+QString AppController::chooseParameterFile(const QString &path) const { return QFileDialog::getOpenFileName(nullptr,QStringLiteral("选择文件"),path); }
+QString AppController::chooseParameterDirectory(const QString &path) const { return QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择文件夹"),path); }
+bool AppController::exportSelectedScriptToClipboard() {
+    const auto r=m_bridge->invoke(QStringLiteral("export_script_clipboard"),toolArg(m_selected));
+    if (r.ok) QGuiApplication::clipboard()->setText(r.stringValue());
+    else setToolStatus(m_selected,r.errorMessage);
+    return r.ok;
+}
+QVariantMap AppController::importScriptFromClipboard() {
+    cancelScriptImportReplacement();
+    const auto text=QGuiApplication::clipboard()->text();
+    const auto inspect=m_bridge->invoke(QStringLiteral("inspect_clipboard_import"),{{QStringLiteral("text"),text}});
+    if (!inspect.ok) return importError(inspect.errorMessage);
+    const auto obj=inspect.object(); const auto tool=obj.value(QStringLiteral("tool")).toObject();
+    if (obj.value(QStringLiteral("duplicate")).toBool()) {
+        m_importText=text; m_importId=tool.value(QStringLiteral("id")).toString();
+        return {{QStringLiteral("status"),QStringLiteral("duplicate")},{QStringLiteral("title"),tool.value(QStringLiteral("title")).toString()},
+            {QStringLiteral("existingTitle"),obj.value(QStringLiteral("existing_title")).toString()}};
+    }
+    return finishImport(text);
+}
+QVariantMap AppController::finishImport(const QString &text,const QString &replaceId) {
+    QJsonObject args{{QStringLiteral("text"),text}};
+    if (!replaceId.isEmpty()) args.insert(QStringLiteral("replace_id"),replaceId);
+    const auto r=m_bridge->invoke(QStringLiteral("import_script_clipboard"),args);
+    if (!r.ok) return importError(r.errorMessage);
+    reloadTools(); selectTool(r.object().value(QStringLiteral("id")).toString());
+    return {{QStringLiteral("status"),QStringLiteral("success")},{QStringLiteral("title"),r.object().value(QStringLiteral("title")).toString()}};
+}
+QVariantMap AppController::confirmScriptImportReplacement() {
+    const auto text=m_importText,id=m_importId; cancelScriptImportReplacement();
+    if (id.isEmpty()) return importError(QStringLiteral("没有待替换的脚本"));
+    return finishImport(text,id);
+}
+void AppController::cancelScriptImportReplacement() { m_importText.clear(); m_importId.clear(); }
+QString AppController::pythonEnvironmentDirectory() const {
+    const auto r=m_bridge->invoke(QStringLiteral("list_plugins"));
+    for (const auto &v:r.array()) if (v.toObject().value(QStringLiteral("kind")).toString()==QStringLiteral("python")) {
+        const auto path=v.toObject().value(QStringLiteral("resolved_path")).toString();
+        if (!path.isEmpty()) return QFileInfo(path).absolutePath();
+    }
+    return {};
+}
+bool AppController::checkSelectedPythonDependencies() {
+    const auto ex=m_raw.value(m_selected).value(QStringLiteral("executor")).toObject();
+    if (ex.value(QStringLiteral("kind")).toString()!=QStringLiteral("python")) return false;
+    auto path=ex.value(QStringLiteral("command")).toString();
+    if (QFileInfo(path).isRelative()) {
+        const auto info=m_bridge->invoke(QStringLiteral("get_app_info")).object();
+        path=QDir(info.value(QStringLiteral("scripts_dir")).toString()).filePath(path);
+    }
+    m_bridge->invokeAsync(QStringLiteral("inspect_python_script"),{{QStringLiteral("path"),path}},this,
+        [this](const RustResult &r) {
+            if (!r.ok) { emit pythonDoctorWarning(r.errorMessage); return; }
+            QStringList imports; for (const auto &v:r.array()) imports.append(v.toString());
+            emit pythonDoctorWarning(imports.isEmpty()?QStringLiteral("未发现 Python 依赖"):QStringLiteral("脚本导入的模块：")+imports.join(QStringLiteral(", ")));
+        });
+    return true;
+}
+bool AppController::installPythonDependencies(const QString &) {
+    emit pythonDependencyInstallFinished(false,QStringLiteral("当前 RPC 尚未提供 Python 依赖安装接口")); return false;
+}
+void AppController::cancelPythonDependencyInstall() { emit pythonDependencyInstallStatus(QStringLiteral("没有正在执行的安装")); }
+QString AppController::previewAndroidDetection(const QString &kind,const QString &command,const QString &mode) const {
+    if (mode==QStringLiteral("use")) return QStringLiteral("使用 Android 设备");
+    if (mode==QStringLiteral("none")) return QStringLiteral("不使用 Android 设备");
+    const auto executor=m_raw.value(m_selected).value(QStringLiteral("executor")).toObject();
+    if (executor.value(QStringLiteral("kind")).toString()==kind &&
+        executor.value(QStringLiteral("command")).toString()==command &&
+        executor.value(QStringLiteral("android_device_mode")).toString()==mode) {
+        const auto r=m_bridge->invoke(QStringLiteral("analyze_tool_adb"),toolArg(m_selected));
+        if (r.ok) {
+            const auto a=r.object();
+            if (a.value(QStringLiteral("needs_device")).toBool()) return QStringLiteral("自动检测：需要 Android 设备");
+            if (a.value(QStringLiteral("uses_adb")).toBool()) return QStringLiteral("自动检测：使用 ADB");
+            return QStringLiteral("自动检测：无需 Android 设备");
+        }
+    }
+    return QStringLiteral("自动检测（保存后由 Rust 分析）");
+}
+
+ToolSessionController::ToolSessionController(AppController *backend,const QString &id)
+    : QObject(backend),m_backend(backend),m_id(id) {
+    connect(backend,&AppController::customToolsChanged,this,[this]{ emit selectedToolDataChanged(); emit selectedToolChanged(); });
+    connect(backend,&AppController::toolConsoleChanged,this,[this](const QString &id){ if (id==m_id) emit consoleTextChanged(); });
+    connect(backend,&AppController::toolStatusChanged,this,[this](const QString &id){ if (id==m_id) { emit runningChanged(); emit statusTextChanged(); } });
+    connect(backend,&AppController::toolUsageChanged,this,[this](const QString &id){ if (id==m_id) emit usageCountChanged(); });
+}
+void ToolSessionController::attachWindow(QObject *window) { m_window=qobject_cast<QWindow*>(window); }
+void ToolSessionController::placeWindow(const QString &) {
+    if (!m_window) return;
+    auto *screen=QGuiApplication::screenAt(QCursor::pos());
+    if (!screen) screen=m_window->screen();
+    if (!screen) return;
+    m_window->setScreen(screen);
+    const auto area=screen->availableGeometry();
+    m_window->setPosition(area.center()-QPoint(m_window->width()/2,m_window->height()/2));
+}
+void ToolSessionController::placeZioCard(const QRectF &source,const QRectF &dock) {
+    if (!m_window) return;
+    auto *screen=QGuiApplication::screenAt(source.center().toPoint());
+    if (!screen) screen=m_window->screen();
+    if (!screen) return;
+    m_window->setScreen(screen); const auto area=screen->availableGeometry();
+    const int x=qBound(area.left(),qRound(source.center().x()-m_window->width()/2.0),qMax(area.left(),area.right()-m_window->width()+1));
+    const int y=qBound(area.top(),qRound((dock.isEmpty()?source.top():dock.top())-m_window->height()-16),qMax(area.top(),area.bottom()-m_window->height()+1));
+    m_window->setPosition(x,y);
+}
+QVariantMap ToolSessionController::prepareCardFlight(const QRectF &source,bool preserve,const QString &layout,const QRectF &dock) {
+    if (layout==QStringLiteral("zio")) placeZioCard(source,dock); else placeWindow(layout);
+    return prepareCardReturn(source,preserve,layout);
+}
+QVariantMap ToolSessionController::prepareCardReturn(const QRectF &source,bool preserve,const QString &layout) {
+    if (!m_window || !m_window->screen() || source.isEmpty()) return {};
+    const QRect area=m_window->screen()->availableGeometry(); const QRect target=m_window->geometry();
+    preserve=preserve && layout!=QStringLiteral("zio");
+    const QRectF origin=preserve?source:source.intersected(QRectF(area));
+    if (origin.isEmpty()) return {};
+    QRect bounds=origin.toAlignedRect().united(target).adjusted(-64,-64,64,64);
+    if (!preserve) bounds=bounds.intersected(area);
+    return {{QStringLiteral("x"),bounds.x()},{QStringLiteral("y"),bounds.y()},{QStringLiteral("width"),bounds.width()},
+        {QStringLiteral("height"),bounds.height()},{QStringLiteral("sourceX"),origin.x()-bounds.x()},
+        {QStringLiteral("sourceY"),origin.y()-bounds.y()},{QStringLiteral("sourceWidth"),origin.width()},
+        {QStringLiteral("sourceHeight"),origin.height()},{QStringLiteral("targetX"),target.x()-bounds.x()},
+        {QStringLiteral("targetY"),target.y()-bounds.y()},{QStringLiteral("targetWidth"),target.width()},
+        {QStringLiteral("targetHeight"),target.height()},{QStringLiteral("preserveSource"),preserve},
+        {QStringLiteral("screenLeft"),area.x()},{QStringLiteral("screenTop"),area.y()},
+        {QStringLiteral("screenRight"),area.x()+area.width()},{QStringLiteral("screenBottom"),area.y()+area.height()},
+        {QStringLiteral("layout"),layout}};
+}
+void ToolSessionController::moveCard(qreal x,qreal y,const QRectF &pack,const QRectF &opening) {
+    if (!m_window) return;
+    const QPoint position(qRound(x),qRound(y)); m_window->setPosition(position);
+    QRegion mask(QRect(QPoint(),m_window->size()));
+    mask-=QRegion(pack.toAlignedRect().translated(-position));
+    mask+=QRegion(opening.toAlignedRect().translated(-position)).intersected(QRegion(QRect(QPoint(),m_window->size())));
+    m_window->setMask(mask);
+}
+void ToolSessionController::setCardFlightLayer(bool flying) {
+    if (m_window && !flying) m_window->setMask(QRegion());
+}
+
+
+
+
+

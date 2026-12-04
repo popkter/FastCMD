@@ -1,7 +1,6 @@
-//! Automated architectural fitness tests for PopToolProjectV2 (Rust + Tauri v2).
+//! Architectural fitness tests for the Rust services behind the Qt shell.
 //!
-//! Enforces strict crate dependency DAG, zero `std::process::exit` in library crates,
-//! zero global mutable path singletons, and modular file budgets.
+//! Check dependency direction, library error handling and immutable paths.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -38,13 +37,13 @@ fn domain_crate_has_zero_runtime_or_outer_dependencies() -> io::Result<()> {
     let manifest = fs::read_to_string(workspace_root().join("crates/poptools-domain/Cargo.toml"))?;
     let forbidden = [
         "tokio",
-        "tauri",
         "reqwest",
         "portable-pty",
         "windows",
         "poptools-platform",
         "poptools-infra",
         "poptools-app",
+        "poptools-ffi",
     ];
     for dep in forbidden {
         assert!(
@@ -56,15 +55,22 @@ fn domain_crate_has_zero_runtime_or_outer_dependencies() -> io::Result<()> {
 }
 
 #[test]
-fn platform_and_infra_do_not_depend_on_app_or_tauri() -> io::Result<()> {
-    for crate_name in ["poptools-platform", "poptools-infra"] {
+fn backend_crates_do_not_depend_on_outer_layers() -> io::Result<()> {
+    for (crate_name, forbidden) in [
+        (
+            "poptools-platform",
+            &["poptools-infra", "poptools-app", "poptools-ffi"][..],
+        ),
+        ("poptools-infra", &["poptools-app", "poptools-ffi"][..]),
+        ("poptools-app", &["poptools-ffi"][..]),
+    ] {
         let manifest = fs::read_to_string(
             workspace_root()
                 .join("crates")
                 .join(crate_name)
                 .join("Cargo.toml"),
         )?;
-        for dep in ["poptools-app", "tauri"] {
+        for &dep in forbidden {
             assert!(
                 !manifest.contains(dep),
                 "{crate_name} Cargo.toml must not depend on `{dep}`"
@@ -75,15 +81,10 @@ fn platform_and_infra_do_not_depend_on_app_or_tauri() -> io::Result<()> {
 }
 
 #[test]
-fn app_crate_does_not_depend_on_tauri() -> io::Result<()> {
-    let manifest = fs::read_to_string(workspace_root().join("crates/poptools-app/Cargo.toml"))?;
-    assert!(
-        !manifest.contains("tauri"),
-        "poptools-app must remain independent of Tauri UI crate"
-    );
+fn app_services_do_not_unwrap_errors() -> io::Result<()> {
     for file in collect_rs_files(&workspace_root().join("crates/poptools-app/src")) {
         let source = fs::read_to_string(&file)?;
-        for forbidden in ["tauri::", "extern crate tauri", ".unwrap()", ".expect("] {
+        for forbidden in [".unwrap()", ".expect("] {
             assert!(
                 !source.contains(forbidden),
                 "{} contains {forbidden}",

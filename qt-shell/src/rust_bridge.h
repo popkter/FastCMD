@@ -8,7 +8,9 @@
 #include <QObject>
 #include <QString>
 
+#include <atomic>
 #include <functional>
+#include <shared_mutex>
 
 #include "poptools_ffi.h"
 
@@ -54,5 +56,7 @@ signals:
 
 private:
     static void handleEventCallback(void *userData, const char *eventJson);
+    mutable std::shared_mutex m_handleMutex;
+    std::atomic<bool> m_shuttingDown{false};
     PopToolsHandle *m_handle = nullptr;
 };

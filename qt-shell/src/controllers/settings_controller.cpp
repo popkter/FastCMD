@@ -1,0 +1,156 @@
+#include "settings_controller.h"
+#include "plugin_controller.h"
+#include "../rust_bridge.h"
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QStyleHints>
+#include <QUrl>
+
+SettingsController::SettingsController(RustBridge *bridge,PluginController *pluginController,QObject *parent)
+    : QObject(parent),m_bridge(bridge),m_plugin(pluginController) {
+    m_config=bridge->invoke(QStringLiteral("get_config")).object();
+    m_info=bridge->invoke(QStringLiteral("get_app_info")).object();
+    const auto guide=bridge->invoke(QStringLiteral("get_user_guide"));
+    m_guide=guide.value.isArray()?guide.value.toVariant().toList():
+        guide.object().value(QStringLiteral("sections")).toVariant().toList();
+    refreshThemeCatalog();
+    if (m_plugin) connect(m_plugin,&PluginController::changed,this,&SettingsController::pluginsChanged);
+    if (auto *hints=QGuiApplication::styleHints()) connect(hints,&QStyleHints::colorSchemeChanged,this,[this]{
+        if (themeMode()==QStringLiteral("system")) { emit darkThemeChanged(); emit themeChanged(); }
+    });
+}
+QObject *SettingsController::pluginManager() const { return m_plugin; }
+QJsonValue SettingsController::field(const QString &section,const QString &key) const { return m_config.value(section).toObject().value(key); }
+int SettingsController::customScriptConcurrency() const { return field(QStringLiteral("execution"),QStringLiteral("custom_script_concurrency")).toInt(2); }
+QString SettingsController::themeMode() const { return field(QStringLiteral("appearance"),QStringLiteral("theme_mode")).toString(QStringLiteral("system")); }
+QString SettingsController::themeStyle() const { return field(QStringLiteral("appearance"),QStringLiteral("theme_style")).toString(QStringLiteral("material3")); }
+bool SettingsController::terminalEnabled() const { return field(QStringLiteral("terminal"),QStringLiteral("enabled")).toBool(); }
+bool SettingsController::floatingLauncherEnabled() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("enabled")).toBool(true); }
+QString SettingsController::floatingLauncherStyle() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("style")).toString(QStringLiteral("default")); }
+bool SettingsController::userGuideSeen() const { return field(QStringLiteral("appearance"),QStringLiteral("user_guide_seen")).toBool(); }
+bool SettingsController::darkTheme() const {
+    return themeMode()==QStringLiteral("dark") ||
+        (themeMode()==QStringLiteral("system") && QGuiApplication::styleHints()->colorScheme()==Qt::ColorScheme::Dark);
+}
+void SettingsController::setStatus(const QString &status) {
+    if (m_status==status) return; m_status=status; emit configurationStatusChanged();
+}
+void SettingsController::applyConfig(const QJsonObject &config) {
+    const auto oldMode=themeMode(),oldStyle=themeStyle(),oldLauncherStyle=floatingLauncherStyle();
+    const bool oldDark=darkTheme(),oldTerminal=terminalEnabled(),oldLauncher=floatingLauncherEnabled(),oldGuide=userGuideSeen();
+    const int oldConcurrency=customScriptConcurrency();
+    m_config=config;
+    if (oldMode!=themeMode() || oldStyle!=themeStyle()) emit themeChanged();
+    if (oldStyle!=themeStyle()) emit themeStyleChanged();
+    if (oldDark!=darkTheme()) emit darkThemeChanged();
+    if (oldTerminal!=terminalEnabled()) emit terminalEnabledChanged();
+    if (oldLauncher!=floatingLauncherEnabled()) emit floatingLauncherEnabledChanged();
+    if (oldLauncherStyle!=floatingLauncherStyle()) emit floatingLauncherStyleChanged();
+    if (oldGuide!=userGuideSeen()) emit userGuideSeenChanged();
+    if (oldConcurrency!=customScriptConcurrency()) emit customScriptConcurrencyChanged();
+}
+bool SettingsController::saveFields(const QString &section,const QJsonObject &fields) {
+    const auto latest=m_bridge->invoke(QStringLiteral("get_config"));
+    if (!latest.ok) { setStatus(latest.errorMessage); return false; }
+    auto config=latest.object(); auto part=config.value(section).toObject();
+    for (auto it=fields.constBegin();it!=fields.constEnd();++it) part.insert(it.key(),it.value());
+    config.insert(section,part);
+    const auto result=m_bridge->invoke(QStringLiteral("save_config"),{{QStringLiteral("config"),config}});
+    if (!result.ok) { setStatus(result.errorMessage); return false; }
+    const auto loaded=m_bridge->invoke(QStringLiteral("get_config"));
+    applyConfig(loaded.ok?loaded.object():config);
+    return true;
+}
+bool SettingsController::saveThemeMode(const QString &mode) {
+    if (mode!=QStringLiteral("system") && mode!=QStringLiteral("light") && mode!=QStringLiteral("dark")) return false;
+    return saveFields(QStringLiteral("appearance"),{{QStringLiteral("theme_mode"),mode}});
+}
+bool SettingsController::saveThemeStyle(const QString &style) {
+    if (themeConfigJson(style).isEmpty()) return false;
+    return saveFields(QStringLiteral("appearance"),{{QStringLiteral("theme_style"),style}});
+}
+bool SettingsController::saveTerminalEnabled(bool enabled) { return saveFields(QStringLiteral("terminal"),{{QStringLiteral("enabled"),enabled}}); }
+bool SettingsController::saveFloatingLauncherStyle(const QString &style) {
+    if (style==QStringLiteral("off")) return saveFloatingLauncherEnabled(false);
+    if (style!=QStringLiteral("default") && style!=QStringLiteral("decade") && style!=QStringLiteral("zio")) return false;
+    return saveFields(QStringLiteral("floating_launcher"),{{QStringLiteral("style"),style},{QStringLiteral("enabled"),true}});
+}
+bool SettingsController::saveFloatingLauncherEnabled(bool enabled) { return saveFields(QStringLiteral("floating_launcher"),{{QStringLiteral("enabled"),enabled}}); }
+bool SettingsController::saveCustomScriptConcurrency(int value) {
+    if (value<1 || value>5) return false;
+    return saveFields(QStringLiteral("execution"),{{QStringLiteral("custom_script_concurrency"),value}});
+}
+void SettingsController::markUserGuideSeen() { saveFields(QStringLiteral("appearance"),{{QStringLiteral("user_guide_seen"),true}}); }
+bool SettingsController::refreshThemeCatalog() {
+    const auto result=m_bridge->invoke(QStringLiteral("list_themes"));
+    if (!result.ok) { setStatus(result.errorMessage); return false; }
+    const auto themes=result.value.toVariant().toList();
+    if (m_themes!=themes) { m_themes=themes; emit themeStylesChanged(); emit themeChanged(); }
+    return true;
+}
+QString SettingsController::themeConfigJson(const QString &style) const {
+    const auto r=m_bridge->invoke(QStringLiteral("get_theme_config"),{{QStringLiteral("theme_id"),style}});
+    return r.ok && r.value.isObject()?QString::fromUtf8(QJsonDocument(r.object()).toJson(QJsonDocument::Compact)):QString();
+}
+QVariantList SettingsController::runtimePlugins() const { return m_plugin?m_plugin->plugins():QVariantList{}; }
+QString SettingsController::pythonExecutable() const {
+    for (const auto &v:runtimePlugins()) if (v.toMap().value(QStringLiteral("id")).toString()==QStringLiteral("python"))
+        return v.toMap().value(QStringLiteral("path")).toString();
+    return {};
+}
+QString SettingsController::pythonEnvironmentStatus() const {
+    for (const auto &v:runtimePlugins()) if (v.toMap().value(QStringLiteral("id")).toString()==QStringLiteral("python"))
+        return v.toMap().value(QStringLiteral("status")).toString();
+    return {};
+}
+bool SettingsController::openConfigurationDirectory() {
+    const auto path=configurationDirectory();
+    const bool opened=!path.isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    setStatus(opened?QStringLiteral("已打开配置目录"):QStringLiteral("无法打开配置目录")); return opened;
+}
+bool SettingsController::openRuntimeDirectory(const QString &name) {
+    for (const auto &v:runtimePlugins()) {
+        const auto p=v.toMap(); if (p.value(QStringLiteral("name")).toString()!=name || !p.value(QStringLiteral("available")).toBool()) continue;
+        const QFileInfo info(p.value(QStringLiteral("path")).toString());
+        return QDesktopServices::openUrl(QUrl::fromLocalFile(info.isDir()?info.absoluteFilePath():info.absolutePath()));
+    }
+    return false;
+}
+bool SettingsController::importConfiguration() {
+    const auto path=QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择配置备份目录"),QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    if (path.isEmpty()) return false;
+    const auto r=m_bridge->invoke(QStringLiteral("import_workspace_backup"),{{QStringLiteral("source"),path}});
+    if (!r.ok) { setStatus(r.errorMessage); return false; }
+    const auto config=m_bridge->invoke(QStringLiteral("get_config"));
+    if (config.ok) applyConfig(config.object());
+    if (m_plugin) m_plugin->refresh();
+    setStatus(QStringLiteral("配置导入成功")); emit consoleMessage(configurationStatus()+QLatin1Char('\n')); emit scriptsImported(); return true;
+}
+bool SettingsController::exportConfiguration() {
+    const auto path=QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择备份目标目录"),QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    if (path.isEmpty()) return false;
+    const auto r=m_bridge->invoke(QStringLiteral("export_workspace_backup"),{{QStringLiteral("target"),path}});
+    if (!r.ok) { setStatus(r.errorMessage); return false; }
+    setStatus(QStringLiteral("配置已导出到：")+path); emit consoleMessage(configurationStatus()+QLatin1Char('\n')); return true;
+}
+bool SettingsController::restartApplication() {
+    auto args=QCoreApplication::arguments(); if (!args.isEmpty()) args.removeFirst();
+    if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),args)) { setStatus(QStringLiteral("应用重启失败")); return false; }
+    QCoreApplication::quit(); return true;
+}
+void SettingsController::copyGuideText(const QString &text) { QGuiApplication::clipboard()->setText(text); }
+QString SettingsController::chooseGuidePath(const QString &kind) const {
+    return kind==QStringLiteral("directory")?QFileDialog::getExistingDirectory(nullptr,QStringLiteral("选择文件夹")):
+        QFileDialog::getOpenFileName(nullptr,QStringLiteral("选择文件"));
+}
+QVariantMap SettingsController::previewGuideTemplate(const QString &text,const QVariantMap &) const {
+    const auto r=m_bridge->invoke(QStringLiteral("parse_parameter_templates"),{{QStringLiteral("command"),text}});
+    return {{QStringLiteral("parameters"),r.ok?r.value.toVariant():QVariant(QVariantList{})},
+        {QStringLiteral("result"),QString()},{QStringLiteral("error"),r.ok?QStringLiteral("当前 RPC 尚未提供模板渲染接口"):r.errorMessage}};
+}
+

@@ -1,0 +1,227 @@
+#pragma once
+#include "tool_list_model.h"
+#include <QHash>
+#include <QJsonObject>
+#include <QPointer>
+#include <QRectF>
+#include <QStringList>
+#include <deque>
+#include <optional>
+
+class RustBridge;
+class AndroidController;
+class ScrcpyDisplayController;
+class ScrcpyWindowHost;
+class QWindow;
+
+class AppController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(ToolListModel* toolsModel READ toolsModel CONSTANT)
+    Q_PROPERTY(bool toolsReady READ toolsReady CONSTANT)
+    Q_PROPERTY(QString section READ section NOTIFY sectionChanged)
+    Q_PROPERTY(QString sectionTitle READ sectionTitle NOTIFY sectionTitleChanged)
+    Q_PROPERTY(QVariantMap selectedTool READ selectedTool NOTIFY selectedToolDataChanged)
+    Q_PROPERTY(QString consoleText READ consoleText NOTIFY consoleTextChanged)
+    Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+    Q_PROPERTY(QString pythonEnvironmentDirectory READ pythonEnvironmentDirectory NOTIFY toolsChanged)
+    Q_PROPERTY(QString toolSortMode READ toolSortMode NOTIFY toolSortModeChanged)
+    Q_PROPERTY(QString toolSortModeLabel READ toolSortModeLabel NOTIFY toolSortModeChanged)
+    Q_PROPERTY(QVariantList recentTools READ recentTools NOTIFY recentToolsChanged)
+    Q_PROPERTY(QString customScriptSearchQuery READ customScriptSearchQuery NOTIFY toolSearchQueryChanged)
+    Q_PROPERTY(QString presetSearchQuery READ presetSearchQuery NOTIFY toolSearchQueryChanged)
+    Q_PROPERTY(QObject* scrcpyDisplays READ scrcpyDisplays CONSTANT)
+    Q_PROPERTY(QStringList openCardIds READ openCardIds NOTIFY openCardIdsChanged)
+public:
+    explicit AppController(RustBridge *bridge, AndroidController *androidController,
+        ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);
+    ToolListModel *toolsModel() const { return m_model; }
+    bool toolsReady() const { return m_ready; }
+    QString section() const { return m_section; }
+    QString sectionTitle() const;
+    QVariantMap selectedTool() const { return toolData(m_selected); }
+    QString consoleText() const { return consoleFor(QString()); }
+    bool running() const { return runningFor(m_selected); }
+    QString statusText() const { return statusFor(m_selected); }
+    QString pythonEnvironmentDirectory() const;
+    QString toolSortMode() const { return m_sort; }
+    QString toolSortModeLabel() const;
+    QVariantList recentTools() const { return recentMenuItems(); }
+    QString customScriptSearchQuery() const { return m_queries.value(QStringLiteral("custom")); }
+    QString presetSearchQuery() const { return m_queries.value(QStringLiteral("preset")); }
+    QObject *scrcpyDisplays() const { return m_scrcpy; }
+    QStringList openCardIds() const { return m_cards.values(); }
+    Q_INVOKABLE void navigate(const QString &section);
+    Q_INVOKABLE void selectTool(const QString &toolId);
+    Q_INVOKABLE void clearToolSelection();
+    Q_INVOKABLE void reloadTools();
+    Q_INVOKABLE void reloadImportedScripts() { reloadTools(); }
+    Q_INVOKABLE QVariantList presetMenuItems() const;
+    Q_INVOKABLE QVariantList recentMenuItems() const;
+    Q_INVOKABLE void setCardOpen(const QString &toolId, bool open);
+    Q_INVOKABLE bool isCustomScript(const QString &id) const;
+    Q_INVOKABLE QObject *createToolSession(const QString &toolId);
+    Q_INVOKABLE void openRecentToolFromTray(const QString &id);
+    Q_INVOKABLE void openPresetToolFromTray(const QString &id);
+    Q_INVOKABLE bool setToolSortMode(const QString &mode);
+    Q_INVOKABLE void setToolSearchQuery(const QString &query) { setSectionSearchQuery(m_section, query); }
+    Q_INVOKABLE void setSectionSearchQuery(const QString &section, const QString &query);
+    Q_INVOKABLE bool moveTool(const QString &id, int index);
+    Q_INVOKABLE bool moveToolRelative(const QString &id, const QString &anchor, bool after);
+    Q_INVOKABLE bool runSelected(const QVariantMap &values) { return runTool(m_selected, values); }
+    Q_INVOKABLE void stopExecution() { stopTool(m_selected); }
+    Q_INVOKABLE void clearConsole() { clearToolConsole(QString()); }
+    Q_INVOKABLE void appendConsoleMessage(const QString &text);
+    Q_INVOKABLE void updateScrcpyGeometry(int x, int y, int width, int height, bool visible);
+    Q_INVOKABLE bool saveSelected(const QString &title, const QString &description, const QString &kind,
+        const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
+    Q_INVOKABLE bool createCommand(const QString &title, const QString &description, const QString &kind,
+        const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
+    Q_INVOKABLE bool setParameterDefault(const QString &id, const QString &value) { return updateDefault(m_selected,id,value); }
+    Q_INVOKABLE QString localPathFromUrl(const QString &url) const;
+    Q_INVOKABLE QString chooseParameterFile(const QString &path) const;
+    Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const;
+    Q_INVOKABLE bool exportSelectedScriptToClipboard();
+    Q_INVOKABLE QVariantMap importScriptFromClipboard();
+    Q_INVOKABLE QVariantMap confirmScriptImportReplacement();
+    Q_INVOKABLE void cancelScriptImportReplacement();
+    Q_INVOKABLE bool checkSelectedPythonDependencies();
+    Q_INVOKABLE bool installPythonDependencies(const QString &packages);
+    Q_INVOKABLE void cancelPythonDependencyInstall();
+    Q_INVOKABLE bool deleteSelected();
+    Q_INVOKABLE QString previewAndroidDetection(const QString &kind, const QString &command, const QString &mode) const;
+    Q_INVOKABLE void confirmExecutionReplacement();
+    Q_INVOKABLE void cancelExecutionReplacement();
+    QVariantMap toolData(const QString &id) const;
+    QString consoleFor(const QString &id) const;
+    QString statusFor(const QString &id) const;
+    bool runningFor(const QString &id) const;
+    int usageFor(const QString &id) const;
+    bool runTool(const QString &id, const QVariantMap &values);
+    void setMainWindow(QWindow *window);
+    void stopTool(const QString &id);
+    void clearToolConsole(const QString &id);
+    bool updateDefault(const QString &toolId, const QString &parameterId, const QString &value);
+signals:
+    void toolsChanged();
+    void recentToolsChanged();
+    void selectedToolChanged();
+    void selectedToolDataChanged();
+    void sectionChanged();
+    void sectionTitleChanged();
+    void toolSearchQueryChanged();
+    void consoleTextChanged();
+    void runningChanged();
+    void statusTextChanged();
+    void toolSortModeChanged();
+    void customToolsChanged();
+    void openCardIdsChanged();
+    void pythonDoctorWarning(const QString &message);
+    void pythonDoctorInstallSuggestion(const QString &packages);
+    void pythonDependencyInstallFinished(bool success, const QString &message);
+    void pythonDependencyInstallStatus(const QString &message);
+    void executionCapacityRequested(const QString &victimTitle, const QString &requestedTitle);
+    void recentToolDialogRequested(const QString &toolId);
+    void toolConsoleChanged(const QString &toolId);
+    void toolStatusChanged(const QString &toolId);
+    void toolUsageChanged(const QString &toolId);
+    void commandSaveFailed(const QString &message);
+private:
+    struct Console {
+        struct Line { QString text; bool fromRust; };
+        std::deque<Line> lines;
+        qsizetype characters = 0;
+        qint64 lastSeq = -1;
+        qsizetype locallyEvicted = 0;
+    };
+    void refreshModel();
+    void loadConsole(const QString &id);
+    void applyConsoleDelta(const QJsonObject &delta);
+    void appendLine(Console &console, const QString &line, bool fromRust = true);
+    void selectionChanged();
+    void setToolStatus(const QString &id, const QString &status);
+    bool saveCommand(QJsonObject tool, const QString &title, const QString &description, const QString &kind,
+        const QString &command, const QString &icon, const QString &mode, bool create);
+    QVariantMap finishImport(const QString &text, const QString &replaceId = {});
+    void refreshMetadata();
+    void refreshCards();
+    void refreshScrcpyWindowSession();
+    struct ProjectionRequest {
+        QString serial;  // Empty for an explicit stop.
+        int displayId = 0;
+    };
+    void requestProjection(ProjectionRequest request);
+    void dispatchProjection(ProjectionRequest request);
+    void updateRunningIndicators();
+    RustBridge *m_bridge;
+    QObject *m_android;
+    QObject *m_scrcpy;
+    ScrcpyWindowHost *m_projection;
+    QString m_projectionError;
+    ToolListModel *m_model;
+    QVariantList m_tools;
+    QHash<QString,QVariantMap> m_data;
+    QHash<QString,QJsonObject> m_raw;
+    QHash<QString,QString> m_queries, m_selections, m_status;
+    QHash<QString,Console> m_console;
+    QSet<QString> m_running, m_cards;
+    QJsonObject m_metadata;
+    QString m_section = QStringLiteral("custom"), m_selected, m_sort = QStringLiteral("added_time");
+    QString m_importText, m_importId;
+    bool m_ready = false;
+    bool m_applyingProjection = false;
+    std::optional<ProjectionRequest> m_queuedProjection;
+};
+
+class ToolSessionController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString toolId READ toolId CONSTANT)
+    Q_PROPERTY(QVariantMap selectedTool READ selectedTool NOTIFY selectedToolDataChanged)
+    Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+    Q_PROPERTY(QString consoleText READ consoleText NOTIFY consoleTextChanged)
+    Q_PROPERTY(int usageCount READ usageCount NOTIFY usageCountChanged)
+    Q_PROPERTY(QObject* scrcpyDisplays READ scrcpyDisplays CONSTANT)
+public:
+    explicit ToolSessionController(AppController *backend, const QString &id);
+    QString toolId() const { return m_id; }
+    QVariantMap selectedTool() const { return m_backend->toolData(m_id); }
+    bool running() const { return m_backend->runningFor(m_id); }
+    QString statusText() const { return m_backend->statusFor(m_id); }
+    QString consoleText() const { return m_backend->consoleFor(m_id); }
+    int usageCount() const { return m_backend->usageFor(m_id); }
+    QObject *scrcpyDisplays() const { return m_backend->scrcpyDisplays(); }
+    Q_INVOKABLE bool runSelected(const QVariantMap &values) { return m_backend->runTool(m_id, values); }
+    Q_INVOKABLE void stopExecution() { m_backend->stopTool(m_id); }
+    Q_INVOKABLE void clearConsole() { m_backend->clearToolConsole(m_id); }
+    Q_INVOKABLE bool setParameterDefault(const QString &id,const QString &value) { return m_backend->updateDefault(m_id,id,value); }
+    Q_INVOKABLE QString localPathFromUrl(const QString &url) const { return m_backend->localPathFromUrl(url); }
+    Q_INVOKABLE QString chooseParameterFile(const QString &path) const { return m_backend->chooseParameterFile(path); }
+    Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const { return m_backend->chooseParameterDirectory(path); }
+    Q_INVOKABLE void updateScrcpyGeometry(int x,int y,int w,int h,bool visible) { m_backend->updateScrcpyGeometry(x,y,w,h,visible); }
+    Q_INVOKABLE void attachWindow(QObject *window);
+    Q_INVOKABLE void placeWindow(const QString &layout = QStringLiteral("standard"));
+    Q_INVOKABLE QVariantMap prepareCardFlight(const QRectF &source, bool preserve = false,
+        const QString &layout = QStringLiteral("decade"), const QRectF &dock = QRectF());
+    Q_INVOKABLE QVariantMap prepareCardReturn(const QRectF &source, bool preserve = false,
+        const QString &layout = QStringLiteral("decade"));
+    Q_INVOKABLE void placeZioCard(const QRectF &source, const QRectF &dock = QRectF());
+    Q_INVOKABLE void moveCard(qreal x,qreal y,const QRectF &pack,const QRectF &opening);
+    Q_INVOKABLE void setCardFlightLayer(bool flying);
+    Q_INVOKABLE void dispose() { deleteLater(); }
+signals:
+    void selectedToolChanged();
+    void selectedToolDataChanged();
+    void runningChanged();
+    void statusTextChanged();
+    void consoleTextChanged();
+    void usageCountChanged();
+private:
+    AppController *m_backend;
+    QString m_id;
+    QPointer<QWindow> m_window;
+};
+
+
+
+

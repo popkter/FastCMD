@@ -4,15 +4,15 @@
 **/*.rs.bk
 *.pdb
 
-# Node / Frontend
-node_modules/
-frontend/dist/
-frontend/.vite/
+# Distribution
 dist/
 *.local
 
-# Tauri generated
-src-tauri/gen/
+# Qt generated
+qt-shell/build/
+/build/
+qt-shell/tests/runtime-audit/
+qt-shell/tests/terminal-close-before.txt
 
 # OS / Editor
 .DS_Store

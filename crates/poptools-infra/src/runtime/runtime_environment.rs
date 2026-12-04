@@ -70,7 +70,7 @@ impl Executable {
 }
 
 /// Remove the Windows extended-length (`\\?\`) prefix produced by `fs::canonicalize`.
-/// WebView2 asset URLs, FFmpeg, and some CLI wrappers reject verbatim paths.
+/// FFmpeg and some CLI wrappers reject verbatim paths.
 pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {

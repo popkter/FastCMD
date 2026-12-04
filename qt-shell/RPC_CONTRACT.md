@@ -38,11 +38,17 @@ Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", re
 - `run_tool`: `{ "tool_id": string, "values": object }` -> `CapacityDecision` (`{"decision":"start"}` | `{"decision":"start_scrcpy"}` | `{"decision":"already_running"}` | `{"decision":"replacement_pending"}` | `{"decision":"replace","victim_id":string}`)
 - `stop_tool`: `{ "tool_id": string }` -> `bool`
 - `running_tools`: `{}` -> `string[]`
+- `project_scrcpy_display` accepts `{"serial": string, "display_id": number}` and returns `null` on success. The serial must identify a device and the display ID must be an integer from 0 to 2147483647. This starts the projection preset when idle, reuses the same device and display, or waits for its old process to exit before starting the selected target.
+- `scrcpy_window_session` returns `{"pid": number, "title": string}` for the active Windows embedded projection, or `null`. Pass `{}` and refresh after projection execution state changes.
+- `stop_scrcpy_window_session` accepts `{"pid": number, "title": string}` and returns true when it stops that exact launch. Stale window notifications return false.
 - `confirm_replacement`: `{}` -> `CapacityDecision`
 - `cancel_replacement`: `{}` -> `bool`
 - `get_console_snapshot`: `{ "tool_id": string }` -> `ConsoleLine[]`
 - `clear_console`: `{ "tool_id": string }` -> `ConsoleDelta`
 - `parse_parameter_templates`: `{ "command": string, "args"?: string[], "existing"?: ParameterDefinition[] }` -> `ParameterDefinition[]`
+- `save_parameter_defaults`: `{ "tool_id": string, "values": object }` -> `ToolDefinition` (rewrites embedded template defaults via `poptools_domain::rewrite_parameter_defaults` and persists updated custom tool)
+- `analyze_command_adb`: `{ "kind": string, "command": string, "args"?: string[], "android_device_mode"?: string }` -> `{ "uses_adb": bool, "needs_device": bool, "explicit_target": bool }` (live static ADB analysis for unsaved command drafts in CommandEditorDialog)
+- `render_parameter_template`: `{ "command": string, "args"?: string[], "values"?: object }` -> `{ "parameters": ParameterDefinition[], "result": string, "error": string|null }` (interactive Help guide parameter template preview)
 
 ### 2. Settings, Themes, Plugins, Python Doctor, Backup, Updater & App Info
 - `get_config`: `{}` -> `AppConfigSchema`
@@ -50,13 +56,22 @@ Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", re
 - `list_themes`: `{}` -> `ThemeSummary[]` (`[{ id, name }]`)
 - `get_theme_config`: `{ "theme_id": string }` -> `object | null`
 - `list_plugins`: `{}` -> `[{ "kind": "python"|"android"|"powershell", "record": PluginInstallRecord|null, "resolved_path": string|null, "available": bool }]`
-- `install_plugin`: `{ "kind": "python"|"android"|"powershell", "package": PluginPackage, "archive"?: string }` -> `PluginInstallRecord`
+- `plugin_latest_package`: `{ "kind": "python"|"android"|"powershell" }` -> `PluginPackage` (discovers latest remote release package matching V1)
+- `install_plugin`: `{ "kind": "python"|"android"|"powershell", "package"?: PluginPackage, "archive"?: string }` -> `PluginInstallRecord` (auto-discovers latest package if `package` omitted; emits `plugin_state_changed` progress events and supports cancellation)
+- `plugin_cancel_install`: `{ "kind": "python"|"android"|"powershell" }` -> `bool` (cancels active plugin installation)
 - `uninstall_plugin`: `{ "kind": "python"|"android"|"powershell" }` -> `null`
+- `android_stop_services`: `{}` -> `null` (runs `adb kill-server` and stops background Android/scrcpy services)
 - `probe_runtime`: `{ "kind": "python"|"adb"|"scrcpy"|"powershell"|"bash"|"ffmpeg"|"ffprobe" }` -> `string`
 - `inspect_python_script`: `{ "path": string }` -> `string[]`
+- `python_doctor_check`: `{ "path"?: string, "source"?: string }` -> `{ "imports": string[], "missing": string[], "interpreter": string|null, "error": string|null }` (parses imports and probes active Python interpreter for actual missing packages)
+- `python_install_dependencies`: `{ "packages": string[] }` -> `null` (runs `pip install` via active Python interpreter, emits `plugin_state_changed` status events, supports cancellation)
+- `python_cancel_install`: `{}` -> `bool` (cancels active Python dependency installation)
 - `export_workspace_backup`: `{ "target": string }` -> `null`
 - `import_workspace_backup`: `{ "source": string }` -> `string` (backup dir path)
 - `check_for_updates`: `{ "prereleases"?: bool }` -> `UpdateRelease | null`
+- `update_download`: `{ "release": UpdateRelease }` -> `string` (downloads release archive/installer with streaming `update_state_changed` progress & SHA-256 verification if digest provided, returns local path)
+- `update_cancel_download`: `{}` -> `bool` (cancels active update download)
+- `update_install_and_restart`: `{}` -> `bool` (launches downloaded installer / schedules apply script for restart)
 - `get_app_info`: `{}` -> `{ "product_name": string, "version": string, "data_dir": string, "resources_dir": string, "scripts_dir": string }`
 - `get_user_guide`: `{}` -> `object`
 
@@ -80,6 +95,7 @@ Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", re
 - `list_presets`: `{}` -> `PresetDescriptor[]`
 - `android_list_devices`: `{}` -> `AdbDevice[]`
 - `android_list_displays`: `{ "serial": string }` -> `AndroidDisplay[]`
+- `android_list_processes`: `{ "serial": string }` -> `[{ "pid": number, "name": string, "user": string }]` (runs `adb -s <serial> shell ps -A` with fallback `ps`)
 - `recording_start`: `{ "serial": string }` -> `null`
 - `recording_stop`: `{}` -> `string` (staging dir)
 - `recording_export`: `{ "parent": string }` -> `string` (exported dir)

@@ -64,6 +64,10 @@ pub struct RunningProcess {
 }
 
 impl RunningProcess {
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Both timeout and cancellation terminate descendants before reaping the root.
     pub async fn wait_until(
         self,

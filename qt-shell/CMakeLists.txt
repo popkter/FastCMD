@@ -55,6 +55,7 @@ set(QOBJECT_HEADERS
 )
 
 qt6_wrap_cpp(POPTOOLS_MOC_SOURCES ${QOBJECT_HEADERS})
+qt6_wrap_cpp(POPTOOLS_SCRCPY_MOC src/platform/scrcpy_window_host.h)
 
 set(APP_SOURCES
     src/main.cpp
@@ -75,6 +76,8 @@ set(APP_SOURCES
     src/platform/desktop_backdrop.cpp
     src/platform/system_tray.cpp
     src/platform/single_instance.cpp
+    src/platform/scrcpy_window_host.cpp
+    ${POPTOOLS_SCRCPY_MOC}
     ${POPTOOLS_MOC_SOURCES}
 )
 
@@ -129,5 +132,24 @@ if(WIN32)
         gdi32
         uxtheme
         ole32
+        winmm
     )
+endif()
+
+include(CTest)
+if(WIN32 AND BUILD_TESTING)
+    add_executable(scrcpy_window_host_test
+        tests/scrcpy_window_host_test.cpp
+        src/platform/scrcpy_window_host.cpp
+        ${POPTOOLS_SCRCPY_MOC}
+    )
+    target_include_directories(scrcpy_window_host_test PRIVATE src)
+    target_compile_definitions(scrcpy_window_host_test PRIVATE UNICODE _UNICODE NOMINMAX)
+    if(MSVC)
+        target_compile_options(scrcpy_window_host_test PRIVATE /utf-8)
+    endif()
+    target_link_libraries(scrcpy_window_host_test PRIVATE Qt6::Core Qt6::Gui user32)
+    add_test(NAME scrcpy_window_host_test COMMAND scrcpy_window_host_test)
+    set_tests_properties(scrcpy_window_host_test PROPERTIES
+        TIMEOUT 30 ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>;QT_QPA_PLATFORM=windows;QT_SCALE_FACTOR=1.5")
 endif()

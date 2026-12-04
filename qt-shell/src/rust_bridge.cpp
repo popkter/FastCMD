@@ -14,6 +14,8 @@ RustBridge::~RustBridge() {
 
 bool RustBridge::initialize(const QString &resourcesDir, const QString &dataDir, QString *errorOut) {
     shutdown();
+    std::unique_lock<std::shared_mutex> lock(m_handleMutex);
+    m_shuttingDown.store(false, std::memory_order_release);
     const QByteArray resUtf8 = resourcesDir.toUtf8();
     const QByteArray dataUtf8 = dataDir.toUtf8();
     char *err = nullptr;
@@ -39,15 +41,21 @@ bool RustBridge::initialize(const QString &resourcesDir, const QString &dataDir,
 }
 
 void RustBridge::shutdown() {
-    if (m_handle) {
-        PopToolsHandle *handle = m_handle;
+    m_shuttingDown.store(true, std::memory_order_release);
+    PopToolsHandle *handle = nullptr;
+    {
+        std::unique_lock<std::shared_mutex> lock(m_handleMutex);
+        handle = m_handle;
         m_handle = nullptr;
+    }
+    if (handle) {
         poptools_destroy(handle);
     }
 }
 
 RustResult RustBridge::invoke(const QString &method, const QJsonObject &args) const {
     RustResult out;
+    std::shared_lock<std::shared_mutex> lock(m_handleMutex);
     if (!m_handle) {
         out.errorCode = QStringLiteral("closed");
         out.errorMessage = QStringLiteral("Rust backend is not initialized");
@@ -114,6 +122,7 @@ void RustBridge::invokeAsync(
 }
 
 QImage RustBridge::videoFrame(const QString &frameId) const {
+    std::shared_lock<std::shared_mutex> lock(m_handleMutex);
     if (!m_handle || frameId.isEmpty()) {
         return {};
     }
@@ -138,6 +147,9 @@ void RustBridge::handleEventCallback(void *userData, const char *eventJson) {
         return;
     }
     auto *bridge = static_cast<RustBridge *>(userData);
+    if (bridge->m_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
     QByteArray copy(eventJson);
     QMetaObject::invokeMethod(
         bridge,
