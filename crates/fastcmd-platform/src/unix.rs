@@ -24,7 +24,7 @@ impl ProcessTerminator for UnixDesktop {
     }
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError> {
         validate_process(pid)?;
-        // ps accepts these POSIX column specifiers on both macOS and Linux. Walk
+        // ps accepts these POSIX column specifiers on Unix systems. Walk
         // parent IDs as well, since a child can start a separate process group.
         let ps = Command::new("ps")
             .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="])

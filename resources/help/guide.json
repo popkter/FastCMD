@@ -64,7 +64,7 @@
       },
       {
         "title": "使用提示",
-        "body": "脚本类型要与内容一致。 Windows 运行 Bash 需要可用的 Bash 环境，如 Git Bash；Windows 完整版内置 PowerShell 7，纯净版可安装插件或指定本地 pwsh，macOS 使用系统 Shell。",
+        "body": "脚本类型要与内容一致。 Windows 运行 Bash 需要可用的 Bash 环境，如 Git Bash；Windows 完整版内置 PowerShell 7，纯净版可安装插件或指定本地 pwsh。",
         "icon": "info"
       }
     ]

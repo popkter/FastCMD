@@ -57,8 +57,7 @@ The font is used only as the application's icon library.
 
 ## scrcpy 4.0
 
-泡泡工具箱 packages the official scrcpy 4.0 distribution for the target
-platform: Windows x64, macOS Apple Silicon, or macOS Intel. Each package
+泡泡工具箱 packages the official scrcpy 4.0 distribution for Windows x64. The package
 includes the matching Android Debug Bridge executable and runtime files.
 
 - Source: https://github.com/Genymobile/scrcpy
@@ -75,8 +74,7 @@ platform-specific `scrcpy-manifest*.json` files.
 ## CPython 3.13.14
 
 泡泡工具箱 provisions a private CPython 3.13.14 runtime for user-authored
-Python scripts. Windows uses the official x64 NuGet runtime; macOS uses the
-matching Apple Silicon or Intel `python-build-standalone` archive.
+Python scripts using the official Windows x64 NuGet runtime.
 
 - Source: https://www.python.org/
 - Release: https://www.python.org/downloads/release/python-31314/

@@ -27,7 +27,7 @@
 - **品牌与全仓深度重命名**：正式更名为 **FastCmd**（涵盖 5 个 Rust crate `fastcmd-*`、C-ABI `fastcmd_ffi`、Qt 构建目标 `fastcmd`、QML 终端模块 `FastCmd.Terminal`、应用标识与发布包 `dist/FastCmd/FastCmd.exe`）。
 - **5-Crate 严格分层后端**：
   - `fastcmd-domain`：零 OS / 零异步运行时的纯领域模型、v1→v2 迁移与策略（参数模板、ADB 静态检测、并发淘汰策略）。
-  - `fastcmd-platform`：Windows / macOS 窗口边框、桌面毛玻璃、前台窗口钩子（`SetWinEventHook`）、进程树终止与悬浮窗几何计算。
+  - `fastcmd-platform`：Windows 窗口边框、桌面毛玻璃、前台窗口钩子（`SetWinEventHook`）、进程树终止与悬浮窗几何计算。
   - `fastcmd-infra`：原子 JSON 写盘与损坏备份、旧 `PopTools` 数据首次自动迁移、带 SHA-256/512 与 Zip-Slip 防护的插件安装器、`rustls-tls` 安全 HTTP 更新器、跨进程插件锁、`portable-pty`、ADB/scrcpy、FFmpeg 引擎与主题目录。
   - `fastcmd-app`：统一组合根 `ApplicationContainer`、4 阶段确定性关闭（`Ui → Workloads → Workers → Infrastructure`）、统一资源占用协调器 `ResourceOccupationCoordinator` 与有界 $O(\Delta)$ `ConsoleRingBuffer`。
   - `fastcmd-ffi`：C-ABI 动态库，内置 Tokio 运行时，向 Qt C++ 壳层暴露 **93 个 JSON RPC 命令**、异步事件推送与视频帧字节通道。
@@ -81,7 +81,7 @@
   - **外部编辑器自动同步**：点击「外部编辑」按脚本类型写出 UTF-8 临时文件并优先拉起 VS Code（否则系统默认编辑器/记事本），通过目录+文件双监听（兼容原子重命名保存）+ 150ms 防抖自动回填编辑区，关闭弹窗自动清理临时文件。
 
 ### 5. 终端、Android 工具、主题与质量工程
-- **终端**：Windows ConPTY / macOS PTY + 原生 `libvterm`、多标签与分组、水平/垂直标签栏、OSC 7 工作目录追踪、文件管理器右键打开终端并前置唤醒单实例窗口。
+- **终端**：Windows ConPTY + 原生 `libvterm`、多标签与分组、水平/垂直标签栏、OSC 7 工作目录追踪、文件管理器右键打开终端并前置唤醒单实例窗口。
 - **Android 预设**：ADB 设备检测、内嵌 scrcpy 多屏投屏、视频+系统音+麦克风+Logcat 联合录制。
 - **主题体系**：内置 Material 3（浅色/深色/系统 + Glass 液态玻璃）、Mario、Windows XP 主题与用户 JSON 主题扩展。
 - **自动化验证体系**：
@@ -101,5 +101,5 @@
 
 ## 从 V1 平滑升级说明
 
-- **数据目录自动迁移**：V2 默认使用独立目录（Windows：`%LOCALAPPDATA%\FastCmd`，macOS：`~/Library/Application Support/FastCmd`）。首次启动检测到同级存在旧 `PopTools` 目录时，会自动无损复制 `config.json`、`video-preview.json`、`tools/`、`scripts/`、`themes/`、`backups/` 并写入 `.migrated_from_poptools` 标记，同时自动完成 `config.json` v1→v2 迁移；原 `PopTools` 目录原样保留，不破坏 V1 安装。
+- **数据目录自动迁移**：V2 默认使用独立目录（`%LOCALAPPDATA%\FastCmd`）。首次启动检测到同级存在旧 `PopTools` 目录时，会自动无损复制 `config.json`、`video-preview.json`、`tools/`、`scripts/`、`themes/`、`backups/` 并写入 `.migrated_from_poptools` 标记，同时自动完成 `config.json` v1→v2 迁移；原 `PopTools` 目录原样保留，不破坏 V1 安装。
 - **脚本与分享完全向后兼容**：运行时同时注入 `FASTCMD_*` 与旧 `POPTOOLS_*` 环境变量；剪贴板分享导入同时支持新格式 `fastcmd.custom-script` 与旧格式 `poptools.custom-script`；已使用 25 份真实 V1 生产脚本验证全量迁移与启动，0 报错、0 隔离文件。

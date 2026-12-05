@@ -2,7 +2,7 @@
 
 > **Version** `2.0.0-alpha.1` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
 >
-> **Target Platforms**: Windows 10/11 x64, macOS 12+ arm64/x64
+> **Target Platform**: Windows 10/11 x64 only
 
 ---
 
@@ -26,7 +26,7 @@ FastCmd/
 ├── resources/                         # Read-only bundled icons, fonts, tools JSON, themes JSON, help guide
 ├── crates/
 │   ├── fastcmd-domain/                # Pure Rust domain models, v1->v2 migrations, policies, traits
-│   ├── fastcmd-platform/              # OS abstractions (Windows / macOS): chrome, backdrop, foreground hook, process tree
+│   ├── fastcmd-platform/              # Windows OS abstractions: chrome, backdrop, foreground hook, process tree
 │   ├── fastcmd-infra/                 # Atomic storage, legacy PopTools migration, repos, archive/plugin/runtime, PTY, ADB/scrcpy, FFmpeg video, updater, themes
 │   ├── fastcmd-app/                   # ApplicationContainer, LifecycleManager, OccupationCoordinator, PresetRegistry, Execution & Feature Services
 │   └── fastcmd-ffi/                   # C ABI, application handle, JSON command dispatch and event callbacks
@@ -50,7 +50,7 @@ fastcmd-ffi (application handle, JSON RPC and event delivery)
    ▼
 fastcmd-app (Use Cases, Coordinators, Feature Services)
    ├──► fastcmd-infra (Storage, Media, Runtime, PTY, Android, Updater)
-   │       ├──► fastcmd-platform (Windows / macOS OS Adapters)
+   │       ├──► fastcmd-platform (Windows OS Adapters)
    │       └──► fastcmd-domain
    ├──► fastcmd-platform ──► fastcmd-domain
    └──► fastcmd-domain (Pure Models, Policies, Repository/Port Traits)
@@ -76,7 +76,7 @@ fastcmd-app (Use Cases, Coordinators, Feature Services)
 - **Platform**: `PlatformIntegration` trait unifying `WindowChromeAdapter`, `DesktopBackdropAdapter`, `ForegroundMonitor` (`SetWinEventHook` on Windows), `ProcessTerminator` (process tree kill), `WindowPlacement` (edge drawer / decade pack / ZIO dock / card flight geometry).
 - **Storage**: `AtomicJsonFile` (temp write + sync + atomic rename + timestamped corrupt backup), `legacy_migration` (first-run non-destructive copy from legacy `PopTools` data directory), `JsonConfigRepository` (file stat mtime/size cache), `JsonToolRepository` (corrupt file quarantine), `ToolRegistry`, `custom_tool_transfer` (`fastcmd.custom-script` v1 + legacy `poptools.custom-script` import compatibility).
 - **Runtime & Plugins**: `ArchiveInstaller` (SHA-256/512 + zip-slip safe extraction), `PluginService` (cross-process lockfile + seed/migrate/recover/install/uninstall), `RuntimeEnvironment` (managed vs custom probe validation), `PythonEnvironment`, `PythonDoctor`, `BackgroundProcess`.
-- **Terminal**: `PortablePtySession` (`portable-pty` wrapping Windows ConPTY / macOS PTY) + `ManagedPowerShell`.
+- **Terminal**: `PortablePtySession` (`portable-pty` wrapping Windows ConPTY) + `ManagedPowerShell`.
 - **Android**: `AdbDeviceService` & `ScrcpyController` accepting explicit `RuntimeEnvironment`.
 - **Media (Video Preview)**: `VideoEngine` wrapping `ffprobe`/`ffmpeg` (and optional native decode) for metadata probing, progressive scrub proxy generation, filmstrip thumbnails, frame extraction cache with byte budget.
 - **Desktop & Updating**: `ThemeCatalog` (builtin + user JSON themes, `material3` fallback), `ScreenColorPicker`, `AppUpdater` (GitHub Release API, SHA-256, `PendingUpdateStore`), structured `tracing` file logging.

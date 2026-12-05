@@ -1,6 +1,6 @@
 # FastCmd
 
-**当前版本：`2.0.0-alpha.1`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：Windows 10/11 x64（主支持） / macOS 12+**
+**当前版本：`2.0.0-alpha.1`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：仅支持 Windows 10/11 x64**
 
 > [架构设计](docs/ARCHITECTURE.md) · [V1 → V2 更新日志](CHANGELOG.md) · [FFI RPC 契约](qt-shell/RPC_CONTRACT.md) · [C++ 控制器接口](qt-shell/CPP_INTERFACES.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
 
@@ -22,7 +22,7 @@
 
 | 模块 | 核心能力 |
 | --- | --- |
-| **终端（Developer Console）** | 基于 `portable-pty`（Windows ConPTY / macOS PTY）+ 原生 C `libvterm` 渲染；多标签、标签分组、水平/垂直标签栏切换、OSC 7 工作目录追踪、右键菜单（复制/粘贴/清屏/重启/停止）与「选中命令一键添加到自定义脚本」 |
+| **终端（Developer Console）** | 基于 `portable-pty`（Windows ConPTY）+ 原生 C `libvterm` 渲染；多标签、标签分组、水平/垂直标签栏切换、OSC 7 工作目录追踪、右键菜单（复制/粘贴/清屏/重启/停止）与「选中命令一键添加到自定义脚本」 |
 | **自定义脚本（Custom Scripts）** | 管理 PowerShell、Bash、Batch、Python 四类脚本；自动解析参数占位符生成表单，支持实时语法高亮与模板预览、必填拦截、全控件保存默认值、剪贴板分享（自动剥离默认值）、关键词与拼音/标签搜索、Android 设备自动检测 |
 | **预设工具（Presets）** | 内置四大即用工具：**记录日志与视频**（同步录制 Android 画面/系统音频/麦克风 + Logcat）、**Android 设备投屏**（内嵌 scrcpy 多屏切换）、**视频预览**（剪映风格帧级时间轴、毫秒/帧号跳转与裁剪截图）、**调色盘**（`#RRGGBB`/`#AARRGGBB` 与系统屏幕取色） |
 | **设置与运行环境（Settings）** | 多套主题与外观切换、托管插件与本地运行环境管理（Python / PowerShell 7 / Android ADB & scrcpy）、Python Doctor 依赖体检、脚本整库备份与迁移、GitHub Release 自动检查更新 |
@@ -134,7 +134,7 @@ FastCmd/
 ├── Cargo.toml                     # Rust Workspace 根配置 (Edition 2021, MSRV 1.80)
 ├── crates/
 │   ├── fastcmd-domain/            # 纯领域层：模型、v1->v2 迁移、参数模板/ADB/并发策略、端口 Trait（零 OS/运行时依赖）
-│   ├── fastcmd-platform/          # 平台抽象：Win32/macOS 窗口边框、毛玻璃、前台钩子、进程树终止、悬浮窗几何
+│   ├── fastcmd-platform/          # 平台抽象：Win32 窗口边框、毛玻璃、前台钩子、进程树终止、悬浮窗几何
 │   ├── fastcmd-infra/             # 基础设施：原子 JSON 存储、旧数据自动迁移、安全解压/校验、插件与运行环境、PTY、ADB/scrcpy、FFmpeg、更新器
 │   ├── fastcmd-app/               # 应用服务：ApplicationContainer、4 阶段生命周期、资源占用协调、O(Δ) 控制台缓冲、各业务服务
 │   └── fastcmd-ffi/               # C-ABI 动态库 (fastcmd_ffi.dll)：托管 Tokio 运行时，暴露 93 个 JSON RPC 命令与异步事件流
@@ -210,7 +210,6 @@ FastCmd 使用独立的本机数据目录，并在首次启动时自动无损拷
 
 ```text
 Windows: %LOCALAPPDATA%\FastCmd
-macOS:   ~/Library/Application Support/FastCmd
 ```
 
 - **首次启动自动迁移**：当 `FastCmd` 目录尚未初始化且同级存在旧 `PopTools` 目录时，自动将 `config.json`、`video-preview.json`、`tools/`、`scripts/`、`themes/`、`backups/` 无损复制到 `FastCmd` 并写入 `.migrated_from_poptools` 标记，同时自动完成 `config.json` v1→v2 迁移；原 `PopTools` 目录保持不动，可与 V1 安全共存。

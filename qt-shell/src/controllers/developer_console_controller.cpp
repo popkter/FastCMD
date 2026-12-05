@@ -78,11 +78,7 @@ QString DeveloperConsoleController::output() const {
     return it == m_pendingOutput.cend() ? QString() : it.value().snapshot();
 }
 QString DeveloperConsoleController::terminalName() const {
-#ifdef Q_OS_WIN
     return QStringLiteral("PowerShell 7");
-#else
-    return QStringLiteral("macOS Shell");
-#endif
 }
 int DeveloperConsoleController::windowsBuildNumber() const {
 #ifdef Q_OS_WIN
