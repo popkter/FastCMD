@@ -128,6 +128,7 @@ pub fn local_video_paths(candidates: &[PathBuf]) -> Vec<PathBuf> {
                 && p.is_file()
         })
         .filter_map(|p| fs::canonicalize(p).ok())
+        .map(strip_verbatim_prefix)
         .filter(|p| seen.insert(p.clone()))
         .collect()
 }
@@ -345,7 +346,15 @@ impl VideoEngine {
         if !filters.is_empty() {
             cmd.arg("-vf").arg(filters.join(","));
         }
-        cmd.args(["-c:v", "png", "-f", "image2pipe", "pipe:1"]);
+        cmd.args([
+            "-c:v",
+            "png",
+            "-compression_level",
+            "1",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]);
         self.run(&mut cmd, Duration::from_secs(60)).await
     }
 
@@ -365,19 +374,59 @@ impl VideoEngine {
             return Ok(Vec::new());
         }
         let metadata = self.probe_metadata(video_path).await?;
-        let mut strip = Vec::with_capacity(timestamps.len());
-        for &timestamp in timestamps {
-            let png = self
-                .extract_frame_with_metadata(
-                    video_path,
-                    timestamp,
-                    Some(thumb_height),
-                    metadata.duration_secs,
-                    metadata.fps,
-                )
-                .await?;
-            strip.push((timestamp, png));
+        self.generate_filmstrip_with_metadata(
+            video_path,
+            timestamps,
+            thumb_height,
+            metadata.duration_secs,
+            metadata.fps,
+        )
+        .await
+    }
+
+    /// Extract up to four frames concurrently using already-probed timing.
+    pub async fn generate_filmstrip_with_metadata(
+        &self,
+        video_path: &Path,
+        timestamps: &[f64],
+        thumb_height: u32,
+        duration: f64,
+        fps: f64,
+    ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
+        if thumb_height == 0 {
+            return Err(InfraError::Invalid(
+                "thumbnail height must be positive".into(),
+            ));
         }
+        // Borrow the engine directly so cancelling the request also drops all
+        // active decoders. Retain indices to restore order after extraction.
+        let extract = |offset| async move {
+            let mut frames = Vec::new();
+            for (index, &timestamp) in timestamps.iter().enumerate().skip(offset).step_by(4) {
+                let png = self
+                    .extract_frame_with_metadata(
+                        video_path,
+                        timestamp,
+                        Some(thumb_height),
+                        duration,
+                        fps,
+                    )
+                    .await?;
+                frames.push((index, (timestamp, png)));
+            }
+            Ok::<_, InfraError>(frames)
+        };
+        let (mut strip, second, third, fourth) = tokio::try_join!(
+            Box::pin(extract(0)),
+            Box::pin(extract(1)),
+            Box::pin(extract(2)),
+            Box::pin(extract(3)),
+        )?;
+        strip.extend(second);
+        strip.extend(third);
+        strip.extend(fourth);
+        strip.sort_unstable_by_key(|(index, _)| *index);
+        let strip = strip.into_iter().map(|(_, frame)| frame).collect();
         Ok(strip)
     }
 
@@ -419,6 +468,10 @@ impl VideoEngine {
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-threads",
+                "2",
+                "-crf",
+                "24",
                 "-g",
                 "1",
                 "-pix_fmt",
@@ -481,6 +534,19 @@ mod tests {
     use super::*;
     use poptools_platform::create_platform_integration;
 
+    #[cfg(windows)]
+    #[test]
+    fn local_video_paths_strip_verbatim_prefix() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let video = dir.path().join("source.mp4");
+        fs::write(&video, [])?;
+        let canonical = video.canonicalize()?;
+        let paths = local_video_paths(&[video, canonical.clone()]);
+        assert_eq!(paths, [strip_verbatim_prefix(canonical)]);
+        assert!(!paths[0].to_string_lossy().starts_with(r"\\?\"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn extracts_frames_through_eof() -> Result<(), Box<dyn std::error::Error>> {
         let Ok(ffmpeg) = resolve_media_binary(Path::new("ffmpeg")) else {
@@ -526,6 +592,19 @@ mod tests {
         }
         let fallback = engine.extract_at(&video, "-sseof", -0.25, None).await?;
         assert_eq!(fallback, last, "fallback returns the final frame");
+        let timestamps = [3.0, 0.0, 1.5, 0.0, 2.0, 3.0];
+        let strip = engine.generate_filmstrip(&video, &timestamps, 24).await?;
+        assert_eq!(
+            strip.iter().map(|(time, _)| *time).collect::<Vec<_>>(),
+            timestamps
+        );
+        for (_, png) in &strip {
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert_eq!(&png[16..24], &[0, 0, 0, 32, 0, 0, 0, 24]);
+        }
+        assert_eq!(strip[0].1, strip[5].1);
+        assert_eq!(strip[1].1, strip[3].1);
+        assert_ne!(strip[0].1, strip[1].1);
         Ok(())
     }
 }

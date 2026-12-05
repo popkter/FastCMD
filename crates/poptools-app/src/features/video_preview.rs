@@ -4,6 +4,7 @@ use parking_lot::Mutex;
 pub use playlist::{Playlist, PlaylistEntry, PlaylistStore};
 use poptools_domain::AppPaths;
 use poptools_infra::media::{CachedFrame, VideoEngine, VideoFrameCache, VideoMetadata};
+use poptools_infra::runtime::runtime_environment::strip_verbatim_prefix;
 use serde::Serialize;
 use std::{
     fs,
@@ -66,8 +67,17 @@ impl FilmstripService {
         path: &Path,
         times: &[f64],
         height: u32,
+        duration: Option<f64>,
+        fps: f64,
     ) -> AppResult<Vec<(f64, Vec<u8>)>> {
-        Ok(self.engine.generate_filmstrip(path, times, height).await?)
+        if let Some(duration) = duration {
+            Ok(self
+                .engine
+                .generate_filmstrip_with_metadata(path, times, height, duration, fps)
+                .await?)
+        } else {
+            Ok(self.engine.generate_filmstrip(path, times, height).await?)
+        }
     }
 }
 struct State {
@@ -91,22 +101,33 @@ impl State {
             .find(|e| Some(&e.path) == self.store.data.selected.as_ref())
             .map_or(0.0, |e| e.position);
     }
-    fn seek(&mut self, seconds: f64) -> AppResult<()> {
+    fn seek_position(&self, seconds: f64) -> AppResult<f64> {
         if !seconds.is_finite() {
             return Err(AppError::Invalid("invalid seek".into()));
         }
-        let pos = seconds
+        Ok(seconds
             .max(0.0)
-            .min(self.playback.duration.unwrap_or(f64::MAX));
-        self.store.edit(|d| {
-            let entry = d
-                .playlist
-                .iter_mut()
-                .find(|e| Some(&e.path) == d.selected.as_ref())
-                .ok_or_else(|| AppError::NotFound("selected video".into()))?;
-            entry.position = pos;
-            Ok(())
-        })?;
+            .min(self.playback.duration.unwrap_or(f64::MAX)))
+    }
+    fn update_entry_position(data: &mut Playlist, pos: f64) -> AppResult<()> {
+        let entry = data
+            .playlist
+            .iter_mut()
+            .find(|e| Some(&e.path) == data.selected.as_ref())
+            .ok_or_else(|| AppError::NotFound("selected video".into()))?;
+        entry.position = pos;
+        Ok(())
+    }
+    fn seek_in_memory(&mut self, seconds: f64) -> AppResult<()> {
+        let pos = self.seek_position(seconds)?;
+        Self::update_entry_position(&mut self.store.data, pos)?;
+        self.playback.position = pos;
+        self.scrub.sequence = self.scrub.sequence.wrapping_add(1);
+        Ok(())
+    }
+    fn seek(&mut self, seconds: f64) -> AppResult<()> {
+        let pos = self.seek_position(seconds)?;
+        self.store.edit(|d| Self::update_entry_position(d, pos))?;
         self.playback.position = pos;
         self.scrub.sequence = self.scrub.sequence.wrapping_add(1);
         Ok(())
@@ -135,6 +156,12 @@ impl VideoPreviewService {
             },
             revision: 0,
         };
+        // The playlist loader canonicalizes restored paths, which on Windows
+        // adds the verbatim prefix. Keep restored and newly added paths equal.
+        for entry in &mut state.store.data.playlist {
+            entry.path = strip_verbatim_prefix(std::mem::take(&mut entry.path));
+        }
+        state.store.data.selected = state.store.data.selected.take().map(strip_verbatim_prefix);
         state.sync_selection();
         let engine = Arc::new(engine);
         Ok(Self {
@@ -240,6 +267,9 @@ impl VideoPreviewService {
     pub fn set_playing(&self, playing: bool) -> AppResult<()> {
         self.edit(|s| {
             s.store.selected()?;
+            if !playing {
+                s.store.edit(|_| Ok(()))?;
+            }
             s.playback.playing = playing;
             Ok(())
         })
@@ -302,22 +332,28 @@ impl VideoPreviewService {
         .await
     }
     pub async fn scrub(&self, position: f64) -> AppResult<String> {
-        let (worker, seq, time, height, duration, fps) = self.edit(|s| {
-            s.seek(position)?;
-            Ok((
+        let (worker, rev, seq, time, height, duration, fps) = {
+            let mut s = self.state.lock();
+            if *self.shutdown.borrow() {
+                return Err(AppError::Closed);
+            }
+            s.seek_in_memory(position)?;
+            (
                 s.scrub.decode.clone(),
+                s.revision,
                 s.scrub.sequence,
                 s.playback.position,
                 s.playback.resolution,
                 s.playback.duration,
                 s.playback.fps,
-            ))
-        })?;
+            )
+        };
         self.work(async {
             // Coalesce queued pointer movements before spawning another decoder.
             let _worker = worker.lock().await;
             let path = {
                 let s = self.state.lock();
+                check_revision(rev, s.revision)?;
                 check_revision(seq, s.scrub.sequence)?;
                 s.scrub
                     .proxy
@@ -345,10 +381,13 @@ impl VideoPreviewService {
                 timestamp_secs: time,
                 bytes,
             };
-            self.edit(|s| {
-                check_revision(seq, s.scrub.sequence)?;
-                Ok(self.cache.put(frame))
-            })
+            let s = self.state.lock();
+            if *self.shutdown.borrow() {
+                return Err(AppError::Closed);
+            }
+            check_revision(rev, s.revision)?;
+            check_revision(seq, s.scrub.sequence)?;
+            Ok(self.cache.put(frame))
         })
         .await
     }
@@ -359,8 +398,23 @@ impl VideoPreviewService {
         let (rev, path) = self.selection()?;
         self.work(async {
             let _worker = self.filmstrip.worker.lock().await;
-            check_revision(rev, self.state.lock().revision)?;
-            let strip = self.filmstrip.generate(&path, times, height).await?;
+            let (path, duration, fps) = {
+                let s = self.state.lock();
+                check_revision(rev, s.revision)?;
+                (
+                    s.scrub
+                        .proxy
+                        .clone()
+                        .filter(|p| p.is_file())
+                        .unwrap_or(path),
+                    s.playback.duration,
+                    s.playback.fps,
+                )
+            };
+            let strip = self
+                .filmstrip
+                .generate(&path, times, height, duration, fps)
+                .await?;
             check_revision(rev, self.state.lock().revision)?;
             Ok(strip)
         })
@@ -378,6 +432,8 @@ impl VideoPreviewService {
             check_revision(rev, self.state.lock().revision)?;
             fs::create_dir_all(&self.cache_dir)?;
             self.engine.build_scrub_proxy(&path, &dest, height).await?;
+            // Keep the previous proxy alive while a filmstrip uses it.
+            let _filmstrip = self.filmstrip.worker.lock().await;
             let _decoder = decoder.lock().await;
             let result = self.edit(|s| {
                 check_revision(rev, s.revision)?;
@@ -397,6 +453,11 @@ impl VideoPreviewService {
         self.shutdown.send_replace(true);
         let _drain = self.jobs.write().await;
         let mut s = self.state.lock();
+        if s.store.data.selected.is_some() {
+            if let Err(error) = s.store.edit(|_| Ok(())) {
+                tracing::warn!(%error, "could not save video session position");
+            }
+        }
         s.playback.playing = false;
         s.scrub.reset();
         if let Err(error) = fs::remove_dir_all(&self.cache_dir) {
@@ -413,4 +474,100 @@ fn check_revision(expected: u64, actual: u64) -> AppResult<()> {
         return Err(AppError::Conflict("video request superseded".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poptools_infra::runtime::background_process::BackgroundProcess;
+    use poptools_platform::create_platform_integration;
+    use tokio::sync::broadcast;
+
+    fn service(paths: &AppPaths, events: EventSender) -> AppResult<VideoPreviewService> {
+        VideoPreviewService::new(
+            paths,
+            VideoEngine::new(
+                "ffprobe",
+                "ffmpeg",
+                BackgroundProcess::new(create_platform_integration().process_terminator()),
+            ),
+            events,
+        )
+    }
+
+    #[test]
+    fn restored_paths_deduplicate_new_selections() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path());
+        let input = dir.path().join("source.mp4");
+        fs::write(&input, [])?;
+        let (events, _) = broadcast::channel(16);
+        service(&paths, events.clone())?.add(std::slice::from_ref(&input))?;
+        let restored = service(&paths, events)?;
+        restored.add(&[input])?;
+        assert_eq!(restored.playlist().playlist.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libx264 and ffprobe on PATH"]
+    async fn scrub_updates_memory_and_cache_without_disk_writes_or_events(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path());
+        let input = dir.path().join("source.mp4");
+        let output = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=4:duration=1",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&input)
+            .output()
+            .await?;
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let (events, mut receiver) = broadcast::channel(16);
+        let video = service(&paths, events.clone())?;
+        video.add(&[input])?;
+        video.probe().await?;
+        video.build_proxy(24).await?;
+        video.seek(0.25)?;
+        video.set_playing(true)?;
+        while receiver.try_recv().is_ok() {}
+        let session = paths.video_session_file();
+        let original = fs::read(&session)?;
+        for (requested, expected) in [(0.5, 0.5), (-1.0, 0.0), (2.0, 1.0)] {
+            let id = video.scrub(requested).await?;
+            let frame = video.frame(&id).ok_or("missing scrub frame")?;
+            assert_eq!(frame.timestamp_secs, expected);
+            assert_eq!((frame.width, frame.height), (32, 24));
+            assert!(frame.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert_eq!(video.playback().position, expected);
+            assert_eq!(video.playlist().playlist[0].position, expected);
+            assert_eq!(fs::read(&session)?, original);
+            assert!(matches!(
+                receiver.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty)
+            ));
+        }
+        let strip = video.filmstrip(&[0.5, 0.0], 48).await?;
+        for (_, png) in strip {
+            assert_eq!(&png[16..24], &[0, 0, 0, 32, 0, 0, 0, 24]);
+        }
+        video.set_playing(false)?;
+        assert_eq!(service(&paths, events.clone())?.playback().position, 1.0);
+        video.step(-1)?;
+        assert_eq!(service(&paths, events.clone())?.playback().position, 0.75);
+        video.scrub(0.5).await?;
+        video.shutdown().await;
+        assert_eq!(service(&paths, events)?.playback().position, 0.5);
+        assert!(matches!(video.scrub(0.0).await, Err(AppError::Closed)));
+        Ok(())
+    }
 }

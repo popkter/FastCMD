@@ -3,6 +3,7 @@ use poptools_domain::{
     AppPaths, CapacityDecision, ConfigRepository, LauncherStyle, PluginKind, ResourceGuard,
     ResourceKind, RuntimeSourceKind, TerminalTabSpec, ToolDefinition,
 };
+use poptools_infra::runtime::runtime_environment::strip_verbatim_prefix;
 use poptools_platform::{
     DesktopBackdrop, DesktopBackdropAdapter, ForegroundMonitor, ForegroundWindowInfo,
     PlatformError, ProcessTerminator, Size, WindowChromeAdapter, WorkArea,
@@ -209,7 +210,7 @@ async fn composition_restores_playlists_and_groups_and_shutdown_releases_resourc
     assert_eq!(app.launcher.state().style, LauncherStyle::Zio);
     assert_eq!(
         app.video_preview.playlist().selected,
-        Some(b.canonicalize()?)
+        Some(strip_verbatim_prefix(b.canonicalize()?))
     );
     assert_eq!(app.video_preview.playback().position, 12.5);
     let groups = app.terminal.groups();

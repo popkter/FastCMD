@@ -316,7 +316,7 @@ void video() {
     const auto ffmpegPath = QStandardPaths::findExecutable("ffmpeg");
     CHECK(!ffmpegPath.isEmpty());
     ffmpeg.start(ffmpegPath,
-        {"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24",
+        {"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=642x360:rate=24",
          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3",
          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y", input});
     CHECK_INFO(ffmpeg.waitForStarted(), ffmpeg.errorString());
@@ -328,12 +328,17 @@ void video() {
     WAIT(controller.loaded() && !controller.busy());
     CHECK(std::abs(controller.duration() - 3.0) < .02);
     CHECK(std::abs(controller.nominalFps() - 24.0) < .01);
+    CHECK(controller.resolutionOptions().size() == 1);
+    CHECK(controller.resolutionOptions().first().toMap().value("label").toString() == QStringLiteral("原生"));
     auto verifyFrame = [&](double position) {
         CHECK_INFO(controller.message().isEmpty(), controller.message());
         CHECK(std::abs(controller.position() - position) < .002);
         QSize size;
-        auto image = provider->requestImage(controller.frameSource().section('/', -1), &size, {});
+        CHECK(controller.frameSource().startsWith("image://video/live/"));
+        auto image = provider->requestImage(controller.frameSource().mid(QStringLiteral("image://video/").size()), &size, {});
         CHECK(!image.isNull() && size == image.size());
+        CHECK(size == QSize(642, 360));
+        CHECK(image.format() == QImage::Format_RGB888);
     };
     verifyFrame(0);
     controller.step(1);
@@ -364,10 +369,47 @@ void video() {
     controller.setResolution(0);
     WAIT(!controller.busy());
     verifyFrame(2.85);
+    controller.seek(0);
+    WAIT(!controller.busy());
+    controller.requestThumbnails(0, 3, 100);
+    WAIT(!controller.thumbnailBusy() && !controller.thumbnails().isEmpty());
+    const auto thumbnailId = controller.thumbnails().first().toMap().value("source").toString().section('/', -1);
+    const auto thumbnail = provider->requestImage(thumbnailId, nullptr, {});
+    CHECK(!thumbnail.isNull());
+    int liveFrames = 0;
+    QObject::connect(&controller, &VideoPreviewController::frameChanged, &controller, [&] {
+        if (controller.frameSource().startsWith("image://video/live/")) ++liveFrames;
+    });
     controller.play();
     CHECK(controller.playing());
+    WAIT(liveFrames >= 1);
+    CHECK_INFO(waitFor([&] { return liveFrames >= 8; }, 600),
+               QString("frames=%1 position=%2 playing=%3 message=%4")
+                   .arg(liveFrames).arg(controller.position()).arg(controller.playing()).arg(controller.message()));
+    CHECK(controller.playing());
+    CHECK(provider->requestImage(thumbnailId, nullptr, {}) == thumbnail);
+    controller.setVolume(.2);
+    CHECK(controller.playing() && std::abs(controller.volume() - .2) < .001);
+    controller.toggleMute();
+    CHECK(controller.playing() && controller.volume() == 0);
+    controller.toggleMute();
+    CHECK(controller.playing() && std::abs(controller.volume() - .2) < .001);
+    controller.beginScrub();
+    CHECK(!controller.playing());
+    controller.scrub(1.5);
+    controller.endScrub(1.5);
+    WAIT(controller.playing());
     WAIT(!controller.playing() && !controller.busy());
     verifyFrame(3);
+    controller.step(-1);
+    WAIT(!controller.busy());
+    verifyFrame(3 - 1.0 / 24);
+    controller.step(-1);
+    CHECK(!controller.busy()); // Previously streamed frame is available immediately.
+    verifyFrame(3 - 2.0 / 24);
+    controller.step(1);
+    CHECK(!controller.busy());
+    verifyFrame(3 - 1.0 / 24);
     CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
     controller.shutdown();
 }

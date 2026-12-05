@@ -1,6 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use poptools_infra::media::{local_video_paths, parse_ffprobe_metadata};
+use poptools_infra::runtime::runtime_environment::strip_verbatim_prefix;
 use tempfile::tempdir;
 
 #[test]
@@ -74,7 +75,7 @@ fn filters_existing_local_videos_in_first_seen_order() -> Result<(), Box<dyn std
     }
     let expected = candidates
         .iter()
-        .map(fs::canonicalize)
+        .map(|p| fs::canonicalize(p).map(strip_verbatim_prefix))
         .collect::<Result<Vec<_>, _>>()?;
     let mut mixed = candidates;
     mixed.extend(

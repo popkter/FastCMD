@@ -6,6 +6,7 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QPointF>
+#include <QQueue>
 #include <memory>
 #include <optional>
 
@@ -13,6 +14,9 @@ class RustBridge;
 class QQuickImageProvider;
 struct VideoFrameStore;
 class WinMmAudioPlayer;
+class VideoStreamDecoder;
+class VideoSeekDecoder;
+class ScrubCache;
 class VideoPreviewController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList playlist READ playlist NOTIFY playlistChanged)
@@ -57,7 +61,7 @@ public:
     double nominalFps() const { return m_fps; }
     double position() const { return m_position; }
     QString frameSource() const { return m_frameSource; }
-    bool previewApproximate() const { return false; }
+    bool previewApproximate() const { return m_approximate; }
     QString fileName() const { return m_fileName; }
     QString message() const { return m_message; }
     bool listVisible() const { return m_listVisible; }
@@ -122,36 +126,51 @@ signals:
 private:
     void refreshState();
     bool edit(const QString &method, const QJsonObject &args = {});
-    bool setting(const QString &key, const QJsonValue &value);
-    void requestFrame(double position);
+    void setting(const QString &key, const QJsonValue &value);
+    void persist(const QString &method, const QJsonObject &args);
+    void dispatchPersistence();
+    void flushPersistence();
+    void persistPosition();
+    void requestFrame(double position, bool allowProxy = false);
+    void presentFrame(double position, const QImage &image, bool approximate = false);
+    QSize outputSize() const;
+    void startStream();
+    void cancelFrame();
     void tick();
     void resetSelection();
-    void resetClock();
     void startAudio();
-    void prepareProxy(int height);
+    void prepareProxy();
+    void scheduleProxy();
     void updatePosition(double position);
-    void updateResolutions(int height);
+    void updateResolutions(int shortSide);
     static QStringList localVideos(const QStringList &values);
     RustBridge *m_bridge;
     std::shared_ptr<VideoFrameStore> m_store;
     std::unique_ptr<WinMmAudioPlayer> m_audio;
-    QString m_ffmpeg;
-    QTimer m_timer;
+    std::unique_ptr<VideoStreamDecoder> m_stream;
+    std::unique_ptr<VideoSeekDecoder> m_seekDecoder;
+    std::unique_ptr<ScrubCache> m_cache;
+    QString m_ffmpeg, m_proxyPath;
+    QTimer m_timer, m_proxyTimer, m_refineTimer, m_positionTimer;
     QElapsedTimer m_clock;
+    QQueue<QPair<QString, QJsonObject>> m_persistence;
+    bool m_persisting = false;
     QVariantList m_playlist, m_thumbnails, m_resolutions;
     QString m_selected, m_fileName, m_message, m_frameSource, m_previewSource;
     double m_duration = 0, m_fps = 30, m_position = 0, m_rate = 1, m_volume = 1;
     double m_unmutedVolume = 1;
     double m_playOrigin = 0, m_previewTime = 0, m_previewTarget = -1, m_zoom = 1;
+    double m_clockOffset = 0;
     QPointF m_pan;
-    int m_resolution = 0, m_viewHeight = 360;
+    int m_resolution = 0, m_viewWidth = 640, m_viewHeight = 360;
+    int m_videoWidth = 0, m_videoHeight = 0;
     bool m_playing = false, m_loaded = false, m_probing = false, m_framePending = false;
     bool m_thumbPending = false, m_detailed = false, m_listVisible = false, m_previewPending = false;
     bool m_proxyReady = false, m_hasAudio = false;
     bool m_proxyPending = false, m_previewActive = true, m_closed = false, m_scrubbing = false;
+    bool m_scrubResume = false, m_resumeAfterFrame = false, m_approximate = false;
     bool m_thumbQueued = false, m_previewQueued = false;
     double m_thumbStart = 0, m_thumbEnd = 0, m_thumbScale = 0;
     quint64 m_generation = 0, m_previewGeneration = 0, m_thumbnailGeneration = 0, m_imageId = 0;
-    std::optional<double> m_queuedFrame;
 };
 

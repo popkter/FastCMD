@@ -17,6 +17,13 @@
 #include <algorithm>
 #include <cmath>
 #include <QProcess>
+#include <QEventLoop>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <list>
+#include <mutex>
+#include <utility>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -30,6 +37,259 @@
 #include <mmsystem.h>
 #endif
 
+namespace {
+QString nativePath(QString path) {
+    if (path.startsWith(QStringLiteral("\\\\?\\UNC\\")))
+        return QStringLiteral("\\\\") + path.mid(8);
+    if (path.startsWith(QStringLiteral("\\\\?\\"))) return path.mid(4);
+    return path;
+}
+
+void configureDecoder(QProcess &process) {
+    process.setStandardErrorFile(QProcess::nullDevice());
+#ifdef _WIN32
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
+}
+
+void stopDecoder(QProcess &process) {
+    if (process.state() != QProcess::NotRunning) {
+        process.kill();
+        process.waitForFinished(250);
+    }
+}
+
+QStringList rawArguments(const QString &path, double position, QSize size,
+                         double fps, bool single, bool fromEnd = false) {
+    QStringList args{QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"),
+        QStringLiteral("error"), QStringLiteral("-nostdin"), QStringLiteral("-threads"),
+        QStringLiteral("2"), QStringLiteral("-filter_threads"), QStringLiteral("2"),
+        fromEnd ? QStringLiteral("-sseof") : QStringLiteral("-ss"),
+        QString::number(fromEnd ? -0.25 : position, 'f', 9),
+        QStringLiteral("-i"), nativePath(path), QStringLiteral("-map"), QStringLiteral("0:V:0"),
+        QStringLiteral("-vf"), QStringLiteral("scale=%1:%2:flags=bilinear").arg(size.width()).arg(size.height())};
+    if (single) args << QStringLiteral("-frames:v") << QStringLiteral("1");
+    else args << QStringLiteral("-vsync") << QStringLiteral("cfr")
+              << QStringLiteral("-r") << QString::number(fps, 'g', 12);
+    args << QStringLiteral("-threads:v") << QStringLiteral("1")
+         << QStringLiteral("-f") << QStringLiteral("rawvideo") << QStringLiteral("-pix_fmt")
+         << QStringLiteral("rgb24") << QStringLiteral("pipe:1");
+    return args;
+}
+
+template<class Cancelled>
+QImage readRawFrame(QProcess &process, QSize size, Cancelled cancelled) {
+    const qsizetype rowBytes = qsizetype(size.width()) * 3;
+    const qsizetype frameBytes = rowBytes * size.height();
+    QByteArray bytes;
+    bytes.reserve(frameBytes);
+    QElapsedTimer deadline;
+    deadline.start();
+    while (bytes.size() < frameBytes && !cancelled()) {
+        bytes += process.read(frameBytes - bytes.size());
+        if (bytes.size() == frameBytes) break;
+        if (process.state() == QProcess::NotRunning || deadline.elapsed() > 15000) return {};
+        if (process.state() == QProcess::Starting) process.waitForStarted(10);
+        else process.waitForReadyRead(10);
+    }
+    if (bytes.size() != frameBytes || cancelled()) return {};
+    QImage image(size, QImage::Format_RGB888);
+    if (image.isNull()) return {};
+    for (int y = 0; y < size.height(); ++y)
+        std::memcpy(image.scanLine(y), bytes.constData() + y * rowBytes, size_t(rowBytes));
+    return image;
+}
+
+struct DecodedFrame {
+    double position = 0;
+    QImage image;
+    bool approximate = false;
+};
+}
+
+// The stream queue has a single producer and consumer. Waiting for a free slot
+// also stops draining FFmpeg's pipe, so decoding cannot grow ahead of playback.
+class VideoStreamDecoder {
+public:
+    ~VideoStreamDecoder() { stop(); }
+    void start(const QString &ffmpeg, const QString &path, QSize size, double origin, double fps) {
+        stop();
+        m_worker = std::jthread([this, ffmpeg, path, size, origin, fps](std::stop_token stop) {
+            QProcess process;
+            configureDecoder(process);
+            process.start(nativePath(ffmpeg), rawArguments(path, origin, size, fps, false), QIODevice::ReadOnly);
+            quint64 index = 0;
+            while (!stop.stop_requested()) {
+                {
+                    std::unique_lock lock(m_mutex);
+                    m_space.wait(lock, [&] { return stop.stop_requested() || m_frames.size() < 14; });
+                    if (stop.stop_requested()) break;
+                }
+                auto image = readRawFrame(process, size, [&] { return stop.stop_requested(); });
+                if (image.isNull()) break;
+                std::lock_guard lock(m_mutex);
+                m_frames.push_back({origin + double(index++) / fps, std::move(image)});
+            }
+            const bool failed = !stop.stop_requested() &&
+                (process.state() != QProcess::NotRunning || process.exitCode() != 0 ||
+                 process.exitStatus() != QProcess::NormalExit || index == 0);
+            stopDecoder(process);
+            std::lock_guard lock(m_mutex);
+            m_finished = true;
+            m_failed = failed;
+        });
+    }
+    void stop() {
+        if (m_worker.joinable()) {
+            {
+                std::lock_guard lock(m_mutex);
+                m_worker.request_stop();
+            }
+            m_space.notify_all();
+            m_worker.join();
+        }
+        std::lock_guard lock(m_mutex);
+        m_frames.clear();
+        m_finished = m_failed = false;
+    }
+    std::optional<DecodedFrame> take(double target) {
+        std::lock_guard lock(m_mutex);
+        if (m_frames.empty() || m_frames.front().position > target + 0.001) return {};
+        auto frame = std::move(m_frames.front());
+        m_frames.pop_front();
+        m_space.notify_one();
+        return frame;
+    }
+    bool drained() const {
+        std::lock_guard lock(m_mutex);
+        return m_finished && m_frames.empty();
+    }
+    bool failed() const {
+        std::lock_guard lock(m_mutex);
+        return m_failed;
+    }
+private:
+    mutable std::mutex m_mutex;
+    std::condition_variable m_space;
+    std::deque<DecodedFrame> m_frames;
+    bool m_finished = false, m_failed = false;
+    std::jthread m_worker;
+};
+
+// Superseding a request interrupts its pipe read. Only the newest request and
+// newest result can be retained, even during rapid pointer movement.
+class VideoSeekDecoder {
+public:
+    struct Request {
+        QString ffmpeg, path;
+        QSize size;
+        double position, duration, fps;
+        bool approximate;
+    };
+    VideoSeekDecoder() : m_worker([this](std::stop_token stop) { run(stop); }) {}
+    ~VideoSeekDecoder() {
+        {
+            std::lock_guard lock(m_mutex);
+            m_worker.request_stop();
+        }
+        m_ready.notify_all();
+        m_worker.join();
+    }
+    void request(Request request) {
+        std::lock_guard lock(m_mutex);
+        ++m_sequence;
+        m_request = std::move(request);
+        m_result.reset();
+        m_ready.notify_one();
+    }
+    void cancel() {
+        std::lock_guard lock(m_mutex);
+        ++m_sequence;
+        m_request.reset();
+        m_result.reset();
+    }
+    std::optional<DecodedFrame> take() {
+        std::lock_guard lock(m_mutex);
+        return std::exchange(m_result, std::nullopt);
+    }
+private:
+    void run(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            Request job;
+            quint64 sequence;
+            {
+                std::unique_lock lock(m_mutex);
+                m_ready.wait(lock, [&] { return stop.stop_requested() || m_request.has_value(); });
+                if (stop.stop_requested()) return;
+                job = std::move(*m_request);
+                m_request.reset();
+                sequence = m_sequence.load();
+            }
+            auto cancelled = [&] { return stop.stop_requested() || sequence != m_sequence.load(); };
+            const auto time = std::min(job.position, std::max(0.0, job.duration - 1.0 / job.fps));
+            auto decode = [&](bool fromEnd) {
+                QProcess process;
+                configureDecoder(process);
+                process.start(nativePath(job.ffmpeg), rawArguments(job.path, time, job.size, job.fps, true, fromEnd),
+                              QIODevice::ReadOnly);
+                auto image = readRawFrame(process, job.size, cancelled);
+                stopDecoder(process);
+                return image;
+            };
+            auto image = decode(false);
+            if (image.isNull() && !cancelled()) image = decode(true);
+            std::lock_guard lock(m_mutex);
+            if (!cancelled()) m_result = DecodedFrame{job.position, std::move(image), job.approximate};
+        }
+    }
+    std::mutex m_mutex;
+    std::condition_variable m_ready;
+    std::atomic<quint64> m_sequence{0};
+    std::optional<Request> m_request;
+    std::optional<DecodedFrame> m_result;
+    std::jthread m_worker;
+};
+
+class ScrubCache {
+public:
+    std::optional<DecodedFrame> get(double position, QSize size, bool allowProxy) {
+        const auto key = timestamp(position);
+        auto it = m_index.find(key);
+        if (it == m_index.end() || it.value()->image.size() != size ||
+            (it.value()->approximate && !allowProxy)) return {};
+        m_frames.splice(m_frames.begin(), m_frames, it.value());
+        return m_frames.front();
+    }
+    void put(const DecodedFrame &frame) {
+        const auto key = timestamp(frame.position);
+        auto it = m_index.find(key);
+        if (it != m_index.end()) {
+            if (frame.approximate && !it.value()->approximate && frame.image.size() == it.value()->image.size()) return;
+            m_bytes -= it.value()->image.sizeInBytes();
+            m_frames.erase(it.value());
+            m_index.erase(it);
+        }
+        if (frame.image.sizeInBytes() > budget) return;
+        m_frames.push_front(frame);
+        m_index.insert(key, m_frames.begin());
+        m_bytes += frame.image.sizeInBytes();
+        while (m_bytes > budget) {
+            m_bytes -= m_frames.back().image.sizeInBytes();
+            m_index.remove(timestamp(m_frames.back().position));
+            m_frames.pop_back();
+        }
+    }
+    void clear() { m_index.clear(); m_frames.clear(); m_bytes = 0; }
+private:
+    static qint64 timestamp(double position) { return qRound64(position * 1000000); }
+    static constexpr qsizetype budget = 64 * 1024 * 1024;
+    std::list<DecodedFrame> m_frames;
+    QHash<qint64, std::list<DecodedFrame>::iterator> m_index;
+    qsizetype m_bytes = 0;
+};
+
 // The decoder and WinMM buffers live on one worker thread. Blocking pipe reads
 // are short and only occur when the device has room, providing backpressure.
 class WinMmAudioPlayer {
@@ -38,18 +298,32 @@ public:
     void setVolume(double volume, bool muted = false) {
         m_volume.store(muted ? 0.0 : std::clamp(volume, 0.0, 1.0));
     }
+    bool isRunning() const { return m_running.load(); }
+    bool isReady() const { return m_ready.load(); }
+    void release() { m_released.store(true); }
+    std::optional<double> elapsedSeconds() const {
+        const auto seconds = m_elapsed.load();
+        return seconds >= 0 ? std::optional<double>(seconds) : std::nullopt;
+    }
     void start(const QString &ffmpeg, const QString &path, double seconds, double rate) {
         stop();
 #ifdef _WIN32
         QStringList args{QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"),
             QStringLiteral("error"), QStringLiteral("-nostdin"), QStringLiteral("-ss"),
-            QString::number(seconds, 'f', 6), QStringLiteral("-i"), path,
+            QString::number(seconds, 'f', 6), QStringLiteral("-i"), nativePath(path),
             QStringLiteral("-vn"), QStringLiteral("-sn"), QStringLiteral("-dn")};
         const auto filter = tempoChain(rate);
         if (!filter.isEmpty()) args << QStringLiteral("-filter:a") << filter;
         args << QStringLiteral("-f") << QStringLiteral("s16le") << QStringLiteral("-ac")
              << QStringLiteral("2") << QStringLiteral("-ar") << QStringLiteral("44100") << QStringLiteral("pipe:1");
-        m_worker = std::jthread([this, ffmpeg, args](std::stop_token stop) { run(ffmpeg, args, stop); });
+        m_elapsed.store(-1);
+        m_ready.store(false);
+        m_released.store(false);
+        m_running.store(true);
+        m_worker = std::jthread([this, ffmpeg, args, rate](std::stop_token stop) {
+            run(ffmpeg, args, rate, stop);
+            m_running.store(false);
+        });
 #else
         Q_UNUSED(ffmpeg); Q_UNUSED(path); Q_UNUSED(seconds); Q_UNUSED(rate);
 #endif
@@ -61,9 +335,12 @@ public:
             m_worker.join();
         }
 #endif
+        m_running.store(false);
+        m_elapsed.store(-1);
     }
 private:
-    std::atomic<double> m_volume{1.0};
+    std::atomic<double> m_volume{1.0}, m_elapsed{-1.0};
+    std::atomic<bool> m_running{false}, m_ready{false}, m_released{false};
 #ifdef _WIN32
     static QString tempoChain(double rate) {
         rate = std::clamp(rate, 0.1, 8.0);
@@ -75,7 +352,7 @@ private:
         return filters.join(QLatin1Char(','));
     }
     struct Buffer {
-        std::array<int16_t, 2048> samples{};
+        std::array<int16_t, 1024> samples{};
         WAVEHDR header{};
         bool prepared = false;
     };
@@ -91,7 +368,7 @@ private:
             waveOutClose(device);
         }
     };
-    void run(const QString &ffmpeg, const QStringList &args, std::stop_token stop) {
+    void run(const QString &ffmpeg, const QStringList &args, double rate, std::stop_token stop) {
         Output output;
         WAVEFORMATEX format{};
         format.wFormatTag = WAVE_FORMAT_PCM;
@@ -104,14 +381,39 @@ private:
             output.device = nullptr;
             return;
         }
+        // Prebuffer PCM while video decodes its first frame.
+        if (waveOutPause(output.device) != MMSYSERR_NOERROR) return;
         QProcess process;
-        process.setStandardErrorFile(QProcess::nullDevice());
-        process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
-            args->flags |= CREATE_NO_WINDOW;
-        });
-        process.start(ffmpeg, args, QIODevice::ReadOnly);
+        configureDecoder(process);
+        process.start(nativePath(ffmpeg), args, QIODevice::ReadOnly);
         QByteArray pending;
+        bool started = false;
+        QElapsedTimer startup;
+        startup.start();
+        DWORD lastBytes = 0;
+        quint64 playedBytes = 0;
         while (!stop.stop_requested()) {
+            if (!m_ready.load() && startup.elapsed() > 15000) break;
+            if (!started && m_ready.load() && m_released.load()) {
+                if (waveOutRestart(output.device) != MMSYSERR_NOERROR) break;
+                started = true;
+            }
+            if (started) {
+                MMTIME time{};
+                time.wType = TIME_BYTES;
+                if (waveOutGetPosition(output.device, &time, sizeof(time)) == MMSYSERR_NOERROR &&
+                    (time.wType == TIME_BYTES || time.wType == TIME_SAMPLES || time.wType == TIME_MS)) {
+                    // Some WinMM drivers report samples or milliseconds instead.
+                    DWORD bytes = time.u.cb;
+                    if (time.wType == TIME_SAMPLES) bytes = time.u.sample * 4;
+                    else if (time.wType == TIME_MS) bytes = DWORD(quint64(time.u.ms) * 176400 / 1000);
+                    playedBytes += DWORD(bytes - lastBytes);
+                    lastBytes = bytes;
+                    m_elapsed.store(double(playedBytes) / (44100.0 * 4.0) * rate);
+                } else {
+                    m_elapsed.store(-1);
+                }
+            }
             bool queued = false;
             for (auto &buffer : output.buffers) {
                 if (buffer.prepared && (buffer.header.dwFlags & WHDR_DONE)) {
@@ -139,6 +441,7 @@ private:
                 if (waveOutPrepareHeader(output.device, &buffer.header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) return;
                 buffer.prepared = true;
                 if (waveOutWrite(output.device, &buffer.header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) return;
+                m_ready.store(true);
                 queued = true;
             }
             if (process.state() == QProcess::NotRunning && process.bytesAvailable() == 0 && !queued) break;
@@ -152,7 +455,7 @@ private:
             } else std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         waveOutReset(output.device);
-        if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(250); }
+        stopDecoder(process);
     }
     std::jthread m_worker;
 #endif
@@ -161,6 +464,11 @@ private:
 struct VideoFrameStore {
     mutable QMutex mutex;
     QHash<QString, QImage> images;
+    QImage m_live;
+    void putLive(const QImage &image) {
+        QMutexLocker lock(&mutex);
+        m_live = image;
+    }
     QStringList order;
     qsizetype bytes = 0;
     static constexpr qsizetype budget = 96 * 1024 * 1024;
@@ -172,23 +480,18 @@ struct VideoFrameStore {
         bytes += image.sizeInBytes();
         order.append(id);
         while (bytes > budget && order.size() > 1) {
-            // Prefer evicting obsolete playback frames so filmstrip entries remain available.
-            qsizetype victim = -1;
-            for (qsizetype i = 0; i + 1 < order.size(); ++i) {
-                if (order.at(i).startsWith(QStringLiteral("frame-"))) { victim = i; break; }
-            }
-            if (victim < 0) victim = 0;
-            const auto oldest = order.takeAt(victim);
+            const auto oldest = order.takeFirst();
             bytes -= images.take(oldest).sizeInBytes();
         }
     }
     QImage get(const QString &id) const {
         QMutexLocker lock(&mutex);
+        if (id.startsWith(QStringLiteral("live/"))) return m_live;
         return images.value(id);
     }
     void clear() {
         QMutexLocker lock(&mutex);
-        images.clear(); order.clear(); bytes = 0;
+        images.clear(); order.clear(); bytes = 0; m_live = {};
     }
 };
 namespace {
@@ -232,19 +535,37 @@ QImage decodeThumbnail(const QJsonObject &value) {
 }
 VideoPreviewController::VideoPreviewController(RustBridge *bridge, QObject *parent)
     : QObject(parent), m_bridge(bridge), m_store(std::make_shared<VideoFrameStore>()),
-      m_audio(std::make_unique<WinMmAudioPlayer>()) {
+      m_audio(std::make_unique<WinMmAudioPlayer>()),
+      m_stream(std::make_unique<VideoStreamDecoder>()),
+      m_seekDecoder(std::make_unique<VideoSeekDecoder>()),
+      m_cache(std::make_unique<ScrubCache>()) {
     m_timer.setTimerType(Qt::PreciseTimer);
+    m_timer.setInterval(8);
+    m_proxyTimer.setSingleShot(true);
+    m_proxyTimer.setInterval(1500);
+    m_refineTimer.setSingleShot(true);
+    m_refineTimer.setInterval(80);
+    m_positionTimer.setSingleShot(true);
+    m_positionTimer.setInterval(500);
+    connect(&m_proxyTimer, &QTimer::timeout, this, &VideoPreviewController::prepareProxy);
+    connect(&m_refineTimer, &QTimer::timeout, this, [this] {
+        if (m_scrubbing) requestFrame(m_position);
+    });
+    connect(&m_positionTimer, &QTimer::timeout, this, &VideoPreviewController::persistPosition);
     connect(&m_timer, &QTimer::timeout, this, &VideoPreviewController::tick);
     connect(bridge, &RustBridge::appEventReceived, this, [this](const QString &type, const QJsonValue &) {
         if (!m_closed && type == QStringLiteral("video_state_changed")) refreshState();
     });
     updateResolutions(0);
-#ifdef _WIN32
     m_ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
     if (m_ffmpeg.isEmpty()) m_ffmpeg = QStringLiteral("ffmpeg");
     const auto resources = m_bridge->invoke(QStringLiteral("get_app_info")).object().value(QStringLiteral("resources_dir")).toString();
     if (!resources.isEmpty()) {
+#ifdef _WIN32
         const auto bundled = QDir(resources).filePath(QStringLiteral("ffmpeg/ffmpeg.exe"));
+#else
+        const auto bundled = QDir(resources).filePath(QStringLiteral("ffmpeg/ffmpeg"));
+#endif
         if (QFileInfo(bundled).isFile()) m_ffmpeg = bundled;
     }
     m_ffmpeg = audioExecutable(m_ffmpeg);
@@ -255,10 +576,9 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, QObject *pare
             if (!m_closed && result.ok && QFileInfo(result.stringValue()).isFile())
                 m_ffmpeg = audioExecutable(result.stringValue());
         });
-#endif
     QTimer::singleShot(0, this, &VideoPreviewController::refreshState);
 }
-VideoPreviewController::~VideoPreviewController() = default;
+VideoPreviewController::~VideoPreviewController() { shutdown(); }
 QQuickImageProvider *VideoPreviewController::createImageProvider() const { return new VideoImageProvider(m_store); }
 void VideoPreviewController::updatePosition(double position) {
     if (!qFuzzyCompare(1 + m_position, 1 + position)) { m_position = position; emit positionChanged(); }
@@ -295,19 +615,17 @@ void VideoPreviewController::refreshState() {
     if (selectedChanged) { m_selected = selection; resetSelection(); }
     m_fileName = name.isEmpty() ? QFileInfo(selection).fileName() : name;
     const auto playback = state.value(QStringLiteral("playback")).toObject();
-    m_duration = playback.value(QStringLiteral("duration")).toDouble();
-    m_fps = std::max(1.0, playback.value(QStringLiteral("fps")).toDouble(30));
-    m_rate = playback.value(QStringLiteral("rate")).toDouble(1);
-    m_volume = playback.value(QStringLiteral("volume")).toDouble(1);
-    if (m_volume > 0) m_unmutedVolume = m_volume;
-    m_audio->setVolume(m_volume);
-    m_resolution = playback.value(QStringLiteral("resolution")).toInt();
-    if (selectedChanged || (!m_framePending && !m_queuedFrame)) updatePosition(playback.value(QStringLiteral("position")).toDouble());
-    const bool playing = playback.value(QStringLiteral("playing")).toBool() && m_loaded;
-    if (playing != m_playing) {
-        m_playing = playing;
-        if (playing) { resetClock(); startAudio(); }
-        else { m_timer.stop(); m_audio->stop(); }
+    // Once probed, playback position and controls are owned by the desktop.
+    // Queued persistence events may describe an earlier local position.
+    if (selectedChanged || !m_loaded) {
+        m_duration = playback.value(QStringLiteral("duration")).toDouble();
+        m_fps = std::max(1.0, playback.value(QStringLiteral("fps")).toDouble(30));
+        m_rate = playback.value(QStringLiteral("rate")).toDouble(1);
+        m_volume = playback.value(QStringLiteral("volume")).toDouble(1);
+        if (m_volume > 0) m_unmutedVolume = m_volume;
+        m_audio->setVolume(m_volume);
+        m_resolution = playback.value(QStringLiteral("resolution")).toInt();
+        updatePosition(playback.value(QStringLiteral("position")).toDouble());
     }
     emit changed();
     if (selectedChanged && !selection.isEmpty()) probe();
@@ -316,24 +634,71 @@ void VideoPreviewController::resetSelection() {
     ++m_generation;
     ++m_thumbnailGeneration;
     m_audio->stop();
+    m_stream->stop();
+    cancelFrame();
+    m_proxyTimer.stop();
+    m_positionTimer.stop();
+    m_refineTimer.stop();
+    m_scrubbing = m_scrubResume = false;
     m_proxyPending = false; m_proxyReady = false; m_hasAudio = false;
+    m_proxyPath.clear();
     m_timer.stop(); m_playing = false; m_loaded = false; m_probing = false;
-    m_queuedFrame.reset(); m_frameSource.clear(); m_message.clear();
+    m_videoWidth = m_videoHeight = 0;
+    m_approximate = false;
+    m_frameSource.clear(); m_message.clear();
     m_thumbnails.clear(); m_thumbQueued = false; m_detailed = false;
     clearPreview();
+    m_cache->clear();
     m_store->clear();
+    updateResolutions(0);
     emit thumbnailsChanged(); emit frameChanged();
     fit();
 }
 bool VideoPreviewController::edit(const QString &method, const QJsonObject &args) {
     if (m_closed) return false;
+    // Selection edits must follow all writes for the previous selection.
+    if (m_positionTimer.isActive()) persistPosition();
+    flushPersistence();
     const auto result = m_bridge->invoke(method, args);
     if (!result.ok) { m_message = result.errorMessage; emit changed(); return false; }
     refreshState();
     return true;
 }
-bool VideoPreviewController::setting(const QString &key, const QJsonValue &value) {
-    return edit(QStringLiteral("video_set_playback"), {{QStringLiteral("setting"), QJsonObject{{key, value}}}});
+void VideoPreviewController::setting(const QString &key, const QJsonValue &value) {
+    persist(QStringLiteral("video_set_playback"), {{QStringLiteral("setting"), QJsonObject{{key, value}}}});
+}
+void VideoPreviewController::persist(const QString &method, const QJsonObject &args) {
+    if (m_closed) return;
+    // Coalesce adjacent writes for the same setting (e.g. the volume slider).
+    if (!m_persistence.isEmpty() && m_persistence.back().first == method &&
+        m_persistence.back().second.value(QStringLiteral("setting")).toObject().keys() ==
+            args.value(QStringLiteral("setting")).toObject().keys()) {
+        m_persistence.back().second = args;
+    } else {
+        m_persistence.enqueue({method, args});
+    }
+    dispatchPersistence();
+}
+void VideoPreviewController::dispatchPersistence() {
+    if (m_persisting || m_persistence.isEmpty()) return;
+    const auto command = m_persistence.dequeue();
+    m_persisting = true;
+    m_bridge->invokeAsync(command.first, command.second, this, [this](const RustResult &result) {
+        m_persisting = false;
+        if (!result.ok && !m_closed) { m_message = result.errorMessage; emit changed(); }
+        dispatchPersistence();
+    });
+}
+void VideoPreviewController::flushPersistence() {
+    QEventLoop loop;
+    while (m_persisting) {
+        loop.processEvents(QEventLoop::ExcludeUserInputEvents);
+        if (m_persisting) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+void VideoPreviewController::persistPosition() {
+    m_positionTimer.stop();
+    if (m_loaded) persist(QStringLiteral("video_seek"), {{QStringLiteral("seconds"), m_position}});
 }
 QStringList VideoPreviewController::localVideos(const QStringList &values) {
     static const QSet<QString> extensions{QStringLiteral("mp4"), QStringLiteral("mkv"), QStringLiteral("mov"),
@@ -360,7 +725,11 @@ void VideoPreviewController::addFiles(const QStringList &values) {
     if (!files.isEmpty()) edit(QStringLiteral("video_add_files"), {{QStringLiteral("files"), QJsonArray::fromStringList(files)}});
 }
 void VideoPreviewController::selectVideo(int index) { if (index >= 0 && index < m_playlist.size()) { pause(); edit(QStringLiteral("video_select"), {{QStringLiteral("index"), index}}); } }
-void VideoPreviewController::removeVideo(int index) { if (index >= 0 && index < m_playlist.size()) edit(QStringLiteral("video_remove"), {{QStringLiteral("index"), index}}); }
+void VideoPreviewController::removeVideo(int index) {
+    if (index < 0 || index >= m_playlist.size()) return;
+    if (m_playlist.at(index).toMap().value(QStringLiteral("selected")).toBool()) pause();
+    edit(QStringLiteral("video_remove"), {{QStringLiteral("index"), index}});
+}
 void VideoPreviewController::reorderVideo(int from, int to) {
     if (from >= 0 && to >= 0 && from < m_playlist.size() && to < m_playlist.size())
         edit(QStringLiteral("video_reorder"), {{QStringLiteral("from"), from}, {QStringLiteral("to"), to}});
@@ -380,141 +749,253 @@ void VideoPreviewController::probe() {
             const auto metadata = result.object();
             m_duration = metadata.value(QStringLiteral("duration_secs")).toDouble(m_duration);
             m_fps = std::max(1.0, metadata.value(QStringLiteral("fps")).toDouble(m_fps));
-            const int height = metadata.value(QStringLiteral("height")).toInt();
+            m_videoWidth = metadata.value(QStringLiteral("width")).toInt();
+            m_videoHeight = metadata.value(QStringLiteral("height")).toInt();
             m_hasAudio = metadata.value(QStringLiteral("has_audio")).toBool();
-            updateResolutions(height);
-            refreshState();
+            updateResolutions(std::min(m_videoWidth, m_videoHeight));
+            updatePosition(std::clamp(m_position, 0.0, m_duration));
             requestFrame(m_position);
-            prepareProxy(height);
+            scheduleProxy();
         } else { m_message = result.errorMessage; }
         emit changed();
     });
 }
-void VideoPreviewController::prepareProxy(int height) {
-    if (height < 2 || m_proxyPending || m_closed) return;
+void VideoPreviewController::scheduleProxy() {
+    if (!m_playing && m_loaded && !m_proxyReady && !m_proxyPending && !m_closed)
+        m_proxyTimer.start();
+}
+void VideoPreviewController::prepareProxy() {
+    const int height = std::min({m_videoWidth, m_videoHeight, 720});
+    if (height < 2 || m_proxyPending || m_proxyReady || m_closed || m_playing) return;
     const auto generation = m_generation;
     m_proxyPending = true;
-    m_proxyReady = false;
     emit changed();
     m_bridge->invokeAsync(QStringLiteral("video_prepare_proxy"), {{QStringLiteral("height"), height}}, this,
         [this, generation](const RustResult &result) {
             if (m_closed || generation != m_generation) return;
             m_proxyPending = false;
-            m_proxyReady = result.ok && !result.stringValue().isEmpty();
+            m_proxyPath = result.ok ? nativePath(result.stringValue()) : QString();
+            m_proxyReady = !m_proxyPath.isEmpty();
             emit changed();
         });
 }
 void VideoPreviewController::startAudio() {
     if (!m_hasAudio || !m_playing) return;
     m_audio->setVolume(m_volume);
-    m_audio->start(m_ffmpeg.isEmpty() ? QStringLiteral("ffmpeg") : m_ffmpeg, m_selected, m_position, m_rate);
+    m_audio->start(m_ffmpeg, m_selected, m_playOrigin, m_rate);
 }
-void VideoPreviewController::updateResolutions(int height) {
-    QVariantList options{QVariantMap{{QStringLiteral("label"), QStringLiteral("原始")}, {QStringLiteral("value"), 0}}};
-    for (const int value : {240, 360, 480, 720, 1080, 1440, 2160}) {
-        if (height > 0 && value >= height) continue;
-        options.append(QVariantMap{{QStringLiteral("label"), QString::number(value) + QStringLiteral("p")}, {QStringLiteral("value"), value}});
+void VideoPreviewController::updateResolutions(int shortSide) {
+    QVariantList options{QVariantMap{{QStringLiteral("label"), QStringLiteral("原生")}, {QStringLiteral("value"), 0}}};
+    const std::array<int, 4> sizes{720, 1080, 1440, 2160};
+    const std::array<QString, 4> labels{QStringLiteral("720P"), QStringLiteral("1080P"),
+                                       QStringLiteral("2K"), QStringLiteral("4K")};
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        if (sizes[i] <= shortSide)
+            options.append(QVariantMap{{QStringLiteral("label"), labels[i]}, {QStringLiteral("value"), sizes[i]}});
     }
     m_resolutions = options;
     emit resolutionOptionsChanged();
 }
-void VideoPreviewController::requestFrame(double position) {
+QSize VideoPreviewController::outputSize() const {
+    const double aspect = double(m_videoWidth) / std::max(1, m_videoHeight);
+    const double fittedHeight = std::min(double(m_viewHeight), m_viewWidth / std::max(0.001, aspect));
+    constexpr std::array<int, 6> buckets{600, 720, 1080, 1440, 2160, 4320};
+    const auto bucket = std::lower_bound(buckets.begin(), buckets.end(), fittedHeight);
+    double scale = std::min(1.0, double(bucket == buckets.end() ? buckets.back() : *bucket) /
+                                 std::max(1, m_videoHeight));
+    if (m_resolution > 0)
+        scale = std::min(scale, double(m_resolution) / std::max(1, std::min(m_videoWidth, m_videoHeight)));
+    return {std::max(2, int(m_videoWidth * scale) & ~1), std::max(2, int(m_videoHeight * scale) & ~1)};
+}
+void VideoPreviewController::presentFrame(double position, const QImage &image, bool approximate) {
+    m_cache->put({position, image, approximate});
+    m_store->putLive(image);
+    m_frameSource = sourcePrefix + QStringLiteral("live/%1").arg(++m_imageId);
+    m_approximate = approximate;
+    m_message.clear();
+    updatePosition(std::min(position, m_duration));
+    emit frameChanged();
+}
+void VideoPreviewController::cancelFrame() {
+    m_seekDecoder->cancel();
+    m_framePending = false;
+    m_resumeAfterFrame = false;
+}
+void VideoPreviewController::requestFrame(double position, bool allowProxy) {
     if (m_closed || !m_loaded || !std::isfinite(position)) return;
     position = std::clamp(position, 0.0, std::max(0.0, m_duration));
-    if (m_framePending) {
-        m_queuedFrame = position;
-        if (!m_playing) updatePosition(position);
+    m_seekDecoder->cancel();
+    m_framePending = false;
+    updatePosition(position);
+    if (auto cached = m_cache->get(position, outputSize(), allowProxy)) {
+        presentFrame(position, cached->image, cached->approximate);
+        emit changed();
+        if (m_resumeAfterFrame) {
+            m_resumeAfterFrame = false;
+            play();
+        }
         return;
     }
+    const bool proxy = allowProxy && m_proxyReady;
     m_framePending = true;
-    m_queuedFrame.reset();
-    if (!m_playing) updatePosition(position);
-    const auto generation = m_generation;
+    m_seekDecoder->request({m_ffmpeg, proxy ? m_proxyPath : m_selected, outputSize(),
+                            position, m_duration, m_fps, proxy});
+    m_timer.start();
     emit changed();
-    m_bridge->invokeAsync(QStringLiteral("video_scrub"), {{QStringLiteral("position"), position}}, this,
-        [this, generation, position](const RustResult &result) {
-            m_framePending = false;
-            if (m_closed) return;
-            if (generation == m_generation) {
-                if (result.ok && !m_queuedFrame) {
-                    const auto image = m_bridge->videoFrame(result.stringValue());
-                    if (!image.isNull()) {
-                        const auto id = QStringLiteral("frame-%1").arg(++m_imageId);
-                        m_store->put(id, image);
-                        m_frameSource = sourcePrefix + id;
-                        m_message.clear();
-                        updatePosition(position);
-                        emit frameChanged();
-                    } else m_message = QStringLiteral("无法读取视频帧");
-                } else if (!result.ok && !m_queuedFrame) m_message = result.errorMessage;
-            }
-            if (m_queuedFrame) {
-                const auto next = *m_queuedFrame;
-                m_queuedFrame.reset();
-                requestFrame(next);
-            }
-            emit changed();
-        });
 }
 void VideoPreviewController::seek(double position) {
     if (!m_loaded || !std::isfinite(position)) return;
     pause();
+    m_refineTimer.stop();
     requestFrame(position);
+    persistPosition();
 }
-void VideoPreviewController::scrub(double position) { if (m_playing) pause(); requestFrame(position); }
-void VideoPreviewController::beginScrub() { pause(); m_scrubbing = true; clearPreview(); }
-void VideoPreviewController::endScrub(double position) { m_scrubbing = false; seek(position); }
-void VideoPreviewController::step(int direction) {
-    if (!m_loaded) return;
+void VideoPreviewController::scrub(double position) {
+    if (!m_loaded || !std::isfinite(position)) return;
+    if (m_playing) pause();
+    requestFrame(position, m_scrubbing);
+    if (m_scrubbing) m_refineTimer.start();
+    else m_positionTimer.start();
+}
+void VideoPreviewController::beginScrub() {
+    if (m_scrubbing || !m_loaded) return;
+    m_scrubResume = m_playing;
     pause();
-    if (m_framePending) { requestFrame(m_queuedFrame.value_or(m_position) + direction / m_fps); return; }
-    if (edit(QStringLiteral("video_step"), {{QStringLiteral("frames"), direction}})) requestFrame(m_position);
+    m_scrubbing = true;
+    clearPreview();
 }
-void VideoPreviewController::resetClock() {
-    m_playOrigin = m_position;
-    m_clock.restart();
-    m_timer.start(std::max(10, static_cast<int>(std::round(1000.0 / (m_fps * m_rate)))));
+void VideoPreviewController::endScrub(double position) {
+    if (!m_loaded || !std::isfinite(position)) return;
+    m_scrubbing = false;
+    m_refineTimer.stop();
+    m_resumeAfterFrame = std::exchange(m_scrubResume, false);
+    requestFrame(position);
+    persistPosition();
+}
+void VideoPreviewController::step(int direction) {
+    if (!m_loaded || direction == 0) return;
+    pause();
+    m_refineTimer.stop();
+    requestFrame(m_position + direction / m_fps);
+    m_positionTimer.start();
+}
+void VideoPreviewController::startStream() {
+    cancelFrame();
+    m_proxyTimer.stop();
+    m_refineTimer.stop();
+    m_audio->stop();
+    m_playOrigin = std::min(m_position, std::max(0.0, m_duration - 1.0 / m_fps));
+    m_clockOffset = 0;
+    m_clock.invalidate();
+    m_stream->start(m_ffmpeg, m_selected, outputSize(), m_playOrigin, m_fps);
+    startAudio();
+    m_timer.start();
 }
 void VideoPreviewController::tick() {
-    if (!m_playing || !m_loaded || !m_previewActive || m_closed) return;
-    const auto target = m_playOrigin + static_cast<double>(m_clock.elapsed()) * m_rate / 1000.0;
-    if (target >= m_duration - 0.5 / m_fps) {
-        pause();
-        updatePosition(m_duration);
-        requestFrame(m_duration);
+    if (m_closed) return;
+    if (!m_playing) {
+        if (auto frame = m_seekDecoder->take()) {
+            m_framePending = false;
+            if (!frame->image.isNull()) presentFrame(frame->position, frame->image, frame->approximate);
+            else m_message = QStringLiteral("无法读取视频帧");
+            const bool resume = std::exchange(m_resumeAfterFrame, false);
+            emit changed();
+            if (resume && !frame->image.isNull()) play();
+        }
+        if (!m_playing && !m_framePending) m_timer.stop();
         return;
     }
-    if (!m_framePending) requestFrame(std::floor(target * m_fps) / m_fps);
+    if (!m_loaded || !m_previewActive) return;
+    if (!m_clock.isValid()) {
+        if (m_audio->isRunning() && !m_audio->isReady()) return;
+        if (auto first = m_stream->take(m_playOrigin)) {
+            presentFrame(first->position, first->image);
+            m_clock.start();
+            m_audio->release();
+        } else if (m_stream->drained()) {
+            pause();
+            m_message = QStringLiteral("无法读取视频帧");
+            emit changed();
+        }
+        return;
+    }
+    // Re-anchor the wall clock to each hardware reading, so it can continue
+    // from the last audio position after the device drains or becomes unavailable.
+    if (auto elapsed = m_audio->elapsedSeconds();
+        elapsed && (m_audio->isRunning() || *elapsed > m_clockOffset)) {
+        m_clockOffset = *elapsed;
+        m_clock.restart();
+    }
+    const double target = m_playOrigin + m_clockOffset + double(m_clock.elapsed()) * m_rate / 1000.0;
+    std::optional<DecodedFrame> latest;
+    while (auto frame = m_stream->take(target)) {
+        m_cache->put(*frame);
+        latest = std::move(frame);
+    }
+    if (latest) presentFrame(latest->position, latest->image);
+    if (m_stream->drained()) {
+        if (m_stream->failed()) {
+            pause();
+            m_message = QStringLiteral("无法读取视频帧");
+            emit changed();
+        } else if (target >= m_duration) {
+            updatePosition(m_duration);
+            pause();
+        }
+    }
 }
 void VideoPreviewController::play() {
-    if (!m_loaded || m_playing || m_closed) return;
-    if (m_position >= m_duration - 1.0 / m_fps) {
-        if (!edit(QStringLiteral("video_seek"), {{QStringLiteral("seconds"), 0}})) return;
+    if (!m_loaded || m_playing || m_closed || !m_previewActive) return;
+    if (m_positionTimer.isActive()) persistPosition();
+    if (m_position >= m_duration) {
+        updatePosition(0);
+        persistPosition();
     }
+    m_playing = true;
+    m_message.clear();
+    startStream();
     setting(QStringLiteral("playing"), true);
+    emit changed();
 }
 void VideoPreviewController::pause() {
+    m_resumeAfterFrame = false;
+    if (!m_playing) return;
+    m_playing = false;
     m_timer.stop();
+    m_stream->stop();
     m_audio->stop();
-    if (m_playing) setting(QStringLiteral("playing"), false);
+    setting(QStringLiteral("playing"), false);
+    persistPosition();
+    scheduleProxy();
+    emit changed();
 }
 void VideoPreviewController::togglePlayback() { if (m_playing) pause(); else play(); }
 void VideoPreviewController::setRate(double rate) {
     if (!std::isfinite(rate) || rate <= 0) return;
-    const bool resume = m_playing;
-    m_audio->stop();
-    setting(QStringLiteral("rate"), std::clamp(rate, 0.1, 8.0));
-    if (resume && m_playing) { resetClock(); startAudio(); }
+    m_rate = std::clamp(rate, 0.1, 8.0);
+    setting(QStringLiteral("rate"), m_rate);
+    if (m_playing) startStream();
+    emit changed();
 }
 void VideoPreviewController::setVolume(double volume) {
-    if (std::isfinite(volume)) setting(QStringLiteral("volume"), std::clamp(volume, 0.0, 1.0));
+    if (!std::isfinite(volume)) return;
+    m_volume = std::clamp(volume, 0.0, 1.0);
+    if (m_volume > 0) m_unmutedVolume = m_volume;
+    m_audio->setVolume(m_volume);
+    setting(QStringLiteral("volume"), m_volume);
+    emit changed();
 }
 void VideoPreviewController::toggleMute() {
     setVolume(m_volume > 0 ? 0 : m_unmutedVolume);
 }
 void VideoPreviewController::setResolution(int value) {
-    if (value < 0 || !m_loaded) return;
-    if (setting(QStringLiteral("resolution"), value == 0 ? QJsonValue(QJsonValue::Null) : QJsonValue(value))) requestFrame(m_position);
+    if (value < 0 || !m_loaded || value == m_resolution) return;
+    m_resolution = value;
+    m_cache->clear();
+    setting(QStringLiteral("resolution"), value == 0 ? QJsonValue(QJsonValue::Null) : QJsonValue(value));
+    if (m_playing) startStream();
+    else requestFrame(m_position);
+    emit changed();
 }
 void VideoPreviewController::toggleList() { m_listVisible = !m_listVisible; emit changed(); }
 void VideoPreviewController::closeList() { if (m_listVisible) { m_listVisible = false; emit changed(); } }
@@ -535,8 +1016,8 @@ bool VideoPreviewController::copyViewportImage(const QImage &image) {
 }
 bool VideoPreviewController::copyFrameToClipboard() { return copyViewportImage(m_store->get(m_frameSource.mid(sourcePrefix.size()))); }
 void VideoPreviewController::setPreviewViewport(double width, double height) {
-    Q_UNUSED(width);
-    if (std::isfinite(height)) m_viewHeight = static_cast<int>(std::clamp(height, 80.0, 1080.0));
+    if (std::isfinite(width)) m_viewWidth = static_cast<int>(std::clamp(width, 80.0, 16384.0));
+    if (std::isfinite(height)) m_viewHeight = static_cast<int>(std::clamp(height, 80.0, 4320.0));
 }
 void VideoPreviewController::setPreviewActive(bool active) {
     m_previewActive = active;
@@ -624,14 +1105,17 @@ void VideoPreviewController::requestThumbnails(double start, double end, double 
 void VideoPreviewController::shutdown() {
     if (m_closed) return;
     pause();
+    if (m_positionTimer.isActive()) persistPosition();
     m_closed = true;
     m_timer.stop();
+    m_proxyTimer.stop();
+    m_refineTimer.stop();
+    m_positionTimer.stop();
     m_audio->stop();
+    m_stream->stop();
+    cancelFrame();
     ++m_generation;
-    m_queuedFrame.reset();
+    flushPersistence();
+    m_cache->clear();
     m_store->clear();
 }
-
-
-
-
