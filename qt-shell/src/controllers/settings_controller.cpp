@@ -33,7 +33,15 @@ bool SettingsController::terminalEnabled() const { return field(QStringLiteral("
 bool SettingsController::floatingLauncherEnabled() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("enabled")).toBool(true); }
 QString SettingsController::floatingLauncherStyle() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("style")).toString(QStringLiteral("default")); }
 bool SettingsController::userGuideSeen() const { return field(QStringLiteral("appearance"),QStringLiteral("user_guide_seen")).toBool(); }
+bool SettingsController::themeSupportsDarkMode(const QString &style) const {
+    if (style == QStringLiteral("mario") || style == QStringLiteral("winxp"))
+        return false;
+    const auto config = QJsonDocument::fromJson(themeConfigJson(style).toUtf8()).object();
+    return config.value(QStringLiteral("supportsDarkMode")).toBool(true);
+}
 bool SettingsController::darkTheme() const {
+    if (!themeSupportsDarkMode(themeStyle()))
+        return false;
     return themeMode()==QStringLiteral("dark") ||
         (themeMode()==QStringLiteral("system") && QGuiApplication::styleHints()->colorScheme()==Qt::ColorScheme::Dark);
 }

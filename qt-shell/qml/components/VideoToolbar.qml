@@ -25,7 +25,7 @@ RowLayout {
         implicitHeight: root.chrome ? Theme.captionActionHeight : Theme.controlHeight
         Layout.preferredHeight: root.chrome ? Theme.captionActionHeight : 30
         compact: true
-        showHoverTips: false
+        showHoverTips: compact
         labelFontWeight: root.chrome ? Font.Normal : Font.DemiBold
         radius: root.chrome ? Theme.radiusTiny : Theme.radiusSmall
         contentSpacing: root.chrome ? 6 : (compact ? 0 : Theme.controlSpacing)

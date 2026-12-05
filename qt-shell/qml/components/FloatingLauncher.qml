@@ -164,6 +164,8 @@ Item {
         readonly property var floatingStylePalette: root._visualPalette
         id: panel
         readonly property bool glassBackgroundReady: desktopBackground.ready
+        // Popup.Item lives in the window overlay, outside this isolated drawer body.
+        readonly property Item popupBackgroundSource: !LauncherStyle.mechanical ? panelSurface : null
         DesktopBackground {
             id: desktopBackground; hostWindow: panel; drawBackground: false
             // DWM's whole-HWND material also fills the transparent animation
@@ -321,9 +323,9 @@ Item {
                     glyphSize: 16
                     backgroundColor: "transparent"
                     hoverColor: "transparent"
-                    foregroundColor: hovered ? _visualPalette.primaryText : "#A9B0BA"
+                    foregroundColor: hovered ? _visualPalette.primaryText : LauncherPalette.decadeSortForeground
                     border.width: 0
-                    radius: 1
+                    radius: Theme.radiusNone
                     DecadePackControlFace {
                         anchors.fill: parent; z: -1
                         hovered: sortKey.hovered; pressed: sortKey.pressed
@@ -347,6 +349,8 @@ Item {
                 GlassSurface {
                     anchors.fill: parent
                     cornerRadius: Theme.radiusMedium
+                    variant: "prominent"
+                    elevated: false
                     tintColor: _visualPalette.surfaceContainerLow
                     z: -0.5
                 }
@@ -409,8 +413,8 @@ Item {
                             clearButtonEnabled: true
                             placeholderText: "搜索脚本..."
                             text: root.searchQuery
-                            color: "#D4D8DF"
-                            placeholderTextColor: "#7F8895"
+                            color: LauncherPalette.decadeSearchText
+                            placeholderTextColor: LauncherPalette.decadeSearchPlaceholder
                             font.pixelSize: LauncherStyle.decade ? Theme.fontCaption : Theme.fontSupporting
                             onTextChanged: {
                                 if (root.searchQuery !== text) {
@@ -421,20 +425,20 @@ Item {
                             background: Item {
                                 Rectangle {
                                     anchors.fill: parent
-                                    radius: 1
-                                    color: "#07090C"
-                                    border.color: titleSearch.activeFocus ? "#89516F" : "#3B424C"
+                                    radius: Theme.radiusNone
+                                    color: LauncherPalette.decadeSearchOuter
+                                    border.color: titleSearch.activeFocus ? LauncherPalette.decadeSearchFocusBorder : LauncherPalette.decadeSearchBorder
                                 }
                                 Rectangle {
                                     anchors.fill: parent; anchors.margins: 3
-                                    radius: 1
-                                    color: "#0E1217"
-                                    border.color: "#1E252D"
+                                    radius: Theme.radiusNone
+                                    color: LauncherPalette.decadeSearchInner
+                                    border.color: LauncherPalette.decadeSearchInnerBorder
                                 }
                                 Rectangle {
                                     x: 1; y: 8
                                     width: 2; height: parent.height - 16
-                                    color: titleSearch.activeFocus ? _visualPalette.primary : "#515B68"
+                                    color: titleSearch.activeFocus ? _visualPalette.primary : LauncherPalette.decadeSearchRail
                                 }
                                 MaterialIcon {
                                     anchors.left: parent.left
@@ -442,7 +446,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     icon: "search"
                                     iconSize: 16
-                                    color: titleSearch.activeFocus ? _visualPalette.primaryText : "#8D98A6"
+                                    color: titleSearch.activeFocus ? _visualPalette.primaryText : LauncherPalette.decadeSearchIcon
                                 }
                             }
                         }
@@ -517,11 +521,13 @@ Item {
                 enabled: panel.revealRequested && (!LauncherStyle.decade || panel.revealProgress === 1)
                 visible: !LauncherStyle.decade || panel.revealProgress > 0
                 radius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusMedium
-                topLeftRadius: !LauncherStyle.decade && tip.y < radius ? 0 : radius
-                bottomLeftRadius: !LauncherStyle.decade && tip.y + tip.height > height - radius ? 0 : radius
+                topLeftRadius: !LauncherStyle.decade && tip.y < radius ? Theme.radiusNone : radius
+                bottomLeftRadius: !LauncherStyle.decade && tip.y + tip.height > height - radius ? Theme.radiusNone : radius
                 color: LauncherStyle.decade || _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
                 GlassSurface {
                     anchors.fill: parent; cornerRadius: parent.radius
+                    variant: "prominent"
+                    elevated: false
                     tintColor: _visualPalette.surfaceContainerLow; z: -0.5
                 }
                 border.width: LauncherStyle.decade ? 0 : 1
@@ -573,7 +579,7 @@ Item {
                             text: root.controller.pinned ? "取消置顶" : "置顶卡包"
                             iconName: "push_pin"
                             tonal: true
-                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusControl
+                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
                             border.width: 0
                             color: root.controller.pinned ? _visualPalette.primaryContainer
                                 : hovered ? _visualPalette.surfaceContainer : "transparent"
@@ -595,7 +601,7 @@ Item {
                             text: LauncherStyle.decade ? "收回全部卡牌" : "关闭全部脚本弹窗"
                             iconName: "layers_clear"
                             tonal: true
-                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusControl
+                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
                             border.width: 0
                             disabledOpacity: LauncherStyle.decade ? 0.4 : 1
                             enabled: root.controller.openCardCount > 0 || scripts.pendingLaunchCount > 0
@@ -620,7 +626,7 @@ Item {
                             text: LauncherStyle.decade ? "合上卡包" : "收起"
                             iconName: LauncherStyle.decade ? "remove" : "chevron_right"
                             tonal: true
-                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusControl
+                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
                             border.width: 0
                             color: hovered ? _visualPalette.surfaceContainer : "transparent"
                             onClicked: root.controller.collapse()

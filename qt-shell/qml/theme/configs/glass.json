@@ -1,6 +1,8 @@
 {
   "name": "Glass",
   "description": "Liquid glass material over the standard light/dark theme",
+  "supportsDarkMode": true,
+  "supportsGlass": true,
   "colors": {
     "primary": "#075fc6",
     "primaryForeground": "#ffffff",
@@ -57,6 +59,7 @@
     "popupSurface": "#F2F4F9FF",
     "popupHover": "#DCE6F0FF",
     "terminalBackground": "#A0FFFFFF",
+    "terminalHistorySelection": "#CFE4FF",
     "inputBorder": "#8091A3B8",
     "sidebar": "#f7f8fa",
     "navigationHover": "#e9eaec",
@@ -274,16 +277,35 @@
     "disabled": "#ECE8F3"
   },
   "material": {
-    "pagePopupOpacity": 0.32,
+    "pagePopupOpacity": 0.62,
     "lightPagePopupTint": "#A6B3C5",
     "darkPagePopupOpacity": 0.72,
+    "lightDialogPopupOpacity": 0.72,
+    "darkDialogPopupOpacity": 0.78,
     "lightPageBackdropColor": "#B6C2D2",
     "pageTooltipOpacity": 0.88,
-    "popupBlurRadius": 64,
+    "popupBlurRadius": 36,
+    "dialogBlurRadius": 48,
     "tooltipOpacity": 0.97,
     "surfaceOpacity": 0.16,
     "lightSurfaceOpacity": 0.1,
     "lightTintStrength": 0.25,
-    "darkTintStrength": 0.32
+    "darkTintStrength": 0.32,
+    "controlLightOpacity": 0.36,
+    "controlDarkOpacity": 0.28,
+    "tintedLightOpacity": 0.74,
+    "tintedDarkOpacity": 0.78,
+    "clearLightOpacity": 0.16,
+    "clearDarkOpacity": 0.20,
+    "wellLightOpacity": 0.24,
+    "wellDarkOpacity": 0.30,
+    "surfaceLightOpacity": 0.14,
+    "surfaceDarkOpacity": 0.18,
+    "prominentLightOpacity": 0.44,
+    "prominentDarkOpacity": 0.56,
+    "specularLight": 0.64,
+    "specularDark": 0.58,
+    "cornerPower": 4,
+    "hiChroma": 0.45
   }
 }

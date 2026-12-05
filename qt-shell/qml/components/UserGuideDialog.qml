@@ -120,7 +120,7 @@ AppDialog {
                                 wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
                                 font.family: "Cascadia Mono"; font.pixelSize: Theme.fontCode
                                 color: _visualPalette.consoleText; padding: Theme.space12
-                                background: Rectangle { radius: Theme.radiusConsole; color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
+                                background: Rectangle { radius: Theme.radiusSmall; color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
                                     GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 } }
                             }
                         }

@@ -17,15 +17,45 @@ Rectangle {
     Layout.preferredWidth: 52
     Layout.preferredHeight: 28
     radius: height / 2
-    color: checked ? _visualPalette.primary : _visualPalette.outline
+    opacity: enabled ? 1 : 0.48
+    color: _visualPalette.glassMode ? "transparent" : !enabled ? _visualPalette.surfaceContainerHigh : (checked ? _visualPalette.primary : _visualPalette.outline)
+
+    GlassSurface {
+        anchors.fill: parent
+        cornerRadius: toggle.radius
+        tintColor: !toggle.enabled ? _visualPalette.surfaceContainerHigh
+                   : toggle.checked ? _visualPalette.primary : _visualPalette.darkMode
+                       ? _visualPalette.surfaceContainerHigh : Qt.alpha(_visualPalette.outline, 1)
+        opacityFloor: toggle.enabled && !toggle.checked && !_visualPalette.darkMode ? 0.58 : 0
+        variant: toggle.checked ? "tinted" : "well"
+        interactive: true
+        hovered: mouseArea.containsMouse
+        pressed: mouseArea.pressed
+    }
 
     Rectangle {
-        width: 22
-        height: 22
-        radius: 11
+        objectName: "toggleThumb"
+        width: _visualPalette.glassMode && mouseArea.pressed ? 28 : 22
+        height: _visualPalette.glassMode && mouseArea.pressed ? 24 : 22
+        radius: height / 2
         x: toggle.checked ? toggle.width - width - 3 : 3
         anchors.verticalCenter: parent.verticalCenter
-        color: "white"
+        color: _visualPalette.glassMode ? "transparent" : _visualPalette.toggleThumb
+        GlassSurface {
+            anchors.fill: parent
+            cornerRadius: parent.radius
+            overlay: true
+            tintColor: "#ffffff"
+            variant: mouseArea.pressed ? "clear" : "tinted"
+            tintStrength: mouseArea.pressed ? variantOpacity : 0.90
+            interactive: true
+            elevated: true
+            hovered: mouseArea.containsMouse
+            pressed: mouseArea.pressed
+            lensActive: mouseArea.pressed
+        }
+        Behavior on width { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        Behavior on height { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
         Behavior on x {
             NumberAnimation {
@@ -36,8 +66,11 @@ Rectangle {
     }
 
     MouseArea {
+        id: mouseArea
+        hoverEnabled: _visualPalette.glassMode
         anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
-        onClicked: toggle.toggled(!toggle.checked)
+        enabled: toggle.enabled
+        cursorShape: toggle.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: if (toggle.enabled) toggle.toggled(!toggle.checked)
     }
 }

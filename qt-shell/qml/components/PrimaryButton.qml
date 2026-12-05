@@ -15,6 +15,7 @@ Item {
     property string iconName: "play_arrow"
     property Component iconComponent: null
     property bool tonal: false
+    property string glassVariant: dangerStyle || successStyle || !tonal ? "tinted" : "regular"
     property bool compact: false
     property bool showHoverTips: compact
     property int tipExpansionDirection: Qt.Vertical
@@ -46,7 +47,7 @@ Item {
     implicitHeight: Theme.controlHeight
     implicitWidth: compact ? Theme.controlHeight : Math.max(Theme.controlHeight, buttonLabel.implicitWidth + (iconName.length > 0 ? glyphSize + contentSpacing : 0) + Theme.space32)
     opacity: enabled ? 1 : disabledOpacity
-    radius: Theme.radiusControl
+    radius: Theme.radiusSmall
     readonly property color regularBackground: !enabled ? (_visualPalette.buttonDisabled || _visualPalette.surfaceContainerHigh)
                     : dangerStyle ? (mouseArea.containsMouse ? Qt.darker(_visualPalette.errorColor, 1.08) : _visualPalette.errorColor)
                     : successStyle ? (mouseArea.containsMouse ? Qt.darker(_visualPalette.success, 1.08) : _visualPalette.success)
@@ -59,21 +60,31 @@ Item {
         activationSource: root
         available: root.showHoverTips
         text: root.text
-        textColor: root.color.a > 0 ? root.contentColor : _visualPalette.textPrimary
         background: Rectangle {
             id: buttonBackground
             anchors.fill: parent
-            color: root.color.a === 0 && (tip.reveal > 0 || (root.hovered && tip.available && root.enabled))
+            scale: _visualPalette.glassMode && root.pressed ? 0.965 : 1.0
+            Behavior on scale { enabled: _visualPalette.glassMode; NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+            color: _visualPalette.glassMode && root.color.a > 0 ? "transparent" : root.color.a === 0 && root.hovered && tip.available && root.enabled
                 ? _visualPalette.surfaceContainer : root.color
             border.width: root.pressed ? Theme.borderWidthMedium : Theme.borderWidthThin
-            border.color: !root.enabled ? _visualPalette.outline
+            border.color: _visualPalette.glassMode ? (root.activeFocus ? _visualPalette.primary : "transparent")
+                : !root.enabled ? _visualPalette.outline
                 : root.pressed ? _visualPalette.buttonShadow
                 : root.dangerStyle ? _visualPalette.errorColor
                 : root.hovered ? _visualPalette.primaryHover : _visualPalette.primary
             GlassSurface {
                 anchors.fill: parent; cornerRadius: root.radius
-                tintColor: root.color; pressed: root.pressed
-                minimumTintOpacity: 0.96
+                tintColor: Qt.alpha(root.glassVariant === "tinted" && root.contentColor.r > 0.85
+                                    && root.contentColor.g > 0.85 && root.contentColor.b > 0.85
+                                    ? Qt.darker(root.color, 1.35) : root.color, 1)
+                variant: root.glassVariant
+                interactive: true
+                elevated: root.enabled && !root.captionAction
+                hovered: root.hovered
+                pressed: root.pressed
+                focused: root.activeFocus
+                specularIntensity: root.enabled ? -1 : 0.28
                 visible: _visualPalette.glassMode && root.color.a > 0 && !root.captionHighlight
             }
 

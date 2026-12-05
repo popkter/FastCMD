@@ -228,12 +228,15 @@ if(WIN32 AND BUILD_TESTING)
     find_program(QML_TEST_RUNNER NAMES qmltestrunner.exe qmltestrunner
         HINTS "${QT_BIN_DIR}" NO_DEFAULT_PATH)
     if(QML_TEST_RUNNER)
-        foreach(test_name tst_terminal_tab_close tst_parity_components)
+        foreach(test_name tst_terminal_tab_close tst_parity_components tst_theme_tokens)
             add_test(NAME ${test_name} COMMAND "${QML_TEST_RUNNER}"
                 -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test_name}.qml")
             set_tests_properties(${test_name} PROPERTIES TIMEOUT 60
                 ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic;QT_FORCE_STDERR_LOGGING=1"
                 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT_BIN_DIR}")
+            if(test_name STREQUAL "tst_theme_tokens")
+                set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT "QML_XHR_ALLOW_FILE_READ=1")
+            endif()
             if(CMAKE_VERSION VERSION_LESS 3.22)
                 set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
                     "PATH=${QT_BIN_DIR}\\;${inherited_path}")

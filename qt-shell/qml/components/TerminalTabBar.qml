@@ -23,16 +23,7 @@ Item {
     implicitHeight: 32
     readonly property real interactiveWidth: Math.min(width,
         terminalTabAddButton.x + terminalTabAddButton.width)
-    readonly property var groupColors: [
-        { id: "slate", name: "灰色", light: "#63748b", dark: "#a5b4c8" },
-        { id: "blue", name: "蓝色", light: "#276dc4", dark: "#8bbcff" },
-        { id: "red", name: "红色", light: "#ba4342", dark: "#ff9c99" },
-        { id: "amber", name: "琥珀色", light: "#926100", dark: "#ffd47a" },
-        { id: "green", name: "绿色", light: "#347543", dark: "#91d29a" },
-        { id: "pink", name: "粉色", light: "#a73f76", dark: "#ffa6d2" },
-        { id: "purple", name: "紫色", light: "#7850ad", dark: "#d4b0ff" },
-        { id: "teal", name: "青色", light: "#007876", dark: "#71d9d0" }
-    ]
+    readonly property var groupColors: Theme.terminalGroupPalette
     // Share the controller data across delegates and menus in the visible strip.
     readonly property var tabs: visible ? root.controller.terminalTabs : []
     readonly property var groups: visible ? (root.controller.terminalTabGroups || []) : []
@@ -89,8 +80,7 @@ Item {
     property point dragPoint
 
     function groupColor(colorId) {
-        var entry = root.groupColors.find(color => color.id === colorId) || root.groupColors[0]
-        return root._visualPalette.darkMode ? entry.dark : entry.light
+        return Theme.terminalGroupColor(colorId, root._visualPalette.darkMode)
     }
     function groupHeaderWidth(group) {
         return group.title ? 96 : 28
@@ -545,7 +535,7 @@ Item {
                                 Layout.leftMargin: groupHeader.width <= 28 ? 10 : 8
                                 Layout.preferredWidth: 8
                                 Layout.preferredHeight: 8
-                                radius: 4
+                                radius: Theme.radiusTiny
                                 color: entry.accent
                             }
                             Text {
@@ -593,7 +583,7 @@ Item {
                         y: root.vertical ? tab.y : tab.y + tab.height - height
                         width: root.vertical ? 3 : tab.width + (entry.lastInGroup ? 0 : terminalTabs.spacing)
                         height: root.vertical ? tab.height + (entry.lastInGroup ? 0 : terminalTabs.spacing) : 2
-                        radius: 1
+                        radius: Math.min(width, height) / 2
                         color: entry.accent
                     }
 
@@ -629,7 +619,7 @@ Item {
                                 id: tabBackground
                                 anchors.fill: parent
                                 radius: Theme.radiusSmall
-                                color: _visualPalette.glassMode ? (tabTip.reveal > 0 ? _visualPalette.surface : "transparent") : tab.selected || tab.multiSelected ? root.selectedBackground
+                                color: _visualPalette.glassMode ? "transparent" : tab.selected || tab.multiSelected ? root.selectedBackground
                                     : tabHover.hovered ? root.hoverBackground : "transparent"
                                 GlassListHighlight {
                                     objectName: "terminalTabGlass_" + tab.tabInfo.tabId
@@ -652,7 +642,7 @@ Item {
                                     z: 2
                                     visible: root.vertical && tab.selected
                                     x: 0; y: 6; width: 3; height: parent.height - 12
-                                    radius: 1.5; color: _visualPalette.navigationActiveBorder
+                                    radius: width / 2; color: _visualPalette.navigationActiveBorder
                                 },
                                 RowLayout {
                                     id: tabContent
@@ -991,7 +981,7 @@ Item {
                                 anchors.fill: parent
                                 Rectangle {
                                     anchors.centerIn: parent
-                                    width: 16; height: 16; radius: 8
+                                    width: 16; height: 16; radius: width / 2
                                     color: swatch.accent
                                 }
                             }

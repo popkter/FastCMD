@@ -25,13 +25,19 @@ const DEFAULT_ROWS: u16 = 30;
 const NO_SHELL_ERROR: &str = "未找到可用的系统终端（PowerShell / cmd），请在设置中安装 PowerShell 7 插件或指定有效的本地可执行文件。";
 
 // Works identically in PowerShell 7 (pwsh.exe) and Windows PowerShell 5.1 (powershell.exe):
-// configures UTF-8 I/O and emits OSC 7 working-directory updates from the prompt.
+// configures UTF-8 I/O, marks PSReadLine history selections, and emits OSC 7
+// working-directory updates from the prompt.
 const POWERSHELL_BOOTSTRAP: &str = concat!(
     "try { ",
     "$OutputEncoding = New-Object System.Text.UTF8Encoding $false; ",
     "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; ",
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
     "if ($env:SystemRoot) { & \"$env:SystemRoot\\System32\\chcp.com\" 65001 > $null } ",
+    "} catch {}; ",
+    "try { ",
+    "if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) { ",
+    "Set-PSReadLineOption -Colors @{ ListPredictionSelected = \"$([char]27)[48;2;48;68;95m\" } -ErrorAction Stop -WarningAction SilentlyContinue ",
+    "} ",
     "} catch {}; ",
     "$global:PopToolsOrigPrompt = ${function:prompt}; ",
     "$global:PopToolsLastDir = $null; ",

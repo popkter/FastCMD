@@ -106,7 +106,7 @@ ColumnLayout {
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
 
-            border.color: parent.activeFocus ? _visualPalette.primary : "#A8CFFF"
+            border.color: parent.activeFocus ? _visualPalette.primary : _visualPalette.inputBorder
             border.width: parent.activeFocus ? 2 : 1
         }
         Component.onCompleted: text = root.controller.recordingOutputDirectory
@@ -130,7 +130,7 @@ ColumnLayout {
             tonal: true
             foregroundColor: _visualPalette.primaryText
             border.width: 0
-            radius: Theme.radiusControl
+            radius: Theme.radiusSmall
             z: 201
             color: hovered ? _visualPalette.primaryContainerHover : _visualPalette.primaryContainer
             onClicked: root.controller.chooseRecordingOutputDirectory()

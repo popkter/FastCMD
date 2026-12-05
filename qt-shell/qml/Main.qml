@@ -47,22 +47,18 @@ ApplicationWindow {
     palette.highlightedText: Theme.primaryForeground
     palette.placeholderText: Theme.textSecondary
 
-    Binding {
-        target: Theme
-        property: "darkMode"
-        value: settingsController.darkTheme
+    function refreshTheme() {
+        const themeId = settingsController.themeStyle
+        ThemeConfig.applyThemeJson(themeId, settingsController.darkTheme,
+                                   settingsController.themeConfigJson(themeId))
     }
 
-    readonly property var glassConfig: {
-        const revision = settingsController.themeStyles
-        const raw = settingsController.themeConfigJson("glass")
-        return raw ? JSON.parse(raw) : ({})
+    Connections {
+        target: settingsController
+        function onThemeStyleChanged() { window.refreshTheme() }
+        function onDarkThemeChanged() { window.refreshTheme() }
+        function onThemeStylesChanged() { window.refreshTheme() }
     }
-    Binding { target: Theme; property: "glassMode"
-        value: settingsController.themeStyle === "glass" }
-    Binding { target: Theme; property: "glassPalette"
-        value: (Theme.darkMode ? window.glassConfig.darkColors : window.glassConfig.colors) || ({}) }
-    Binding { target: Theme; property: "glassMaterial"; value: window.glassConfig.material || ({}) }
 
 
     Binding { target: LauncherStyle; property: "style"; value: settingsController.floatingLauncherStyle }
@@ -415,6 +411,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        refreshTheme()
         // Release the startup bindings. The platform controller fits the full
         // window, including its native frame, to the current screen once.
         window.width = window.width

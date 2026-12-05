@@ -491,7 +491,7 @@ AppDialog {
                             placeholderText: "例如：打开系统设置"
                             color: _visualPalette.textPrimary
                             background: Rectangle {
-                                radius: Theme.radiusControl
+                                radius: Theme.radiusSmall
                                 color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                                 GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                                 border.color: titleField.activeFocus || iconPopup.opened
@@ -596,7 +596,7 @@ AppDialog {
                             valueRole: "value"
                             leftPadding: 14
                             background: Rectangle {
-                                radius: Theme.radiusControl
+                                radius: Theme.radiusSmall
                                 color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                                 GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                                 border.color: kindBox.activeFocus ? _visualPalette.primary : _visualPalette.outlineVariant
@@ -628,7 +628,7 @@ AppDialog {
                         wrapMode: TextEdit.Wrap
                         color: _visualPalette.textPrimary
                         background: Rectangle {
-                            radius: Theme.radiusControl
+                            radius: Theme.radiusSmall
                             color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                             border.color: descriptionField.activeFocus ? _visualPalette.primary : _visualPalette.outlineVariant
@@ -659,7 +659,7 @@ AppDialog {
                         textRole: "label"
                         valueRole: "value"
                         background: Rectangle {
-                            radius: Theme.radiusControl
+                            radius: Theme.radiusSmall
                             color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                             border.color: androidModeBox.activeFocus ? _visualPalette.primary : _visualPalette.outlineVariant

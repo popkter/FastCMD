@@ -69,7 +69,7 @@ AppDialog {
                     font.pixelSize: Theme.fontCaption
                     AppTextEditMenu { target: environmentField }
                     background: Rectangle {
-                        radius: Theme.radiusControl
+                        radius: Theme.radiusSmall
                         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                         GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                         border.color: _visualPalette.outlineVariant
@@ -93,7 +93,7 @@ AppDialog {
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true
                     background: Rectangle {
-                        radius: Theme.radiusControl
+                        radius: Theme.radiusSmall
                         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                         GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                         border.color: _visualPalette.outlineVariant

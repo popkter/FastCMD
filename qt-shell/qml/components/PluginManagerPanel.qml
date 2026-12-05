@@ -15,7 +15,7 @@ ColumnLayout {
         height: 30
         iconName: ""
         tonal: true
-        radius: Theme.radiusControl
+        radius: Theme.radiusSmall
         border.width: 0
         labelFontSize: Theme.fontSupporting
         labelFontWeight: Font.Normal

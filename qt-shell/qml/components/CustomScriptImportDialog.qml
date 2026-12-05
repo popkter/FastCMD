@@ -69,7 +69,7 @@ AppDialog {
 
             DialogActionButton {
                 implicitHeight: Theme.controlHeight
-                radius: Theme.radiusControl
+                radius: Theme.radiusSmall
                 text: root.replacementMode ? "取消" : "关闭"
                 iconName: ""
                 tonal: true
@@ -78,7 +78,7 @@ AppDialog {
             DialogActionButton {
                 visible: root.replacementMode
                 implicitHeight: Theme.controlHeight
-                radius: Theme.radiusControl
+                radius: Theme.radiusSmall
                 text: "确认替换"
                 primaryAction: true
                 iconName: ""

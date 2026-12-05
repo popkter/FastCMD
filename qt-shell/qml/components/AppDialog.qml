@@ -21,7 +21,7 @@ Dialog {
     }
 
     background: AppPopupSurface {
-        cornerRadius: Theme.radiusCard
+        cornerRadius: Theme.radiusMedium
         fillColor: _visualPalette.surfaceContainerLow
         outlineColor: _visualPalette.outlineVariant
         dialogSurface: true

@@ -39,7 +39,7 @@ AppDialog {
         }
         Rectangle {
             Layout.fillWidth: true; Layout.preferredHeight: Theme.controlHeightLarge
-            radius: Theme.radiusControl; color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
+            radius: Theme.radiusSmall; color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
             border.color: _visualPalette.outlineVariant
             Text { anchors.left: parent.left; anchors.leftMargin: Theme.space16; anchors.verticalCenter: parent.verticalCenter; text: root.controller.pluginVersion; color: _visualPalette.textPrimary; font.pixelSize: Theme.fontBody }
@@ -68,12 +68,12 @@ AppDialog {
             Layout.fillWidth: true; spacing: Theme.space8
             Item { Layout.fillWidth: true }
             DialogActionButton {
-                implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: root.controller.pluginInstalling ? "取消安装" : "关闭"; iconName: ""; tonal: true
                 enabled: !root.cancelRequested; onClicked: root.cancel()
             }
             DialogActionButton {
-                implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: root.controller.pluginInstalling ? "安装中…" : root.controller.pluginInstalled ? "已安装" : "安装使用"; iconName: ""
                 primaryAction: true
                 enabled: !root.controller.pluginInstalling && !root.controller.pluginInstalled

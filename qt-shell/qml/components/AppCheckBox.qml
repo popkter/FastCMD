@@ -16,13 +16,21 @@ CheckBox {
         y: (control.height - height) / 2
         width: 22; height: 22; radius: Theme.radiusTiny
         opacity: control.enabled ? 1 : 0.5
-        color: control.checked ? _visualPalette.primary : _visualPalette.inputDefault
+        color: _visualPalette.glassMode ? "transparent" : control.checked ? _visualPalette.primary : _visualPalette.inputDefault
+        scale: _visualPalette.glassMode && control.down ? 0.94 : 1
+        Behavior on scale { enabled: _visualPalette.glassMode; NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
         border.color: control.activeFocus ? _visualPalette.primary : _visualPalette.outline
-        border.width: control.activeFocus ? 2 : 1
+        border.width: _visualPalette.glassMode ? 0 : control.activeFocus ? 2 : 1
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; pressed: control.down
-            tintColor: control.checked ? _visualPalette.primary : _visualPalette.surfaceContainerLow
-            minimumTintOpacity: 0.96
+            tintColor: control.checked ? _visualPalette.primary : _visualPalette.darkMode
+                ? _visualPalette.surfaceContainerLow : Qt.alpha(_visualPalette.outline, 1)
+            opacityFloor: !control.checked && !_visualPalette.darkMode ? 0.48 : 0
+            variant: control.checked ? "tinted" : "well"
+            interactive: true
+            elevated: control.checked
+            hovered: control.hovered
+            focused: control.activeFocus
         }
         MaterialIcon {
             anchors.centerIn: parent; icon: "check"; iconSize: 18

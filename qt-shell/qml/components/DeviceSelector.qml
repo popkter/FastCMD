@@ -46,12 +46,14 @@ Column {
     }
 
     function positionDeviceMenu() {
-        const point = selector.mapToItem(Overlay.overlay, 0, selector.height)
-        const desiredX = root.compact ? point.x + selector.width - devicePopup.width : point.x
-        devicePopup.x = Math.max(8, Math.min(desiredX,
-                              Overlay.overlay.width - devicePopup.width - 8))
-        devicePopup.y = point.y + 6 + devicePopup.height <= Overlay.overlay.height - 8
-            ? point.y + 6 : Math.max(8, point.y - selector.height - devicePopup.height - 6)
+        const host = devicePopup.parent
+        if (!host) return
+        const bounds = selector.mapToItem(host, 0, 0, selector.width, selector.height)
+        const desiredX = root.compact ? bounds.x + bounds.width - devicePopup.width : bounds.x
+        devicePopup.x = Math.max(8, Math.min(desiredX, host.width - devicePopup.width - 8))
+        const below = bounds.y + bounds.height + 6
+        devicePopup.y = below + devicePopup.height <= host.height - 8
+            ? below : Math.max(8, bounds.y - devicePopup.height - 6)
     }
     function openDeviceMenu() {
         if (root.inlineMode && root.inlineExpanded) {
@@ -95,12 +97,12 @@ Column {
             hovered: selectorMouse.containsMouse
             activationSource: selectorMouse
             available: root.showHoverTips && root.compact && !root.popupVisible
-            text: root.deviceState.label
+            text: "目标设备：" + root.deviceState.label
             background: Rectangle {
                 anchors.fill: parent
-                radius: root.outlined ? Theme.radiusControl * root.uiScale
-                    : root.iconOnly ? Theme.radiusSmall : root.compact ? Theme.radiusTiny : Theme.radiusConsole
-                color: deviceTip.reveal > 0 ? _visualPalette.surfaceContainer : selector.captionHighlight ? "transparent"
+                radius: root.outlined ? Theme.radiusSmall * root.uiScale
+                    : root.iconOnly ? Theme.radiusSmall : root.compact ? Theme.radiusTiny : Theme.radiusSmall
+                color: selector.captionHighlight ? "transparent"
                     : root.outlined ? (_visualPalette.glassMode ? "transparent" : selectorMouse.containsMouse
                     || root.popupVisible ? _visualPalette.surfaceContainer : _visualPalette.surfaceContainerLow)
                     : root.iconOnly ? (selectorMouse.containsMouse || root.popupVisible ? _visualPalette.primaryContainer : LauncherStyle.decadeCardActionFill) : root.compact
@@ -118,8 +120,6 @@ Column {
                     cornerRadius: parent.radius
                     selected: selector.captionHighlight
                     pressed: selectorMouse.pressed
-                    // The expanded visual must leave hover tracking to the selector.
-                    pointerReactive: deviceTip.reveal === 0
                 }
             }
             foreground: [
@@ -168,7 +168,7 @@ Column {
                         objectName: "deviceSelectorPhoneFrame"
                         anchors.centerIn: parent
                         width: 13; height: 21
-                        radius: 2
+                        radius: Theme.radiusTiny
                         color: "transparent"
                         border.width: 1.5
                         border.color: _visualPalette.textPrimary
@@ -176,7 +176,7 @@ Column {
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.bottom: parent.bottom
                             anchors.bottomMargin: 3
-                            width: 2; height: 2; radius: 1
+                            width: 2; height: 2; radius: width / 2
                             color: _visualPalette.textPrimary
                         }
                     }
@@ -207,9 +207,9 @@ Column {
     Popup {
         id: devicePopup
         objectName: "toolDevicePopup"
-        parent: Overlay.overlay
+        parent: root.Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
         width: Math.min(root.compact ? 240 : root.width,
-            Overlay.overlay ? Overlay.overlay.width - 16 : root.width)
+            parent ? Math.max(0, parent.width - 16) : root.width)
         padding: Theme.space8
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: AppPopupSurface {

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import "../theme"
 
 Item {
@@ -23,37 +24,25 @@ Item {
 
     anchors.fill: parent
 
-    readonly property Item overlay: Overlay.overlay
+    readonly property Item hostLayer: Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
+    readonly property real edgeMargin: 8
+    readonly property real gap: 6
     readonly property rect controlBounds: {
-        if (!overlay || reveal === 0)
+        if (!hostLayer || reveal === 0)
             return Qt.rect(0, 0, width, height)
+        // Track ancestor geometry and scale as well as the control itself.
         let item = root
-        while (item && item !== overlay) {
+        while (item && item !== hostLayer) {
             item.x
             item.y
             item.width
             item.height
+            item.scale
+            item.rotation
             item = item.parent
         }
-        const start = root.mapToItem(overlay, 0, 0)
-        const end = root.mapToItem(overlay, width, height)
-        return Qt.rect(start.x, start.y, end.x - start.x, end.y - start.y)
+        return root.mapToItem(hostLayer, 0, 0, root.width, root.height)
     }
-    readonly property real horizontalScale: width > 0 ? controlBounds.width / width : 1
-    readonly property real verticalScale: height > 0 ? controlBounds.height / height : 1
-    readonly property real spaceLeft: Math.max(0, controlBounds.x / Math.max(0.01, horizontalScale))
-    readonly property real spaceRight: overlay ? Math.max(0,
-        (overlay.width - controlBounds.x - controlBounds.width) / Math.max(0.01, horizontalScale)) : maximumWidth
-    readonly property real spaceAbove: Math.max(0, controlBounds.y / Math.max(0.01, verticalScale))
-    readonly property real spaceBelow: overlay ? Math.max(0,
-        (overlay.height - controlBounds.y - controlBounds.height) / Math.max(0.01, verticalScale)) : textHeight
-    readonly property real textWidth: Math.min(maximumWidth, label.implicitWidth + 2 * Theme.space12)
-    readonly property real textHeight: label.implicitHeight + 2 * Theme.space8
-    readonly property bool opensForward: sideways
-        ? spaceRight >= textWidth || spaceRight >= spaceLeft
-        : spaceAbove < textHeight && spaceBelow > spaceAbove
-    readonly property real extension: Math.min(sideways ? textWidth : textHeight,
-        sideways ? Math.max(spaceLeft, spaceRight) : Math.max(spaceAbove, spaceBelow))
 
     onHoveredChanged: if (!hovered) dismissed = false
     onCanShowChanged: {
@@ -110,72 +99,76 @@ Item {
     }
 
     Item {
-        // Move the actual surface and its foreground together so the expanded part
-        // can cross a list or toolbar's clip without changing its click target.
-        parent: root.reveal > 0 && root.overlay ? root.overlay : root
-        x: parent === root ? 0 : root.controlBounds.x
-        y: parent === root ? 0 : root.controlBounds.y
-        width: root.width
-        height: root.height
-        visible: root.visible
-        z: parent === root ? 0 : 100
-        transform: Scale {
-            xScale: root.horizontalScale
-            yScale: root.verticalScale
-        }
+        id: surface
+        objectName: "hoverTipSurface"
+        anchors.fill: parent
 
-        Item {
-            id: surface
-            objectName: "hoverTipSurface"
-            readonly property real grownSize: root.extension * root.reveal
-            x: root.sideways ? (root.opensForward ? 0 : -grownSize)
-                : Math.max(-root.spaceLeft, Math.min((root.width - width) / 2,
-                    root.spaceRight + root.width - width))
-            y: !root.sideways && !root.opensForward ? -grownSize : 0
-            width: root.width + (root.sideways ? grownSize
-                : Math.min(root.spaceLeft + root.spaceRight, Math.max(0, root.textWidth - root.width)) * root.reveal)
-            height: root.height + (root.sideways ? 0 : grownSize)
-
-            Rectangle {
-                anchors.fill: parent
-                visible: surface.children.length === 1
-                    && (root.reveal > 0 || (root.hovered && root.available && root.enabled))
-                radius: Theme.radiusSmall
-                color: _visualPalette.surfaceContainer
-            }
-        }
-
-        Item {
-            id: controlContent
-            objectName: "hoverTipControlContent"
+        Rectangle {
             anchors.fill: parent
+            visible: surface.children.length === 1 && root.hovered && root.available && root.enabled
+            radius: Theme.radiusSmall
+            color: _visualPalette.surfaceContainer
         }
+    }
 
-        Item {
-            id: viewport
-            objectName: "hoverTipReveal"
-            visible: root.reveal > 0
-            x: root.sideways ? (root.opensForward ? root.width : -width) : surface.x
-            y: root.sideways ? 0 : (root.opensForward ? root.height : -height)
-            width: root.sideways ? surface.grownSize : surface.width
-            height: root.sideways ? root.height : surface.grownSize
-            clip: true
+    Item {
+        id: controlContent
+        objectName: "hoverTipControlContent"
+        anchors.fill: parent
+    }
 
-            Text {
-                id: label
-                x: root.sideways && !root.opensForward ? parent.width - width - Theme.space12 : Theme.space12
-                y: !root.sideways && !root.opensForward ? parent.height - height : 0
-                width: Math.max(0, (root.sideways ? root.extension : parent.width) - 2 * Theme.space12)
-                height: root.sideways ? root.height : root.extension
-                text: root.text
-                color: root.textColor
-                font.pixelSize: Theme.fontCaption
-                font.weight: Font.Medium
-                horizontalAlignment: root.sideways ? (root.opensForward ? Text.AlignLeft : Text.AlignRight)
-                                                    : Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-            }
+    Rectangle {
+        id: bubble
+        objectName: "hoverTipReveal"
+        parent: root.hostLayer
+        z: 2000
+        visible: root.reveal > 0 && root.visible && !!root.hostLayer
+        opacity: root.reveal
+        width: Math.max(0, Math.min(root.maximumWidth, label.implicitWidth + 2 * Theme.space12,
+            parent ? parent.width - 2 * root.edgeMargin : 0))
+        height: Math.max(0, Math.min(label.implicitHeight + 2 * Theme.space8,
+            parent ? parent.height - 2 * root.edgeMargin : 0))
+        radius: Theme.radiusSmall
+        color: _visualPalette.glassMode ? Qt.alpha(_visualPalette.popupSurface, 0.96) : _visualPalette.popupSurface
+        border.width: Theme.borderWidthThin
+        border.color: _visualPalette.outlineVariant
+        clip: true
+
+        readonly property real spaceLeft: root.controlBounds.x - root.edgeMargin - root.gap
+        readonly property real spaceRight: parent ? parent.width - root.edgeMargin - root.gap
+            - root.controlBounds.x - root.controlBounds.width : 0
+        readonly property real spaceAbove: root.controlBounds.y - root.edgeMargin - root.gap
+        readonly property real spaceBelow: parent ? parent.height - root.edgeMargin - root.gap
+            - root.controlBounds.y - root.controlBounds.height : 0
+        readonly property bool opensForward: root.sideways
+            ? spaceRight >= width || spaceRight >= spaceLeft
+            : spaceAbove < height && spaceBelow > spaceAbove
+        readonly property real desiredX: root.sideways
+            ? (opensForward ? root.controlBounds.x + root.controlBounds.width + root.gap
+                            : root.controlBounds.x - width - root.gap)
+            : root.controlBounds.x + (root.controlBounds.width - width) / 2
+        readonly property real desiredY: root.sideways
+            ? root.controlBounds.y + (root.controlBounds.height - height) / 2
+            : (opensForward ? root.controlBounds.y + root.controlBounds.height + root.gap
+                            : root.controlBounds.y - height - root.gap)
+        x: parent ? Math.max(root.edgeMargin, Math.min(desiredX, parent.width - width - root.edgeMargin)) : 0
+        y: parent ? Math.max(root.edgeMargin, Math.min(desiredY, parent.height - height - root.edgeMargin)) : 0
+
+        Text {
+            id: label
+            anchors.fill: parent
+            anchors.leftMargin: Theme.space12
+            anchors.rightMargin: Theme.space12
+            anchors.topMargin: Theme.space8
+            anchors.bottomMargin: Theme.space8
+            text: root.text
+            color: root.textColor
+            font.pixelSize: Theme.fontCaption
+            font.weight: Font.Medium
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
+            elide: Text.ElideRight
         }
     }
 }

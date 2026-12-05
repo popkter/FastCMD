@@ -13,25 +13,41 @@ Switch {
         x: control.leftPadding; y: (control.height - height) / 2
         width: 52; height: 28; radius: height / 2
         opacity: control.enabled ? 1 : 0.5
-        color: control.checked ? _visualPalette.primary : _visualPalette.outline
-        border.width: control.activeFocus ? 2 : 0
+        color: _visualPalette.glassMode ? "transparent" : control.checked ? _visualPalette.primary : _visualPalette.outline
+        border.width: !_visualPalette.glassMode && control.activeFocus ? 2 : 0
         border.color: _visualPalette.textPrimary
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; pressed: control.down
-            tintColor: control.checked ? _visualPalette.primary : _visualPalette.surfaceContainerHigh
-            minimumTintOpacity: 0.96
+            tintColor: control.checked ? _visualPalette.primary : _visualPalette.darkMode
+                ? _visualPalette.surfaceContainerHigh : Qt.alpha(_visualPalette.outline, 1)
+            opacityFloor: !control.checked && !_visualPalette.darkMode ? 0.58 : 0
+            variant: control.checked ? "tinted" : "well"
+            interactive: true
+            hovered: control.hovered
+            focused: control.activeFocus
         }
         Rectangle {
             objectName: "switchThumb"
-            width: 22; height: 22; radius: width / 2
+            width: _visualPalette.glassMode && control.down ? 28 : 22
+            height: _visualPalette.glassMode && control.down ? 24 : 22
+            radius: height / 2
             x: control.checked ? parent.width - width - 3 : 3
             anchors.verticalCenter: parent.verticalCenter
-            color: control.checked ? _visualPalette.primaryForeground : _visualPalette.glassMode ? _visualPalette.textPrimary : _visualPalette.primaryForeground
+            color: _visualPalette.glassMode ? "transparent" : _visualPalette.primaryForeground
             GlassSurface {
                 anchors.fill: parent; cornerRadius: parent.radius
-                tintColor: parent.color; pressed: control.down
-                minimumTintOpacity: 0.96
+                overlay: true
+                tintColor: "#ffffff"
+                variant: control.down ? "clear" : "tinted"
+                tintStrength: control.down ? variantOpacity : 0.90
+                interactive: true
+                elevated: true
+                hovered: control.hovered
+                pressed: control.down
+                lensActive: control.down
             }
+            Behavior on width { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
             Behavior on x { NumberAnimation { duration: Theme.motionFast } }
         }
     }

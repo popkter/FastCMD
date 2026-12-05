@@ -37,22 +37,23 @@ Item {
                 indicator: Rectangle {
                     x: control.leftPadding
                     y: (control.height - height) / 2
-                    width: 22; height: 22; radius: 11
-                    color: _visualPalette.inputDefault
+                    width: 22; height: 22; radius: width / 2
+                    color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputDefault
                     border.color: control.checked || control.activeFocus ? _visualPalette.primary : _visualPalette.outline
-                    border.width: 2
+                    border.width: _visualPalette.glassMode ? 0 : 2
                     GlassSurface {
                         anchors.fill: parent; cornerRadius: parent.radius
                         tintColor: _visualPalette.inputDefault; pressed: control.down
+                        variant: "well"; interactive: true; focused: control.activeFocus
                     }
                     Rectangle {
                         anchors.centerIn: parent
-                        width: 12; height: 12; radius: 6
-                        color: _visualPalette.primary
+                        width: 12; height: 12; radius: width / 2
+                        color: _visualPalette.glassMode ? "transparent" : _visualPalette.primary
                         visible: control.checked
                         GlassSurface {
                             anchors.fill: parent; cornerRadius: parent.radius
-                            tintColor: _visualPalette.primary; minimumTintOpacity: 0.96
+                            tintColor: _visualPalette.primary; variant: "tinted"
                         }
                     }
                 }

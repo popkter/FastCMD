@@ -80,6 +80,7 @@ signals:
     void pluginsChanged();
     void consoleMessage(const QString &message);
 private:
+    bool themeSupportsDarkMode(const QString &style) const;
     QJsonValue field(const QString &section,const QString &key) const;
     bool saveFields(const QString &section,const QJsonObject &fields);
     void applyConfig(const QJsonObject &config);

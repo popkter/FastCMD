@@ -188,13 +188,13 @@ AppDialog {
             Item { Layout.fillWidth: true }
             DialogActionButton {
                 visible: root.controller.state === "available"
-                implicitWidth: 112; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 112; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "下次提醒"; iconName: "schedule"; tonal: true
                 onClicked: root.close()
             }
             DialogActionButton {
                 visible: root.controller.state === "available"
-                implicitWidth: 128; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 128; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "跳过此版本"; iconName: "skip_next"; tonal: true
                 onClicked: {
                     root.controller.skipVersion()
@@ -203,20 +203,20 @@ AppDialog {
             }
             DialogActionButton {
                 visible: root.controller.state === "available"
-                implicitWidth: 122; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 122; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 primaryAction: true
                 text: "立即更新"; iconName: "download"
                 onClicked: root.controller.downloadUpdate()
             }
             DialogActionButton {
                 visible: root.controller.state === "downloading"
-                implicitWidth: 120; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 120; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "取消下载"; iconName: "close"; tonal: true
                 onClicked: root.controller.cancelDownload()
             }
             DialogActionButton {
                 visible: root.controller.state === "downloading"
-                implicitWidth: 128; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 128; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 primaryAction: true
                 text: "后台下载"; iconName: "download"
                 onClicked: {
@@ -226,7 +226,7 @@ AppDialog {
             }
             DialogActionButton {
                 visible: root.controller.state === "downloaded"
-                implicitWidth: 148; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 148; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "下次启动更新"; iconName: "schedule"; tonal: true
                 onClicked: {
                     if (root.controller.installLater())
@@ -235,20 +235,20 @@ AppDialog {
             }
             DialogActionButton {
                 visible: root.controller.state === "downloaded"
-                implicitWidth: 150; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 150; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 primaryAction: true
                 text: "立即重启更新"; iconName: "restart_alt"
                 onClicked: root.controller.installAndRestart()
             }
             DialogActionButton {
                 visible: root.controller.state === "error"
-                implicitWidth: 104; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 104; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "关闭"; iconName: "close"; tonal: true
                 onClicked: root.close()
             }
             DialogActionButton {
                 visible: root.controller.state === "error"
-                implicitWidth: 112; implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitWidth: 112; implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 primaryAction: true
                 text: "重试"; iconName: "refresh"
                 onClicked: root.controller.retryUpdate()

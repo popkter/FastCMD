@@ -2,10 +2,30 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    property bool darkMode: false
-    property bool glassMode: false
-    property var glassPalette: ({})
-    property var glassMaterial: ({})
+    // Both legacy writes and store-driven changes remain reactive.
+    property bool darkMode: ThemeConfig.effectiveDarkMode
+    onDarkModeChanged: {
+        if (!ThemeConfig.supportsDarkMode) {
+            if (darkMode)
+                darkMode = false
+        } else if (ThemeConfig.effectiveDarkMode !== darkMode) {
+            ThemeConfig.darkMode = darkMode
+        }
+    }
+    readonly property Connections modeSync: Connections {
+        target: ThemeConfig
+        function onEffectiveDarkModeChanged() {
+            if (Theme.darkMode !== ThemeConfig.effectiveDarkMode)
+                Theme.darkMode = ThemeConfig.effectiveDarkMode
+        }
+    }
+    readonly property string themeId: ThemeConfig.currentTheme
+    readonly property bool supportsDarkMode: ThemeConfig.supportsDarkMode
+    readonly property bool supportsGlass: ThemeConfig.supportsGlass
+    readonly property bool glassMode: ThemeConfig.glassMode
+    readonly property var glassPalette: ThemeConfig.activePalette
+    readonly property var glassMaterial: ThemeConfig.activeMaterial
+
     function paletteFor(target) {
         const item = target && target.contentItem !== undefined ? target.contentItem : target
         let host = item ? item.Window.window : null
@@ -15,118 +35,156 @@ QtObject {
         }
         return Theme
     }
-    function paletteColor(name, fallback) {
-        if (glassMode && glassPalette[name] !== undefined)
-            return glassPalette[name]
-        return fallback
-    }
 
-    readonly property color primary: paletteColor("primary", darkMode ? "#4090FF" : "#1677FF")
-    readonly property color primaryForeground: paletteColor("primaryForeground", "#FFFFFF")
-    readonly property color primaryHover: paletteColor("primaryHover", darkMode ? "#66A5FF" : "#0868EA")
-    readonly property color primaryContainer: paletteColor("primaryContainer", darkMode ? "#16365F" : "#E8F2FF")
-    readonly property color primaryContainerHover: paletteColor("primaryContainerHover", darkMode ? "#1E477B" : "#D8E9FF")
-    readonly property color primaryText: paletteColor("primaryText", darkMode ? "#79B2FF" : "#0E6FEA")
-    readonly property color secondary: paletteColor("secondary", darkMode ? "#AAB6C8" : "#536174")
-    readonly property color secondaryForeground: paletteColor("secondaryForeground", "#FFFFFF")
-    readonly property color secondaryHover: paletteColor("secondaryHover", darkMode ? "#C3CDDB" : "#405064")
-    readonly property color secondaryContainer: paletteColor("secondaryContainer", darkMode ? "#2A3442" : "#F1F4F8")
-    readonly property color secondaryContainerHover: paletteColor("secondaryContainerHover", darkMode ? "#344152" : "#E7EBF1")
-    readonly property color secondaryText: paletteColor("secondaryText", darkMode ? "#D7DEE8" : "#334155")
-    readonly property color tertiary: paletteColor("tertiary", darkMode ? "#C29BFF" : "#8556D8")
-    readonly property color tertiaryForeground: paletteColor("tertiaryForeground", "#FFFFFF")
-    readonly property color tertiaryHover: paletteColor("tertiaryHover", darkMode ? "#D1B4FF" : "#7145BE")
-    readonly property color tertiaryContainer: paletteColor("tertiaryContainer", darkMode ? "#3B2858" : "#F1E9FF")
-    readonly property color tertiaryContainerHover: paletteColor("tertiaryContainerHover", darkMode ? "#4A326E" : "#E7DAFF")
-    readonly property color tertiaryText: paletteColor("tertiaryText", darkMode ? "#E3D2FF" : "#6F42C1")
-    readonly property color surface: paletteColor("surface", darkMode ? "#11161E" : "#F8FAFC")
-    readonly property color chromeBackground: paletteColor("chromeBackground", darkMode ? "#2B2D30" : "#F7F8FA")
-    readonly property color chromeForeground: paletteColor("chromeForeground", darkMode ? "#DFE1E5" : "#27282E")
+    readonly property color primary: ThemeConfig.colorToken("primary", ThemeConfig.defaultPalette.primary)
+    readonly property color primaryForeground: ThemeConfig.colorToken("primaryForeground", ThemeConfig.defaultPalette.primaryForeground)
+    readonly property color primaryHover: ThemeConfig.colorToken("primaryHover", ThemeConfig.defaultPalette.primaryHover)
+    readonly property color primaryContainer: ThemeConfig.colorToken("primaryContainer", ThemeConfig.defaultPalette.primaryContainer)
+    readonly property color primaryContainerHover: ThemeConfig.colorToken("primaryContainerHover", ThemeConfig.defaultPalette.primaryContainerHover)
+    readonly property color primaryText: ThemeConfig.colorToken("primaryText", ThemeConfig.defaultPalette.primaryText)
+    readonly property color secondary: ThemeConfig.colorToken("secondary", ThemeConfig.defaultPalette.secondary)
+    readonly property color secondaryForeground: ThemeConfig.colorToken("secondaryForeground", ThemeConfig.defaultPalette.secondaryForeground)
+    readonly property color secondaryHover: ThemeConfig.colorToken("secondaryHover", ThemeConfig.defaultPalette.secondaryHover)
+    readonly property color secondaryContainer: ThemeConfig.colorToken("secondaryContainer", ThemeConfig.defaultPalette.secondaryContainer)
+    readonly property color secondaryContainerHover: ThemeConfig.colorToken("secondaryContainerHover", ThemeConfig.defaultPalette.secondaryContainerHover)
+    readonly property color secondaryText: ThemeConfig.colorToken("secondaryText", ThemeConfig.defaultPalette.secondaryText)
+    readonly property color tertiary: ThemeConfig.colorToken("tertiary", ThemeConfig.defaultPalette.tertiary)
+    readonly property color tertiaryForeground: ThemeConfig.colorToken("tertiaryForeground", ThemeConfig.defaultPalette.tertiaryForeground)
+    readonly property color tertiaryHover: ThemeConfig.colorToken("tertiaryHover", ThemeConfig.defaultPalette.tertiaryHover)
+    readonly property color tertiaryContainer: ThemeConfig.colorToken("tertiaryContainer", ThemeConfig.defaultPalette.tertiaryContainer)
+    readonly property color tertiaryContainerHover: ThemeConfig.colorToken("tertiaryContainerHover", ThemeConfig.defaultPalette.tertiaryContainerHover)
+    readonly property color tertiaryText: ThemeConfig.colorToken("tertiaryText", ThemeConfig.defaultPalette.tertiaryText)
+    readonly property color surface: ThemeConfig.colorToken("surface", ThemeConfig.defaultPalette.surface)
+    readonly property color chromeBackground: ThemeConfig.colorToken("chromeBackground", surfaceContainer)
+    readonly property color chromeForeground: ThemeConfig.colorToken("chromeForeground", textPrimary)
     readonly property int captionControlWidth: 47
     readonly property int captionGlyphSize: 10
     readonly property int captionActionHeight: 28
     readonly property int tooltipDelay: 1000
     readonly property int tooltipMotionDuration: 140
-    readonly property color sidebar: paletteColor("sidebar", chromeBackground)
-    readonly property color workspaceBackground: paletteColor("workspaceBackground", darkMode ? surface : "#FBFCFE")
-    readonly property color navigationHover: paletteColor("navigationHover", darkMode ? "#393B40" : "#E9EAEC")
-    readonly property color navigationBorder: paletteColor("navigationBorder", darkMode ? outlineVariant : "#E0E5EB")
-    readonly property color navigationActiveBorder: paletteColor("navigationActiveBorder", darkMode ? primary : "#88BFFF")
-    readonly property color navigationIcon: paletteColor("navigationIcon", darkMode ? "#CED0D6" : "#6C707E")
-    readonly property color navigationActiveIcon: paletteColor("navigationActiveIcon", "#FFFFFF")
-    readonly property color listSelected: paletteColor("listSelected", darkMode ? primaryContainer : "#E5F0FF")
-    readonly property color listAlternate: paletteColor("listAlternate", darkMode ? "transparent" : "#FAFBFC")
-    readonly property color inputBorder: paletteColor("inputBorder", darkMode ? outline : "#A8CFFF")
-    readonly property color terminalToolbar: paletteColor("terminalToolbar", darkMode ? surface : "#FFFFFF")
-    readonly property color terminalBackground: darkMode
-        ? paletteColor("terminalBackground", "#171C24") : surfaceContainerLow
-    readonly property color terminalForeground: darkMode ? consoleText : textPrimary
-    readonly property color terminalMuted: darkMode ? consoleMuted : textSecondary
-    readonly property color terminalSelection: darkMode ? "#6066C880" : "#401677FF"
-    readonly property color terminalTabSelected: darkMode
-        ? paletteColor("terminalTabSelected", "#43546A") : listSelected
-    readonly property color terminalTabBorder: paletteColor("terminalTabBorder", darkMode ? "#647D9B" : "#E1E5EA")
-    readonly property color terminalTabText: paletteColor("terminalTabText", darkMode ? textPrimary : "#404750")
-    readonly property color terminalTabMuted: paletteColor("terminalTabMuted", darkMode ? textSecondary : "#6B737D")
-    readonly property color terminalTabAction: paletteColor("terminalTabAction", darkMode ? "#C3CDDA" : "#7A838D")
-    readonly property color terminalTabHover: paletteColor("terminalTabHover", darkMode ? "#39424F" : "#E8ECF1")
-    readonly property color terminalTabDivider: paletteColor("terminalTabDivider", darkMode ? outlineVariant : "#D8DDE3")
-    readonly property color terminalDropHighlight: paletteColor("terminalDropHighlight", "#331B78F2")
-    readonly property color navigationSelected: paletteColor("navigationSelected", "#3574F0")
-    readonly property color surfaceContainerLow: paletteColor("surfaceContainerLow", darkMode ? "#171E28" : "#FFFFFF")
-    readonly property color surfaceContainer: paletteColor("surfaceContainer", darkMode ? "#1D2530" : "#F5F7FA")
-    readonly property color surfaceContainerHigh: paletteColor("surfaceContainerHigh", darkMode ? "#26313F" : "#EDF1F5")
-    readonly property color outline: paletteColor("outline", darkMode ? "#435064" : "#D9DEE7")
-    readonly property color outlineVariant: paletteColor("outlineVariant", darkMode ? "#303B4B" : "#E0E4EA")
-    readonly property color popupSurface: paletteColor("popupSurface", darkMode ? "#1B232E" : "#FFFFFF")
-    readonly property color popupHover: paletteColor("popupHover", darkMode ? "#26313F" : "#F4F6F9")
-    readonly property color popupSelected: paletteColor("popupSelected", darkMode ? "#173A66" : "#E8F2FF")
-    readonly property color popupShadow: paletteColor("popupShadow", darkMode ? "#99000000" : "#290F172A")
-    readonly property color dialogShadow: paletteColor("dialogShadow", darkMode ? "#B3000000" : "#380F172A")
-    readonly property color scrim: paletteColor("scrim", darkMode ? "#8F070B12" : "#470F172A")
-    readonly property color textPrimary: paletteColor("textPrimary", darkMode ? "#F3F6FA" : "#0B0F17")
-    readonly property color textSecondary: paletteColor("textSecondary", darkMode ? "#93A0B3" : "#7B8496")
-    readonly property color success: paletteColor("success", darkMode ? "#5FD49A" : "#29AF6F")
-    readonly property color successForeground: paletteColor("successForeground", darkMode ? "#071D13" : "#FFFFFF")
-    readonly property color successContainer: paletteColor("successContainer", darkMode ? "#123D2A" : "#E8F8EF")
-    readonly property color tealContainer: paletteColor("tealContainer", darkMode ? "#123A3B" : "#E8F8F7")
-    readonly property color teal: paletteColor("teal", darkMode ? "#63D7D2" : "#159B95")
-    readonly property color errorColor: paletteColor("errorColor", darkMode ? "#FF8D87" : "#E5484D")
-    readonly property color errorContainer: paletteColor("errorContainer", darkMode ? "#4C2225" : "#FFF0F0")
-    readonly property color middlePanel: paletteColor("middlePanel", surfaceContainerLow)
-    readonly property color consoleBackground: paletteColor("consoleBackground", "#10151D")
-    readonly property color consoleText: paletteColor("consoleText", "#E5E7EB")
-    readonly property color consoleMuted: paletteColor("consoleMuted", "#728298")
-    readonly property color consoleHeaderBackground: paletteColor("consoleHeaderBackground", "#202731")
-    readonly property color consoleTag: paletteColor("consoleTag", "#66AFFF")
-    readonly property color consoleWarning: paletteColor("consoleWarning", "#FFCE66")
-    readonly property color consoleError: paletteColor("consoleError", "#FF8585")
-    readonly property color consoleDivider: paletteColor("consoleDivider", outlineVariant)
+    readonly property color sidebar: ThemeConfig.colorToken("sidebar", chromeBackground)
+    readonly property color workspaceBackground: ThemeConfig.colorToken("workspaceBackground", surface)
+    readonly property color navigationHover: ThemeConfig.colorToken("navigationHover", surfaceContainerHigh)
+    readonly property color navigationBorder: ThemeConfig.colorToken("navigationBorder", outlineVariant)
+    readonly property color navigationActiveBorder: ThemeConfig.colorToken("navigationActiveBorder", primary)
+    readonly property color navigationIcon: ThemeConfig.colorToken("navigationIcon", textSecondary)
+    readonly property color navigationActiveIcon: ThemeConfig.colorToken("navigationActiveIcon", primaryForeground)
+    readonly property color listSelected: ThemeConfig.colorToken("listSelected", primaryContainer)
+    readonly property color listAlternate: ThemeConfig.colorToken("listAlternate", surfaceContainerLow)
+    readonly property color inputBorder: ThemeConfig.colorToken("inputBorder", outline)
+    readonly property color terminalToolbar: ThemeConfig.colorToken("terminalToolbar", surfaceContainerLow)
+    readonly property color terminalBackground: ThemeConfig.colorToken("terminalBackground", darkMode ? consoleBackground : surfaceContainerLow)
+    readonly property color terminalForeground: ThemeConfig.colorToken("terminalForeground", darkMode ? consoleText : textPrimary)
+    readonly property color terminalMuted: ThemeConfig.colorToken("terminalMuted", darkMode ? consoleMuted : textSecondary)
+    readonly property color terminalSelection: ThemeConfig.colorToken("terminalSelection", Qt.alpha(primary, 0.25))
+    readonly property color terminalTabSelected: ThemeConfig.colorToken("terminalTabSelected", listSelected)
+    readonly property color terminalTabBorder: ThemeConfig.colorToken("terminalTabBorder", outline)
+    readonly property color terminalTabText: ThemeConfig.colorToken("terminalTabText", textPrimary)
+    readonly property color terminalTabMuted: ThemeConfig.colorToken("terminalTabMuted", textSecondary)
+    readonly property color terminalTabAction: ThemeConfig.colorToken("terminalTabAction", textSecondary)
+    readonly property color terminalTabHover: ThemeConfig.colorToken("terminalTabHover", surfaceContainerHigh)
+    readonly property color terminalTabDivider: ThemeConfig.colorToken("terminalTabDivider", outlineVariant)
+    readonly property color terminalDropHighlight: ThemeConfig.colorToken("terminalDropHighlight", Qt.alpha(primary, 0.2))
+    readonly property color navigationSelected: ThemeConfig.colorToken("navigationSelected", primary)
+    readonly property color surfaceContainerLow: ThemeConfig.colorToken("surfaceContainerLow", ThemeConfig.defaultPalette.surfaceContainerLow)
+    readonly property color surfaceContainer: ThemeConfig.colorToken("surfaceContainer", ThemeConfig.defaultPalette.surfaceContainer)
+    readonly property color surfaceContainerHigh: ThemeConfig.colorToken("surfaceContainerHigh", ThemeConfig.defaultPalette.surfaceContainerHigh)
+    readonly property color outline: ThemeConfig.colorToken("outline", ThemeConfig.defaultPalette.outline)
+    readonly property color outlineVariant: ThemeConfig.colorToken("outlineVariant", ThemeConfig.defaultPalette.outlineVariant)
+    readonly property color popupSurface: ThemeConfig.colorToken("popupSurface", surfaceContainerLow)
+    readonly property color popupHover: ThemeConfig.colorToken("popupHover", surfaceContainerHigh)
+    readonly property color popupSelected: ThemeConfig.colorToken("popupSelected", primaryContainer)
+    readonly property color popupShadow: ThemeConfig.colorToken("popupShadow", ThemeConfig.defaultPalette.popupShadow)
+    readonly property color dialogShadow: ThemeConfig.colorToken("dialogShadow", ThemeConfig.defaultPalette.dialogShadow)
+    readonly property color scrim: ThemeConfig.colorToken("scrim", ThemeConfig.defaultPalette.scrim)
+    readonly property color textPrimary: ThemeConfig.colorToken("textPrimary", ThemeConfig.defaultPalette.textPrimary)
+    readonly property color textSecondary: ThemeConfig.colorToken("textSecondary", ThemeConfig.defaultPalette.textSecondary)
+    readonly property color success: ThemeConfig.colorToken("success", ThemeConfig.defaultPalette.success)
+    readonly property color successForeground: ThemeConfig.colorToken("successForeground", ThemeConfig.defaultPalette.successForeground)
+    readonly property color successContainer: ThemeConfig.colorToken("successContainer", ThemeConfig.defaultPalette.successContainer)
+    readonly property color tealContainer: ThemeConfig.colorToken("tealContainer", ThemeConfig.defaultPalette.tealContainer)
+    readonly property color teal: ThemeConfig.colorToken("teal", ThemeConfig.defaultPalette.teal)
+    readonly property color errorColor: ThemeConfig.colorToken("errorColor", ThemeConfig.defaultPalette.errorColor)
+    readonly property color errorContainer: ThemeConfig.colorToken("errorContainer", ThemeConfig.defaultPalette.errorContainer)
+    readonly property color middlePanel: ThemeConfig.colorToken("middlePanel", ThemeConfig.defaultPalette.middlePanel)
+    readonly property color consoleBackground: ThemeConfig.colorToken("consoleBackground", ThemeConfig.defaultPalette.consoleBackground)
+    readonly property color consoleText: ThemeConfig.colorToken("consoleText", ThemeConfig.defaultPalette.consoleText)
+    readonly property color consoleMuted: ThemeConfig.colorToken("consoleMuted", ThemeConfig.defaultPalette.consoleMuted)
+    readonly property color consoleHeaderBackground: ThemeConfig.colorToken("consoleHeaderBackground", ThemeConfig.defaultPalette.consoleHeaderBackground)
+    readonly property color consoleTag: ThemeConfig.colorToken("consoleTag", ThemeConfig.defaultPalette.consoleTag)
+    readonly property color consoleWarning: ThemeConfig.colorToken("consoleWarning", ThemeConfig.defaultPalette.consoleWarning)
+    readonly property color consoleError: ThemeConfig.colorToken("consoleError", ThemeConfig.defaultPalette.consoleError)
+    readonly property color consoleDivider: ThemeConfig.colorToken("consoleDivider", ThemeConfig.defaultPalette.consoleDivider)
 
-    property int fontDisplay: 40
-    property int fontPageTitle: 30
-    property int fontTitleLarge: 22
-    property int fontDialogTitle: 24
-    property int fontSectionTitle: 19
-    property int fontComponentTitle: 15
-    property int fontButton: 14
-    property int fontBody: 14
-    property int fontLabel: 13
-    property int fontSupporting: 13
-    property int fontCode: 13
-    property int fontCaption: 12
-    property int fontMicro: 10
-    readonly property int fontSmall: 11
-    readonly property int fontTitleSmall: 16
-    readonly property int fontDetailTitle: 24
-    property int radiusNone: 0
-    property int radiusTiny: 4
-    property int radiusSmall: 7
-    property int radiusMedium: 10
-    property int radiusLarge: 16
-    property int radiusXLarge: 20
-    property int radiusFull: 9999
-    readonly property int applicationRadius: 10
+    readonly property color consoleBorder: ThemeConfig.colorToken("consoleBorder", ThemeConfig.defaultPalette.consoleBorder)
+    readonly property color videoSurface: ThemeConfig.colorToken("videoSurface", ThemeConfig.defaultPalette.videoSurface)
+    readonly property color videoForeground: ThemeConfig.colorToken("videoForeground", ThemeConfig.defaultPalette.videoForeground)
+    readonly property color terminalSyntaxCommand: ThemeConfig.colorToken("terminalSyntaxCommand", ThemeConfig.defaultPalette.terminalSyntaxCommand)
+    readonly property color terminalSyntaxWarning: ThemeConfig.colorToken("terminalSyntaxWarning", ThemeConfig.defaultPalette.terminalSyntaxWarning)
+    readonly property color terminalSyntaxString: ThemeConfig.colorToken("terminalSyntaxString", ThemeConfig.defaultPalette.terminalSyntaxString)
+    readonly property color terminalSyntaxSemantic: ThemeConfig.colorToken("terminalSyntaxSemantic", ThemeConfig.defaultPalette.terminalSyntaxSemantic)
+    readonly property color terminalSyntaxOperator: ThemeConfig.colorToken("terminalSyntaxOperator", ThemeConfig.defaultPalette.terminalSyntaxOperator)
+    readonly property color terminalSyntaxError: ThemeConfig.colorToken("terminalSyntaxError", ThemeConfig.defaultPalette.terminalSyntaxError)
+    readonly property color terminalHistorySelection: ThemeConfig.colorToken("terminalHistorySelection", ThemeConfig.defaultPalette.terminalHistorySelection)
+    readonly property color captionForeground: ThemeConfig.colorToken("captionForeground", ThemeConfig.defaultPalette.captionForeground)
+    readonly property color captionForegroundInactive: ThemeConfig.colorToken("captionForegroundInactive", ThemeConfig.defaultPalette.captionForegroundInactive)
+    readonly property color captionForegroundDisabled: ThemeConfig.colorToken("captionForegroundDisabled", ThemeConfig.defaultPalette.captionForegroundDisabled)
+    readonly property color captionHover: ThemeConfig.colorToken("captionHover", ThemeConfig.defaultPalette.captionHover)
+    readonly property color captionPressed: ThemeConfig.colorToken("captionPressed", ThemeConfig.defaultPalette.captionPressed)
+    readonly property color captionHoverClassic: ThemeConfig.colorToken("captionHoverClassic", ThemeConfig.defaultPalette.captionHoverClassic)
+    readonly property color captionPressedClassic: ThemeConfig.colorToken("captionPressedClassic", ThemeConfig.defaultPalette.captionPressedClassic)
+    readonly property color captionCloseHover: ThemeConfig.colorToken("captionCloseHover", ThemeConfig.defaultPalette.captionCloseHover)
+    readonly property color captionClosePressed: ThemeConfig.colorToken("captionClosePressed", ThemeConfig.defaultPalette.captionClosePressed)
+    readonly property color captionCloseHoverClassic: ThemeConfig.colorToken("captionCloseHoverClassic", ThemeConfig.defaultPalette.captionCloseHoverClassic)
+    readonly property color captionClosePressedClassic: ThemeConfig.colorToken("captionClosePressedClassic", ThemeConfig.defaultPalette.captionClosePressedClassic)
+    readonly property color captionCloseForeground: ThemeConfig.colorToken("captionCloseForeground", ThemeConfig.defaultPalette.captionCloseForeground)
+    readonly property color glassPopupTint: ThemeConfig.colorToken("glassPopupTint", ThemeConfig.defaultPalette.glassPopupTint)
+    readonly property color glassPopupBackdrop: ThemeConfig.colorToken("glassPopupBackdrop", ThemeConfig.defaultPalette.glassPopupBackdrop)
+    readonly property color toggleThumb: ThemeConfig.colorToken("toggleThumb", ThemeConfig.defaultPalette.toggleThumb)
+
+    readonly property var terminalGroupPalette: [
+        { id: "slate", name: "灰色", light: "#63748b", dark: "#a5b4c8" },
+        { id: "blue", name: "蓝色", light: "#276dc4", dark: "#8bbcff" },
+        { id: "red", name: "红色", light: "#ba4342", dark: "#ff9c99" },
+        { id: "amber", name: "琥珀色", light: "#926100", dark: "#ffd47a" },
+        { id: "green", name: "绿色", light: "#347543", dark: "#91d29a" },
+        { id: "pink", name: "粉色", light: "#a73f76", dark: "#ffa6d2" },
+        { id: "purple", name: "紫色", light: "#7850ad", dark: "#d4b0ff" },
+        { id: "teal", name: "青色", light: "#007876", dark: "#71d9d0" }
+    ]
+    function terminalGroupColor(groupId, isDark = darkMode) {
+        const entry = terminalGroupPalette.find(color => color.id === groupId) || terminalGroupPalette[0]
+        return isDark ? entry.dark : entry.light
+    }
+
+    readonly property string fontFamily: ThemeConfig.fontToken("family", "Segoe UI, Roboto, Helvetica, Arial, sans-serif")
+    readonly property int fontDisplay: ThemeConfig.fontToken("display", 40)
+    readonly property int fontPageTitle: ThemeConfig.fontToken("pageTitle", 30)
+    readonly property int fontTitleLarge: ThemeConfig.fontToken("titleLarge", 22)
+    readonly property int fontDialogTitle: ThemeConfig.fontToken("dialogTitle", 24)
+    readonly property int fontSectionTitle: ThemeConfig.fontToken("sectionTitle", 19)
+    readonly property int fontComponentTitle: ThemeConfig.fontToken("componentTitle", 15)
+    readonly property int fontButton: ThemeConfig.fontToken("button", 14)
+    readonly property int fontBody: ThemeConfig.fontToken("body", 14)
+    readonly property int fontLabel: ThemeConfig.fontToken("label", 13)
+    readonly property int fontSupporting: ThemeConfig.fontToken("supporting", 13)
+    readonly property int fontCode: ThemeConfig.fontToken("code", 13)
+    readonly property int fontCaption: ThemeConfig.fontToken("caption", 12)
+    readonly property int fontMicro: ThemeConfig.fontToken("micro", 10)
+    readonly property int fontSmall: ThemeConfig.fontToken("small", 11)
+    readonly property int fontTitleSmall: ThemeConfig.fontToken("titleSmall", 16)
+    readonly property int fontDetailTitle: ThemeConfig.fontToken("detailTitle", 24)
+    // Material 3 shape scale (legacy names are aliases, never independent values).
+    readonly property int radiusNone: ThemeConfig.radiusToken("none", 0)
+    readonly property int radiusExtraSmall: ThemeConfig.radiusToken("extraSmall", 4)
+    readonly property int radiusTiny: radiusExtraSmall
+    readonly property int radiusSmall: ThemeConfig.radiusToken("small", 8)
+    readonly property int radiusMedium: ThemeConfig.radiusToken("medium", 12)
+    readonly property int radiusLarge: ThemeConfig.radiusToken("large", 16)
+    readonly property int radiusExtraLarge: ThemeConfig.radiusToken("extraLarge", 20)
+    readonly property int radiusXLarge: radiusExtraLarge
+    readonly property int radiusFull: ThemeConfig.radiusToken("full", 9999)
+    readonly property int applicationRadius: radiusMedium
     property int space0: 0
     property int space4: 4
     property int space8: 8
@@ -151,25 +209,25 @@ QtObject {
     property int borderWidthThin: 1
     property int borderWidthMedium: 2
     property int borderWidthThick: 3
-    readonly property color buttonDefault: paletteColor("buttonDefault", primary)
-    readonly property color buttonHover: paletteColor("buttonHover", primaryHover)
-    readonly property color buttonPressed: paletteColor("buttonPressed", darkMode ? "#2578E8" : "#005AC7")
-    readonly property color buttonDisabled: paletteColor("buttonDisabled", surfaceContainerHigh)
-    readonly property color inputDefault: paletteColor("inputDefault", surfaceContainerLow)
-    readonly property color inputHover: paletteColor("inputHover", surfaceContainer)
-    readonly property color inputFocused: paletteColor("inputFocused", primaryContainer)
-    readonly property color inputError: paletteColor("inputError", errorColor)
-    readonly property color inputDisabled: paletteColor("inputDisabled", surfaceContainer)
-    readonly property color cardDefault: paletteColor("cardDefault", surfaceContainerLow)
-    readonly property color cardHover: paletteColor("cardHover", surfaceContainer)
-    readonly property color cardSelected: paletteColor("cardSelected", primaryContainer)
-    readonly property color cardDisabled: paletteColor("cardDisabled", surfaceContainerHigh)
-    readonly property color borderColorDefault: paletteColor("borderColorDefault", outline)
-    readonly property color borderColorHover: paletteColor("borderColorHover", primary)
-    readonly property color borderColorFocused: paletteColor("borderColorFocused", primary)
-    readonly property color borderColorError: paletteColor("borderColorError", errorColor)
-    readonly property color buttonShadow: paletteColor("buttonShadow", primaryHover)
-    readonly property color buttonHighlight: paletteColor("buttonHighlight", "transparent")
+    readonly property color buttonDefault: ThemeConfig.colorToken("buttonDefault", ThemeConfig.defaultPalette.buttonDefault)
+    readonly property color buttonHover: ThemeConfig.colorToken("buttonHover", ThemeConfig.defaultPalette.buttonHover)
+    readonly property color buttonPressed: ThemeConfig.colorToken("buttonPressed", ThemeConfig.defaultPalette.buttonPressed)
+    readonly property color buttonDisabled: ThemeConfig.colorToken("buttonDisabled", ThemeConfig.defaultPalette.buttonDisabled)
+    readonly property color inputDefault: ThemeConfig.colorToken("inputDefault", surfaceContainerLow)
+    readonly property color inputHover: ThemeConfig.colorToken("inputHover", surfaceContainer)
+    readonly property color inputFocused: ThemeConfig.colorToken("inputFocused", primaryContainer)
+    readonly property color inputError: ThemeConfig.colorToken("inputError", errorColor)
+    readonly property color inputDisabled: ThemeConfig.colorToken("inputDisabled", surfaceContainer)
+    readonly property color cardDefault: ThemeConfig.colorToken("cardDefault", surfaceContainerLow)
+    readonly property color cardHover: ThemeConfig.colorToken("cardHover", surfaceContainer)
+    readonly property color cardSelected: ThemeConfig.colorToken("cardSelected", ThemeConfig.defaultPalette.cardSelected)
+    readonly property color cardDisabled: ThemeConfig.colorToken("cardDisabled", surfaceContainerHigh)
+    readonly property color borderColorDefault: ThemeConfig.colorToken("borderColorDefault", outline)
+    readonly property color borderColorHover: ThemeConfig.colorToken("borderColorHover", primary)
+    readonly property color borderColorFocused: ThemeConfig.colorToken("borderColorFocused", primary)
+    readonly property color borderColorError: ThemeConfig.colorToken("borderColorError", errorColor)
+    readonly property color buttonShadow: ThemeConfig.colorToken("buttonShadow", ThemeConfig.defaultPalette.buttonShadow)
+    readonly property color buttonHighlight: ThemeConfig.colorToken("buttonHighlight", ThemeConfig.defaultPalette.buttonHighlight)
     property int unit: 8
 
     // PopTools / Page 1: Screen / 自定义, Screen / 终端, Screen / 设置.
@@ -189,11 +247,11 @@ QtObject {
     readonly property int settingsHeaderHeight: 80
     readonly property int dialogWidth: 548
     readonly property int compactDialogWidth: 420
-    readonly property int fontDialogDescription: 18
-    readonly property int fontPageDescription: 15
-    readonly property color runtimeBadge: paletteColor("runtimeBadge", darkMode ? primaryContainer : "#EFF4FC")
-    readonly property color runtimeBadgeText: paletteColor("runtimeBadgeText", darkMode ? primaryText : "#4D75A9")
-    readonly property color dangerAction: paletteColor("dangerAction", darkMode ? errorContainer : "#33FF0000")
+    readonly property int fontDialogDescription: ThemeConfig.fontToken("dialogDescription", 18)
+    readonly property int fontPageDescription: ThemeConfig.fontToken("pageDescription", 15)
+    readonly property color runtimeBadge: ThemeConfig.colorToken("runtimeBadge", primaryContainer)
+    readonly property color runtimeBadgeText: ThemeConfig.colorToken("runtimeBadgeText", primaryText)
+    readonly property color dangerAction: ThemeConfig.colorToken("dangerAction", errorContainer)
     readonly property int pageHeaderHeight: 66
     readonly property int pageHeaderCompactHeight: 54
     readonly property int workspaceTitleSize: 36
@@ -215,9 +273,9 @@ QtObject {
     readonly property int terminalToolbarHeight: 38
     readonly property int menuWidth: 180
     readonly property int menuItemHeight: 38
-    readonly property int radiusControl: 7
-    readonly property int radiusCard: 12
-    readonly property int radiusConsole: 8
+    readonly property int radiusControl: radiusSmall
+    readonly property int radiusCard: radiusMedium
+    readonly property int radiusConsole: radiusSmall
     readonly property int detailPanelPadding: 16
     readonly property int detailActionWidth: 94
     readonly property int detailRunWidth: 108

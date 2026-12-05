@@ -655,14 +655,65 @@ ToolSessionController::ToolSessionController(AppController *backend,const QStrin
     connect(backend,&AppController::toolUsageChanged,this,[this](const QString &id){ if (id==m_id) emit usageCountChanged(); });
 }
 void ToolSessionController::attachWindow(QObject *window) { m_window=qobject_cast<QWindow*>(window); }
-void ToolSessionController::placeWindow(const QString &) {
+void ToolSessionController::placeWindow(const QString &layout) {
     if (!m_window) return;
-    auto *screen=QGuiApplication::screenAt(QCursor::pos());
+    const QPoint cursor = QCursor::pos();
+    auto *screen=QGuiApplication::screenAt(cursor);
     if (!screen) screen=m_window->screen();
     if (!screen) return;
     m_window->setScreen(screen);
     const auto area=screen->availableGeometry();
-    m_window->setPosition(area.center()-QPoint(m_window->width()/2,m_window->height()/2));
+    if (layout != QStringLiteral("standard")) {
+        m_window->setPosition(area.center()-QPoint(m_window->width()/2,m_window->height()/2));
+        return;
+    }
+
+    const QRect workArea = area.adjusted(16, 16, -16, -16);
+    if (workArea.isEmpty()) return;
+    m_window->resize(m_window->size().boundedTo(workArea.size()));
+    const int minX = workArea.left();
+    const int minY = workArea.top();
+    const int maxX = workArea.right() - m_window->width() + 1;
+    const int maxY = workArea.bottom() - m_window->height() + 1;
+    QPoint anchor = area.center() - QPoint(m_window->width()/2, m_window->height()/2);
+    const bool nearDrawer = cursor.x() >= area.right() - 340;
+    if (nearDrawer) {
+        const int drawerAnchor = maxX - 340;
+        anchor.setX(drawerAnchor >= minX ? drawerAnchor : anchor.x() + area.width()/10);
+    }
+    anchor.setX(qBound(minX, anchor.x(), maxX));
+    anchor.setY(qBound(minY, anchor.y(), maxY));
+
+    QList<QPoint> occupied;
+    for (const auto *window : QGuiApplication::topLevelWindows()) {
+        if (window != m_window && window->isVisible() && window->screen() == screen
+            && window->objectName() == QStringLiteral("recentToolWindow"))
+            occupied.append(window->position());
+    }
+    // Reflect the cascade at the available edges instead of repeatedly clamping
+    // to the same corner when there is no more space in the initial direction.
+    const auto reflect = [](int value, int low, int high) {
+        const int span = high - low;
+        if (span == 0) return low;
+        const int offset = ((value - low) % (2 * span) + 2 * span) % (2 * span);
+        return low + qMin(offset, 2 * span - offset);
+    };
+    QPoint best = anchor;
+    int bestDistance = -1;
+    for (int step = 0; step <= 12; ++step) {
+        const QPoint candidate(
+            reflect(anchor.x() + (nearDrawer ? -40 : 40) * step, minX, maxX),
+            reflect(anchor.y() + 36 * step, minY, maxY));
+        int distance = 28;
+        for (const auto &other : occupied)
+            distance = qMin(distance, qMax(qAbs(candidate.x() - other.x()), qAbs(candidate.y() - other.y())));
+        if (distance > bestDistance) {
+            best = candidate;
+            bestDistance = distance;
+        }
+        if (distance >= 28) break;
+    }
+    m_window->setPosition(best);
 }
 void ToolSessionController::placeZioCard(const QRectF &source,const QRectF &dock) {
     if (!m_window) return;

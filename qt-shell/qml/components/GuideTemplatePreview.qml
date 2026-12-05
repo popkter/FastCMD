@@ -37,7 +37,7 @@ ColumnLayout {
         wrapMode: TextEdit.Wrap; selectByMouse: true; textFormat: TextEdit.PlainText
         font.family: "Cascadia Mono"; font.pixelSize: Theme.fontCode
         color: _visualPalette.textPrimary; padding: Theme.space12
-        background: Rectangle { radius: Theme.radiusControl; color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputDefault
+        background: Rectangle { radius: Theme.radiusSmall; color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputDefault
             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.inputDefault; z: -0.5 }
             border.color: editor.activeFocus ? _visualPalette.primary : _visualPalette.outline }
         onTextChanged: root.parseTemplate()
@@ -57,7 +57,7 @@ ColumnLayout {
                     text: String(modelData.default ?? ""); color: _visualPalette.textPrimary; selectByMouse: true
                     echoMode: modelData.kind === "secret" ? TextInput.Password : TextInput.Normal
                     font.pixelSize: Theme.fontBody
-                    background: Rectangle { radius: Theme.radiusControl; color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputDefault
+                    background: Rectangle { radius: Theme.radiusSmall; color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputDefault
                         GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.inputDefault; z: -0.5 }
                         border.color: _visualPalette.outline }
                     onTextEdited: root.setValue(modelData.id, text)
@@ -99,7 +99,7 @@ ColumnLayout {
                 background: Rectangle {
                     color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputDefault
                     GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.inputDefault; z: -0.5 }
-                    radius: Theme.radiusControl
+                    radius: Theme.radiusSmall
                     border.color: _visualPalette.outline
                 }
                 onTextChanged: if (visible) root.setValue(modelData.id, text)
@@ -134,7 +134,7 @@ ColumnLayout {
         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText; color: _visualPalette.consoleText
         font.family: "Cascadia Mono"; font.pixelSize: Theme.fontCode; padding: Theme.space12
-        background: Rectangle { radius: Theme.radiusConsole; color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
+        background: Rectangle { radius: Theme.radiusSmall; color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 } }
     }
     Component.onCompleted: parseTemplate()

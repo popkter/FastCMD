@@ -13,14 +13,16 @@ PrimaryButton {
                    : Math.max(88, labelMetrics.advanceWidth + Theme.space32
                               + (iconName.length > 0 ? glyphSize + contentSpacing : 0))
     implicitHeight: Theme.controlHeight
-    radius: Theme.radiusControl
+    radius: Theme.radiusSmall
     glyphSize: 18
     tonal: !primaryAction
+    glassVariant: primaryAction || destructive ? "tinted" : "regular"
     color: !enabled ? _visualPalette.surfaceContainerHigh
            : destructive ? (hovered ? Qt.darker(_visualPalette.errorContainer, 1.12) : _visualPalette.errorContainer)
            : primaryAction ? (hovered ? _visualPalette.primaryHover : _visualPalette.primary)
            : hovered ? _visualPalette.surfaceContainerHigh : _visualPalette.surfaceContainer
     border.color: activeFocus ? _visualPalette.primary
+                  : _visualPalette.glassMode ? "transparent"
                   : destructive ? _visualPalette.errorColor
                   : primaryAction ? _visualPalette.primary : _visualPalette.outlineVariant
     border.width: activeFocus ? 2 : 1

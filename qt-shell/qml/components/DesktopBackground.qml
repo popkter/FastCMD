@@ -20,10 +20,10 @@ Item {
 
     function synchronize() {
         if (!active) {
-            if (backend && configured && hostWindow) backend.configure(hostWindow, false, _visualPalette.darkMode)
-            configured = false
             ready = false
             error = ""
+            if (backend && configured && hostWindow) backend.configure(hostWindow, false, _visualPalette.darkMode)
+            configured = false
             return
         }
         if (!backend) {
@@ -31,8 +31,8 @@ Item {
             error = active ? "系统背景服务不可用" : ""
             return
         }
-        error = backend.configure(hostWindow, active, _visualPalette.darkMode)
-        ready = active && error.length === 0
+        error = backend.configure(hostWindow, true, _visualPalette.darkMode)
+        ready = error.length === 0
         configured = ready
     }
     onActiveChanged: synchronize()
@@ -40,7 +40,7 @@ Item {
     Component.onDestruction: { if (backend && configured) backend.release(hostWindow) }
     Connections {
         target: Theme
-        function onDarkModeChanged() { root.synchronize() }
+        function onDarkModeChanged() { if (root.active) root.synchronize() }
     }
     Rectangle {
         anchors.fill: parent

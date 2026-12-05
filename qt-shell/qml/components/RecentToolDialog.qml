@@ -115,9 +115,12 @@ Window {
     readonly property real consolePreferredHeight: 292
     readonly property real bodySpacing: 12
 
-    readonly property real cardUiScale: customScriptMode ? Theme.scriptCardScale : 1
-    width: customScriptMode ? Math.round(440 * cardUiScale) : presetMode ? 720 : 680
-    height: Math.min(customScriptMode ? Math.round(680 * cardUiScale)
+    readonly property real cardUiScale: customScriptMode
+        ? (LauncherStyle.mechanical ? Theme.scriptCardScale : 0.95) : 1
+    width: customScriptMode ? (LauncherStyle.mechanical ? Math.round(440 * cardUiScale) : 420)
+        : presetMode ? 720 : 680
+    height: customScriptMode && !LauncherStyle.mechanical ? Math.min(560, Screen.height - 80)
+        : Math.min(customScriptMode ? Math.round(680 * cardUiScale)
                                     : presetMode ? 560 : 600, Screen.height - 48)
     visible: false
     flags: Qt.Window | (nativeCardFrame ? Qt.CustomizeWindowHint
@@ -193,7 +196,7 @@ Window {
                 return
             }
         }
-        session.placeWindow(LauncherStyle.decade && customScriptMode ? "decade" : "standard")
+        session.placeWindow(customScriptMode ? cardTheme : "standard")
         if (customScriptMode)
             cardMotion.play()
         visible = true

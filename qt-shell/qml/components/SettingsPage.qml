@@ -14,6 +14,7 @@ Rectangle {
     required property var updateBackend
     property var terminalBackend: null
     property string glassCaptureError: ""
+    readonly property bool isDefaultTheme: controller.themeStyle === "material3" || controller.themeStyle === "glass"
     signal pluginManageRequested()
     signal terminalEnableRequested()
     signal userHelpRequested()
@@ -27,7 +28,7 @@ Rectangle {
         implicitHeight: 32
         iconName: ""
         tonal: true
-        radius: Theme.radiusControl
+        radius: Theme.radiusSmall
         border.width: 0
         color: hovered ? _visualPalette.primaryContainerHover : _visualPalette.runtimeBadge
         foregroundColor: _visualPalette.primaryText
@@ -47,7 +48,7 @@ Rectangle {
         implicitHeight: sectionLayout.implicitHeight + Theme.detailPanelPadding * 2
         radius: Theme.radiusMedium
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
-        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
+        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5; variant: "surface"; elevated: false }
 
         border.width: 0
 
@@ -118,10 +119,10 @@ Rectangle {
         implicitHeight: Math.max(Theme.inputHeight, rowGrid.implicitHeight + Theme.space16)
         radius: Theme.radiusSmall
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
-        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
+        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5; variant: "surface"; elevated: false }
 
         border.width: 1
-        border.color: _visualPalette.inputBorder
+        border.color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputBorder
 
         GridLayout {
             id: rowGrid
@@ -173,10 +174,11 @@ Rectangle {
         Layout.fillWidth: true
         implicitHeight: Math.max(Theme.inputHeight, toggleText.implicitHeight + Theme.space16)
         radius: Theme.radiusSmall
+        opacity: enabled ? 1 : 0.48
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
-        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
+        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5; variant: "surface"; elevated: false }
 
-        border.color: _visualPalette.inputBorder
+        border.color: _visualPalette.glassMode ? "transparent" : _visualPalette.inputBorder
         border.width: 1
         RowLayout {
             anchors.fill: parent
@@ -208,12 +210,13 @@ Rectangle {
             AppSwitch {
                 id: toggle
                 objectName: toggleRow.objectName + "Control"
+                enabled: toggleRow.enabled
                 Layout.preferredWidth: 52
                 Layout.preferredHeight: 28
                 padding: 0
                 spacing: 0
                 Accessible.name: toggleRow.label
-                onToggled: toggleRow.toggled(checked)
+                onToggled: if (toggleRow.enabled) toggleRow.toggled(checked)
             }
         }
     }
@@ -271,7 +274,71 @@ Rectangle {
                     description: "选择主题，设置日常使用方式"
                     iconName: "palette"
                     SettingRow {
+                        objectName: "themeChoiceRow"
+                        label: "主题"
+                        stacked: true
+                        description: root.isDefaultTheme ? "" : "当前主题仅支持浅色模式，不支持深色模式与液态玻璃效果"
+                        GridLayout {
+                            columns: Math.min(3, Math.max(1, themeRepeater.count))
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            columnSpacing: Theme.space8
+                            rowSpacing: Theme.space8
+                            Repeater {
+                                id: themeRepeater
+                                model: root.controller.themeStyles.filter(theme => theme.id !== "glass")
+                                delegate: PrimaryButton {
+                                    required property var modelData
+                                    objectName: "themeStyleChoice_" + modelData.id
+                                    readonly property bool chosen: modelData.id === "material3"
+                                        ? root.isDefaultTheme : root.controller.themeStyle === modelData.id
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 0
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: 32
+                                    text: {
+                                        switch (modelData.id) {
+                                        case "material3": return "默认"
+                                        case "mario": return "马里奥"
+                                        case "winxp": return "Windows XP"
+                                        default: return modelData.name
+                                        }
+                                    }
+                                    iconName: {
+                                        switch (modelData.id) {
+                                        case "material3": return "palette"
+                                        case "mario": return "sports_esports"
+                                        case "winxp": return "desktop_windows"
+                                        default: return "style"
+                                        }
+                                    }
+                                    glyphSize: 18
+                                    contentSpacing: Theme.space4
+                                    labelFontSize: Theme.fontSupporting
+                                    labelFontWeight: Font.Normal
+                                    radius: Theme.radiusSmall
+                                    tonal: true
+                                    border.width: chosen ? 1 : 0
+                                    border.color: _visualPalette.primary
+                                    color: chosen
+                                        ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
+                                    foregroundColor: chosen
+                                        ? _visualPalette.primaryText : _visualPalette.textPrimary
+                                    showHoverTips: true
+                                    Accessible.name: text + "主题"
+                                    onClicked: {
+                                        if (modelData.id !== "material3" || !root.isDefaultTheme)
+                                            root.controller.saveThemeStyle(modelData.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SettingRow {
+                        objectName: "themeModeRow"
                         label: "主题模式"
+                        enabled: root.isDefaultTheme
+                        opacity: enabled ? 1 : 0.48
                         stacked: true
                         Repeater {
                             model: [
@@ -282,6 +349,9 @@ Rectangle {
                             delegate: PrimaryButton {
                                 required property var modelData
                                 objectName: "themeChoice_" + modelData.value
+                                enabled: root.isDefaultTheme
+                                readonly property bool chosen: root.isDefaultTheme
+                                    ? root.controller.themeMode === modelData.value : modelData.value === "light"
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 0
                                 Layout.minimumWidth: 0
@@ -292,27 +362,27 @@ Rectangle {
                                 contentSpacing: Theme.space4
                                 labelFontSize: Theme.fontSupporting
                                 labelFontWeight: Font.Normal
-                                radius: Theme.radiusControl
+                                radius: Theme.radiusSmall
                                 tonal: true
-                                border.width: root.controller.themeMode === modelData.value ? 1 : 0
-                                border.color: _visualPalette.primary
-                                color: root.controller.themeMode === modelData.value
+                                border.width: chosen ? 1 : 0
+                                border.color: enabled ? _visualPalette.primary : _visualPalette.outline
+                                color: !enabled ? (chosen ? _visualPalette.surfaceContainerHigh : "transparent") : chosen
                                     ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
-                                foregroundColor: root.controller.themeMode === modelData.value
+                                foregroundColor: !enabled ? _visualPalette.textSecondary : chosen
                                     ? _visualPalette.primaryText : _visualPalette.textPrimary
                                 Accessible.name: modelData.label + "主题"
-                                onClicked: root.controller.saveThemeMode(modelData.value)
+                                onClicked: if (enabled) root.controller.saveThemeMode(modelData.value)
                             }
                         }
                     }
                     ToggleRow {
                         objectName: "glassMaterialToggle"
+                        enabled: root.isDefaultTheme
                         label: "Glass 液态玻璃"
-                        description: root.glassCaptureError || "由 Windows 系统合成器模糊桌面和后方窗口，无需抓帧"
-                        checked: root.controller.themeStyle === "glass"
-                        onToggled: function(value) {
-                            root.controller.saveThemeStyle(value ? "glass" : "material3")
-                        }
+                        description: !root.isDefaultTheme ? "仅默认（Material）主题支持液态玻璃效果"
+                            : root.glassCaptureError || "由 Windows 系统合成器模糊桌面和后方窗口，无需抓帧"
+                        checked: root.isDefaultTheme && root.controller.themeStyle === "glass"
+                        onToggled: function(value) { root.controller.saveThemeStyle(value ? "glass" : "material3") }
                     }
                     SettingRow {
                         label: "悬浮窗样式"
@@ -341,7 +411,7 @@ Rectangle {
                                 contentSpacing: Theme.space4
                                 labelFontSize: Theme.fontSupporting
                                 labelFontWeight: Font.Normal
-                                radius: Theme.radiusControl
+                                radius: Theme.radiusSmall
                                 tonal: true
                                 border.width: chosen ? 1 : 0
                                 border.color: _visualPalette.primary
@@ -373,7 +443,7 @@ Rectangle {
                             iconName: "folder_open"
                             glyphSize: 18
                             tonal: true
-                            radius: Theme.radiusControl
+                            radius: Theme.radiusSmall
                             border.width: 0
                             color: hovered ? _visualPalette.surfaceContainer : "transparent"
                             foregroundColor: _visualPalette.textSecondary
@@ -447,7 +517,7 @@ Rectangle {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             implicitHeight: 34
-                            radius: Theme.radiusControl
+                            radius: Theme.radiusSmall
                             color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
                             RowLayout {
@@ -468,7 +538,7 @@ Rectangle {
                                         iconName: ""
                                         labelFontSize: Theme.fontSupporting
                                         labelFontWeight: Font.Normal
-                                        radius: Theme.radiusControl
+                                        radius: Theme.radiusSmall
                                         tonal: true
                                         border.width: 0
                                         color: root.updateBackend.updateCheckFrequency === modelData.value

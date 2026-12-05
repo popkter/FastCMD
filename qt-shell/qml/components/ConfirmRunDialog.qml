@@ -31,7 +31,7 @@ AppDialog {
             Item { Layout.fillWidth: true }
             DialogActionButton { text: "取消"; onClicked: root.close() }
             DialogActionButton {
-                implicitHeight: Theme.controlHeight; radius: Theme.radiusControl
+                implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "继续运行"; iconName: ""
                 primaryAction: true
                 onClicked: { root.close(); root.controller.runSelected(root.pendingValues) }

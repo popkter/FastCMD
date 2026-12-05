@@ -32,7 +32,17 @@ TextField {
         Accessible.name: "清空输入"
         background: Rectangle {
             radius: Theme.radiusSmall
-            color: clearButton.hovered ? _visualPalette.primaryContainerHover : "transparent"
+            color: !_visualPalette.glassMode && clearButton.hovered ? _visualPalette.primaryContainerHover : "transparent"
+            GlassSurface {
+                anchors.fill: parent
+                cornerRadius: height / 2
+                visible: _visualPalette.glassMode && clearButton.hovered
+                variant: "clear"
+                tintColor: _visualPalette.primaryContainerHover
+                interactive: true
+                hovered: clearButton.hovered
+                pressed: clearButton.pressed
+            }
         }
         contentItem: MaterialIcon {
             icon: "close"
@@ -46,10 +56,16 @@ TextField {
         }
     }
     background: Rectangle {
-        radius: Theme.radiusControl
+        radius: Theme.radiusSmall
         color: _visualPalette.glassMode ? "transparent" : control.enabled ? _visualPalette.inputDefault : _visualPalette.inputDisabled
-        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
+        GlassSurface {
+            anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
+            variant: "well"
+            focused: control.activeFocus
+            hovered: control.hovered
+            interactive: true
+        }
         border.color: control.activeFocus ? _visualPalette.primary : _visualPalette.outline
-        border.width: control.activeFocus ? 2 : 1
+        border.width: _visualPalette.glassMode ? 0 : control.activeFocus ? 2 : 1
     }
 }

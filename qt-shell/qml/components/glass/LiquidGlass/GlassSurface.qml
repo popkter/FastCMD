@@ -10,6 +10,25 @@ Item {
     id: root
 
     /** The item the glass refracts: the page, a ListView, an Image. Keep the glass outside it. */
+    property string variant: ""
+    property real cornerPower: 2
+    property real hiChroma: 0
+    property real fresnel: 0
+    property real specular: -1
+    property real innerShadow: 0
+    property point outerContour: Qt.point(0, 0)
+    property bool held: false
+    property real heldMagnification: held ? 0.15 : 0
+    property real heldGlow: 1
+    readonly property bool effectsAvailable: GraphicsInfo.api !== GraphicsInfo.Software
+    readonly property Item safeBackdrop: {
+        let ancestor = root
+        while (ancestor) {
+            if (ancestor === backdrop) return null
+            ancestor = ancestor.parent
+        }
+        return backdrop
+    }
     property point touch: Qt.point(width / 2, height / 2)
     property real touchAmount: 0
     // Negative keeps the upstream material's default lift.
@@ -51,8 +70,8 @@ Item {
     readonly property real padUnits: 2 / dpr
 
     function updateSourceRect() {
-        if (!backdrop) return
-        const r = backdrop.mapFromItem(root, -padUnits, -padUnits, width + 2 * padUnits, height + 2 * padUnits)
+        if (!safeBackdrop) return
+        const r = safeBackdrop.mapFromItem(root, -padUnits, -padUnits, width + 2 * padUnits, height + 2 * padUnits)
         if (r.x !== backdropTexture.sourceRect.x || r.y !== backdropTexture.sourceRect.y ||
                 r.width !== backdropTexture.sourceRect.width || r.height !== backdropTexture.sourceRect.height)
             backdropTexture.sourceRect = r
@@ -62,6 +81,10 @@ Item {
         if (!visible || !effect || width <= 0 || height <= 0) return
         const values = Material.uniforms({
             radius: radius, dark: dark, tintAmount: tintAmount, light: [light.x, light.y], tint: tint,
+            variant: variant, blurRadius: blurRadius, cornerPower: cornerPower, hiChroma: hiChroma,
+            fresnel: fresnel, specular: specular < 0 ? undefined : specular,
+            innerShadow: innerShadow, outerContour: [outerContour.x, outerContour.y],
+            heldLens: held ? 1 : 0, heldMagnification: heldMagnification, heldGlow: heldGlow,
             materialize: materialize, reducedTransparency: reducedTransparency, increasedContrast: increasedContrast,
         }, width * dpr, height * dpr, dpr)
         values.uBase = [backdropColor.r, backdropColor.g, backdropColor.b]
@@ -82,7 +105,7 @@ Item {
         id: backdropTexture
         width: effect.width
         height: effect.height
-        sourceItem: root.blurRadius < 0 ? root.backdrop : null
+        sourceItem: root.effectsAvailable && root.blurRadius < 0 ? root.safeBackdrop : null
         live: true
         hideSource: false
         visible: false
@@ -93,11 +116,11 @@ Item {
     Item {
         id: opaquePage
         width: effect.width; height: effect.height
-        visible: root.blurRadius >= 0
+        visible: root.effectsAvailable && root.blurRadius >= 0
         Rectangle { anchors.fill: parent; color: root.backdropColor }
         ShaderEffectSource {
             anchors.fill: parent
-            sourceItem: root.blurRadius >= 0 ? root.backdrop : null
+            sourceItem: root.effectsAvailable && root.blurRadius >= 0 ? root.safeBackdrop : null
             sourceRect: backdropTexture.sourceRect
             textureSize: backdropTexture.textureSize
             live: true
@@ -106,7 +129,7 @@ Item {
     }
     ShaderEffectSource {
         id: opaquePageTexture
-        sourceItem: root.blurRadius >= 0 ? opaquePage : null
+        sourceItem: root.effectsAvailable && root.blurRadius >= 0 ? opaquePage : null
         hideSource: true
         live: true
         visible: false
@@ -117,7 +140,7 @@ Item {
         id: frostedBackdrop
         x: -root.padUnits; y: -root.padUnits
         width: effect.width; height: effect.height
-        visible: root.blurRadius >= 0
+        visible: root.effectsAvailable && root.blurRadius >= 0
         source: opaquePageTexture
         autoPaddingEnabled: false
         blurEnabled: true
@@ -127,7 +150,7 @@ Item {
     }
     ShaderEffectSource {
         id: frostedTexture
-        sourceItem: root.blurRadius >= 0 ? frostedBackdrop : null
+        sourceItem: root.effectsAvailable && root.blurRadius >= 0 ? frostedBackdrop : null
         hideSource: true
         live: true
         visible: false
@@ -137,6 +160,7 @@ Item {
 
     GlassEffect {
         id: effect
+        visible: root.effectsAvailable && root.safeBackdrop !== null
         x: -root.padUnits
         y: -root.padUnits
         width: root.width + 2 * root.padUnits
@@ -146,16 +170,35 @@ Item {
         uLayerSize: Qt.point(width * root.dpr, height * root.dpr)
     }
 
+    Rectangle {
+        anchors.fill: parent
+        visible: !root.effectsAvailable || !root.safeBackdrop
+        radius: root.radius
+        color: root.tint ? Qt.rgba(root.tint[0], root.tint[1], root.tint[2], root.tint[3])
+                         : Qt.alpha(root.backdropColor, 0.4)
+        border.color: Qt.alpha("white", 0.3)
+    }
+
     Item {
         id: contentItem
         anchors.fill: parent
     }
 
     FrameAnimation {
-        running: root.followsMovement && root.visible && root.backdrop !== null
+        running: root.followsMovement && root.visible && root.safeBackdrop !== null
         onTriggered: root.updateSourceRect()
     }
     onVisibleChanged: { if (visible) updateUniforms() }
+    onVariantChanged: updateUniforms()
+    onCornerPowerChanged: updateUniforms()
+    onHiChromaChanged: updateUniforms()
+    onFresnelChanged: updateUniforms()
+    onSpecularChanged: updateUniforms()
+    onInnerShadowChanged: updateUniforms()
+    onOuterContourChanged: updateUniforms()
+    onHeldChanged: updateUniforms()
+    onHeldMagnificationChanged: updateUniforms()
+    onHeldGlowChanged: updateUniforms()
     onTouchChanged: updateUniforms()
     onToneLiftChanged: updateUniforms()
     onBlurRadiusChanged: updateUniforms()
@@ -185,6 +228,6 @@ Item {
     onIncreasedContrastChanged: updateUniforms()
     onBackdropColorChanged: updateUniforms()
     onDprChanged: updateUniforms()
-    onBackdropChanged: updateSourceRect()
+    onSafeBackdropChanged: updateSourceRect()
     Component.onCompleted: { updateUniforms(); updateSourceRect() }
 }

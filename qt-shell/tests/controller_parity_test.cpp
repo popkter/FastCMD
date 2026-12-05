@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QProcess>
 #include <QQuickImageProvider>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
@@ -157,6 +158,24 @@ void scripts() {
     CHECK(!key.isEmpty());
     const auto session = qobject_cast<ToolSessionController *>(app.createToolSession(id));
     CHECK(session);
+    {
+        QWindow first, second, third;
+        QList<QWindow *> cards{&first, &second, &third};
+        for (auto *card : cards) {
+            card->setObjectName(QStringLiteral("recentToolWindow"));
+            card->resize(420, 560);
+            session->attachWindow(card);
+            session->placeWindow(QStringLiteral("standard"));
+            CHECK(card->screen()->availableGeometry().adjusted(16, 16, -16, -16)
+                .contains(card->geometry()));
+            for (const auto *previous : cards) {
+                if (!previous->isVisible()) continue;
+                CHECK(qAbs(card->x() - previous->x()) >= 28 || qAbs(card->y() - previous->y()) >= 28);
+            }
+            card->show();
+        }
+        session->attachWindow(nullptr);
+    }
     CHECK(session->saveParameterDefaults({{key, "persisted-parity"}}));
     CHECK(session->selectedTool().value("parameters").toList().first().toMap().value("default") == "persisted-parity");
     bool persisted = false;
@@ -253,6 +272,17 @@ void settingsAndPlugins() {
     CHECK(settings.refreshThemeCatalog());
     CHECK(!settings.themeStyles().isEmpty());
     CHECK(!settings.themeConfigJson("glass").isEmpty());
+    CHECK(settings.saveThemeMode("dark"));
+    CHECK(settings.saveThemeStyle("mario"));
+    CHECK(!settings.darkTheme());
+    CHECK(settings.saveThemeStyle("material3"));
+    CHECK(settings.darkTheme());
+    CHECK(settings.saveThemeStyle("winxp"));
+    CHECK(!settings.darkTheme());
+    CHECK(settings.saveThemeStyle("glass"));
+    CHECK(settings.darkTheme());
+    CHECK(settings.themeMode() == "dark");
+    CHECK(settings.saveThemeMode("system"));
     CHECK(settings.saveThemeStyle("glass"));
     CHECK(settings.saveCustomScriptConcurrency(3));
     CHECK(settings.saveTerminalEnabled(false));

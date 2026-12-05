@@ -161,7 +161,7 @@ ScriptCollectionView {
             objectName: "scriptRowBackground"
             anchors.fill: parent
             anchors.bottomMargin: Theme.space4
-            radius: Theme.radiusControl
+            radius: Theme.radiusSmall
             color: _visualPalette.glassMode ? "transparent" : scriptRow.selected ? _visualPalette.listSelected
                 : rowMouse.containsMouse ? _visualPalette.surfaceContainer
                 : _visualPalette.darkMode && scriptRow.index % 2 === 0 ? _visualPalette.listAlternate : "transparent"
@@ -201,7 +201,7 @@ ScriptCollectionView {
             Rectangle {
                 Layout.preferredWidth: root.rowIconSize
                 Layout.preferredHeight: root.rowIconSize
-                radius: 5
+                radius: Theme.radiusTiny
                 color: scriptRow.executorKind === "python" ? _visualPalette.tertiaryContainer : scriptRow.executorKind === "powershell" ? _visualPalette.runtimeBadge : _visualPalette.successContainer
                 MaterialIcon {
                     anchors.centerIn: parent

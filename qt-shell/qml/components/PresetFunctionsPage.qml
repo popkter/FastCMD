@@ -89,21 +89,18 @@ Rectangle {
                         available: contentViewport.width < rowContent.width
                             && !resizeHandle.pressed && !root.overlaysVisible
                         text: toolRow.title
-                        textColor: toolRow.selected ? _visualPalette.primaryText : _visualPalette.textPrimary
                         background: Rectangle {
                             anchors.fill: parent
                             radius: Theme.radiusSmall
                             color: _visualPalette.glassMode
-                                ? (tip.reveal > 0 ? _visualPalette.surface : "transparent")
+                                ? "transparent"
                                 : toolRow.selected ? _visualPalette.primaryContainer
-                                : (toolMouse.containsMouse || tip.reveal > 0 ? _visualPalette.surfaceContainer : "transparent")
+                                : (toolMouse.containsMouse ? _visualPalette.surfaceContainer : "transparent")
                             GlassListHighlight {
                                 anchors.fill: parent
                                 cornerRadius: parent.radius
                                 selected: toolRow.selected
-                                hovered: toolMouse.containsMouse || tip.reveal > 0
-                                // The raised glass surface must leave hover tracking to the row.
-                                pointerReactive: tip.reveal === 0
+                                hovered: toolMouse.containsMouse
                             }
                         }
                         foreground: Item {

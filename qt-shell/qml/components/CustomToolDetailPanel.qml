@@ -418,7 +418,7 @@ Rectangle {
             anchors.centerIn: parent
             width: 40
             height: 3
-            radius: 1.5
+            radius: height / 2
             color: separatorMouse.containsMouse || separatorMouse.pressed
                 ? _visualPalette.primary : _visualPalette.outline
             visible: root.consoleExpanded
@@ -471,7 +471,7 @@ Rectangle {
             + (expandedHeight - Theme.consoleHeaderHeight) * root.consoleReveal
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.splitConsole ? 0 : root.panelPadding
-        radius: 9
+        radius: Theme.radiusSmall
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
@@ -496,7 +496,7 @@ Rectangle {
             anchors.right: parent.right
             anchors.top: parent.top
             height: Theme.consoleHeaderHeight
-            radius: Theme.radiusConsole
+            radius: Theme.radiusSmall
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleHeaderBackground
             GlassSurface {
                 anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
@@ -689,7 +689,7 @@ Rectangle {
 
         Rectangle {
             id: footer
-            radius: Theme.radiusConsole
+            radius: Theme.radiusSmall
             visible: !root.decadeCardLayout && consolePanel.height > Theme.consoleHeaderHeight + height
             opacity: root.consoleReveal
             anchors.left: parent.left
@@ -698,7 +698,7 @@ Rectangle {
             height: root.decadeCardLayout ? 0 : Theme.consoleFooterHeight
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 }
-            border.color: _visualPalette.darkMode ? "#2A3442" : "#25303D"
+            border.color: _visualPalette.consoleBorder
             border.width: _visualPalette.glassMode ? 0 : 1
             Text { anchors.left: parent.left; anchors.leftMargin: 15; anchors.verticalCenter: parent.verticalCenter; text: "脚本输出"; color: _visualPalette.consoleMuted; font.pixelSize: Theme.fontSmall }
             Text { anchors.right: parent.right; anchors.rightMargin: 15; anchors.verticalCenter: parent.verticalCenter; text: root.controller.statusText; color: _visualPalette.consoleMuted; font.pixelSize: Theme.fontSmall }

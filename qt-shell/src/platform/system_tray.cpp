@@ -8,6 +8,7 @@
 #include <QMenu>
 #include <QShowEvent>
 #include <QStyle>
+#include <QStyleHints>
 #include <QSystemTrayIcon>
 
 #ifdef Q_OS_WIN
@@ -34,6 +35,8 @@ class TrayMenu final : public QMenu {
 public:
     explicit TrayMenu(const QString &title = {}, QWidget *parent = nullptr) : QMenu(title, parent) {
         setAttribute(Qt::WA_TranslucentBackground, false);
+        refreshAppearance();
+        connect(this, &QMenu::aboutToShow, this, &TrayMenu::refreshAppearance);
         RasterSurfaceScope scope;
         winId();
     }
@@ -51,9 +54,38 @@ protected:
     void showEvent(QShowEvent *event) override {
         QMenu::showEvent(event);
 #ifdef Q_OS_WIN
+        const HWND hwnd = reinterpret_cast<HWND>(winId());
         const int none = 1;
-        DwmSetWindowAttribute(reinterpret_cast<HWND>(winId()), 38, &none, sizeof(none));
+        DwmSetWindowAttribute(hwnd, 38, &none, sizeof(none));
+        const int cornerPreference = 3; // DWMWCP_ROUNDSMALL
+        DwmSetWindowAttribute(hwnd, 33, &cornerPreference, sizeof(cornerPreference));
+        const BOOL immersiveDark = isDark() ? TRUE : FALSE;
+        DwmSetWindowAttribute(hwnd, 20, &immersiveDark, sizeof(immersiveDark));
 #endif
+    }
+private:
+    bool isDark() const {
+        const auto scheme = QGuiApplication::styleHints()->colorScheme();
+        if (scheme != Qt::ColorScheme::Unknown)
+            return scheme == Qt::ColorScheme::Dark;
+        return QApplication::palette().color(QPalette::Window).lightness() < 128;
+    }
+
+    void refreshAppearance() {
+        const bool dark = isDark();
+        const QString sheet = QStringLiteral(
+            "QMenu { background-color: %1; color: %2; border: 1px solid %3; padding: 4px; }"
+            "QMenu::item { padding: 8px 28px 8px 16px; border-radius: 4px; }"
+            "QMenu::item:selected { background-color: %4; }"
+            "QMenu::item:disabled { color: %5; }"
+            "QMenu::separator { height: 1px; background: %3; margin: 4px 8px; }")
+            .arg(dark ? QStringLiteral("#242424") : QStringLiteral("#FAFAFA"),
+                 dark ? QStringLiteral("#F5F5F5") : QStringLiteral("#202020"),
+                 dark ? QStringLiteral("#414141") : QStringLiteral("#DEDEDE"),
+                 dark ? QStringLiteral("#383838") : QStringLiteral("#E9E9E9"),
+                 dark ? QStringLiteral("#8B8B8B") : QStringLiteral("#888888"));
+        if (styleSheet() != sheet)
+            setStyleSheet(sheet);
     }
 };
 

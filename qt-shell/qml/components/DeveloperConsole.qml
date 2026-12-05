@@ -33,12 +33,12 @@ Item {
     function syncTerminalSyntaxColors() {
         root.controller.configureTerminalSyntaxColors({
             "default": _visualPalette.terminalForeground.toString(),
-            "command": _visualPalette.darkMode ? "#8CC8FF" : "#075FAF",
-            "warning": _visualPalette.darkMode ? "#FFD166" : "#8A5900",
-            "string": _visualPalette.darkMode ? "#9BE3B1" : "#16723B",
-            "semantic": _visualPalette.darkMode ? "#D7B5FF" : "#7145A5",
-            "operator": _visualPalette.darkMode ? "#80DED9" : "#087773",
-            "error": _visualPalette.darkMode ? "#FF9B93" : "#BA2828",
+            "command": _visualPalette.terminalSyntaxCommand,
+            "warning": _visualPalette.terminalSyntaxWarning,
+            "string": _visualPalette.terminalSyntaxString,
+            "semantic": _visualPalette.terminalSyntaxSemantic,
+            "operator": _visualPalette.terminalSyntaxOperator,
+            "error": _visualPalette.terminalSyntaxError,
             "muted": _visualPalette.terminalMuted.toString()
         })
     }
@@ -215,7 +215,7 @@ Item {
                                 : _visualPalette.terminalBackground
                             foregroundColor: _visualPalette.terminalForeground
                             selectionColor: _visualPalette.terminalSelection
-                            historySelectionColor: _visualPalette.darkMode ? "#30445E" : "#E5F0FF"
+                            historySelectionColor: _visualPalette.terminalHistorySelection
                             fontSize: Theme.fontBody
                             focus: true
                             Accessible.role: Accessible.EditableText

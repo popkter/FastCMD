@@ -309,10 +309,10 @@ Item {
                 readonly property bool hovered: root.hostWindow.captionHovered === index
                 readonly property bool pressed: hovered && root.hostWindow.captionPressed === index
                 readonly property bool restored: root.hostWindow.visibility !== Window.Maximized
-                readonly property color foreground: !enabled ? (root.dark ? "#33FFFFFF" : "#33000000")
-                    : index === 2 && hovered ? "#FFFFFF"
-                    : !root.active && !hovered ? (root.dark ? "#60FFFFFF" : "#60000000")
-                    : root.dark ? "#FFFFFF" : "#000000"
+                readonly property color foreground: !enabled ? _visualPalette.captionForegroundDisabled
+                    : index === 2 && hovered ? _visualPalette.captionCloseForeground
+                    : !root.active && !hovered ? _visualPalette.captionForegroundInactive
+                    : _visualPalette.captionForeground
                 Accessible.role: Accessible.Button
                 Accessible.name: index === 1 && !restored ? "还原" : modelData
                 Accessible.onPressAction: root.hostWindow.chromeController.captionCommand(index)
@@ -322,13 +322,10 @@ Item {
                     anchors.fill: parent
                     color: !button.enabled || !button.hovered ? "transparent"
                         : button.index === 2 ? (root.modern
-                            ? (button.pressed ? "#E5C32B1B" : "#C42B1C")
-                            : (button.pressed ? "#99E71022" : "#E81123"))
-                        : root.modern ? (root.dark
-                            ? (button.pressed ? "#0BFEFEFE" : "#0FFFFFFF")
-                            : (button.pressed ? "#06000000" : "#0A000000"))
-                        : root.dark ? (button.pressed ? "#33FFFFFF" : "#1AFEFEFE")
-                        : button.pressed ? "#33000000" : "#1A000000"
+                            ? (button.pressed ? _visualPalette.captionClosePressed : _visualPalette.captionCloseHover)
+                            : (button.pressed ? _visualPalette.captionClosePressedClassic : _visualPalette.captionCloseHoverClassic))
+                        : root.modern ? (button.pressed ? _visualPalette.captionPressed : _visualPalette.captionHover)
+                        : button.pressed ? _visualPalette.captionPressedClassic : _visualPalette.captionHoverClassic
                 }
                 Canvas {
                     id: glyph

@@ -30,9 +30,24 @@ private slots:
     void reapply();
 
 private:
-    QString apply(QWindow *window, bool enabled, bool dark) const;
+    struct AppliedState {
+        bool enabled;
+        bool dark;
+    };
+    struct PendingDisable {
+        bool dark;
+        quint64 generation;
+        QMetaObject::Connection frameConnection;
+    };
+
+    QString apply(QWindow *window, bool enabled, bool dark);
     void observe(QWindow *window);
+    void cancelPendingDisable(QWindow *window);
+    void finishPendingDisable(QWindow *window, quint64 generation);
     QHash<QWindow *, bool> m_targets;
+    QHash<QWindow *, AppliedState> m_applied;
+    QHash<QWindow *, PendingDisable> m_pendingDisables;
+    quint64 m_disableGeneration = 0;
     QHash<QWindow *, WindowChromeController *> m_cards;
     QHash<QWindow *, QPointer<QWindow>> m_observed;
     bool m_supported = false;

@@ -89,6 +89,47 @@ function uniforms(m, width, height, density) {
         var q = function (c) { return Math.round(c * 255) / 255; };
         v.uTint = [q(m.tint[0]), q(m.tint[1]), q(m.tint[2]), q(m.tint[3])];
     }
+    // Optional host material variants leave the upstream defaults intact.
+    if (m.variant === "clear") {
+        v.uTint[3] = m.tint ? v.uTint[3] : (m.dark ? .20 : .16);
+        v.uBlur = [.5 * density];
+    } else if (m.variant === "well" || m.variant === "surface") {
+        if (!m.tint) v.uTint[3] = m.variant === "well"
+            ? (m.dark ? .30 : .24) : (m.dark ? .18 : .14);
+        v.uRefractDepth = [4 * density];
+        v.uSpecular = [.12];
+    } else if (m.variant === "prominent") {
+        if (!m.tint) v.uTint[3] = m.dark ? .56 : .44;
+        v.uSpecular = [.38];
+    } else if (m.variant === "tinted" && !m.tint) {
+        v.uTint[3] = m.dark ? .78 : .74;
+    }
+    // Strengthen the native dual-kernel optics only for explicit host variants.
+    // The pre-frosted path and variant-less upstream material keep their defaults.
+    if (m.blurRadius === undefined || m.blurRadius < 0) {
+        var optical = {
+            prominent: [0.75, 19, .10],
+            regular: [0.68, 17, .09],
+            clear: [0.72, 18, .11],
+            tinted: [0.65, 16, .085]
+        }[m.variant];
+        if (optical) {
+            v.uRefractBand = [optical[0] * r];
+            v.uRefractDepth = [optical[1] * density];
+            v.uAberration = [optical[2]];
+        }
+    }
+    if (m.heldLens > 0) v.uProfile = [2];
+    var optional = {
+        cornerPower: "uCornerPower", hiChroma: "uHiChroma", fresnel: "uFresnel",
+        specular: "uSpecular", innerShadow: "uInnerShadow", heldLens: "uHeldLens",
+        heldMagnification: "uHeldMagnification", heldGlow: "uHeldGlow"
+    };
+    for (var key in optional) {
+        if (m[key] !== undefined && m[key] !== null)
+            v[optional[key]] = [m[key]];
+    }
+    if (m.outerContour) v.uOuterContour = [m.outerContour[0], m.outerContour[1]];
     // Qt reads the wide tone from the backdrop directly (see tool/generate_shader.mjs): switch it on.
     v.uWideStrip = [1];
     return v;

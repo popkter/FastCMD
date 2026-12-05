@@ -33,8 +33,16 @@ constexpr int kFontStrike = 1 << 2;
 constexpr int kFontUnderline = 1 << 3;
 // Match the terminal surface defined by the latest UI specification.
 const QColor kDefaultBackground(0x2b, 0x31, 0x3d);
-// Matches ListPredictionSelected in powershell-terminal-profile.ps1.
+// Matches ListPredictionSelected in the PowerShell terminal bootstrap.
 const QColor kHistorySelectionMarker(48, 68, 95);
+
+bool isHistorySelectionBackground(const VTermColor &bg, const QColor &resolvedBg)
+{
+    // PSReadLine's built-in ANSI 238 can also arrive as RGB via ConPTY.
+    return (VTERM_COLOR_IS_INDEXED(&bg) && bg.indexed.idx == 238)
+        || (VTERM_COLOR_IS_RGB(&bg)
+            && (resolvedBg == kHistorySelectionMarker || resolvedBg == QColor(68, 68, 68)));
+}
 
 using CellLine = std::vector<VTermScreenCell>;
 
@@ -591,14 +599,15 @@ static qreal luminance(const QColor &color)
 static QColor readableForeground(QColor color, const QColor &background)
 {
     const qreal bg = luminance(background);
+    const bool lighten = 1.05 / (bg + 0.05) >= (bg + 0.05) / 0.05;
     // Existing shell output can carry explicit colors from the previous theme.
-    // Preserve its hue while keeping ink readable on the default surface.
+    // Preserve its hue while moving toward the higher-contrast black or white endpoint.
     for (int step = 0; step < 20; ++step) {
         const qreal fg = luminance(color);
         if ((std::max(fg, bg) + 0.05) / (std::min(fg, bg) + 0.05) >= 4.5)
             break;
         color.setHslF(color.hslHueF(), color.hslSaturationF(),
-                      std::clamp(color.lightnessF() + (bg > 0.4 ? -0.05 : 0.05), 0.0, 1.0));
+                      std::clamp(color.lightnessF() + (lighten ? 0.05 : -0.05), 0.0, 1.0));
     }
     return color;
 }
@@ -626,8 +635,7 @@ void TerminalItem::paint(QPainter *painter)
     const int firstLine = viewportFirstLine(session);
     int activeFontStyle = 0;
     QColor activeForeground = m_foregroundColor;
-    QHash<QRgb, QColor> readableColors;
-    QHash<QRgb, QColor> readableHistoryColors;
+    QHash<QPair<QRgb, QRgb>, QColor> readableColors;
     for (int displayRow = 0; displayRow < m_rows; ++displayRow) {
         const int line = firstLine + displayRow;
         for (int column = 0; column < m_columns; ++column) {
@@ -661,9 +669,8 @@ void TerminalItem::paint(QPainter *painter)
                     background = terminalColor(session->screen, cell.bg, backgroundColor);
             }
             const bool historySelected = valid && !cell.attrs.reverse
-                && VTERM_COLOR_IS_RGB(&cell.bg)
                 && !(cell.bg.type & VTERM_COLOR_DEFAULT_MASK)
-                && background == kHistorySelectionMarker;
+                && isHistorySelectionBackground(cell.bg, background);
             if (historySelected)
                 background = m_historySelectionColor;
             if (background != backgroundColor)
@@ -681,16 +688,13 @@ void TerminalItem::paint(QPainter *painter)
                 foreground = terminalColor(session->screen, cell.bg, inkBackground);
             else if (!(cell.fg.type & VTERM_COLOR_DEFAULT_MASK))
                 foreground = terminalColor(session->screen, cell.fg, m_foregroundColor);
-            if (historySelected) {
-                const QRgb key = foreground.rgba();
-                if (!readableHistoryColors.contains(key))
-                    readableHistoryColors.insert(key, readableForeground(foreground, background));
-                foreground = readableHistoryColors.value(key);
-            } else if (!cell.attrs.reverse && (cell.bg.type & VTERM_COLOR_DEFAULT_MASK)
-                && !(cell.fg.type & VTERM_COLOR_DEFAULT_MASK)) {
-                const QRgb key = foreground.rgba();
+            const bool defaultBackground = cell.bg.type & VTERM_COLOR_DEFAULT_MASK;
+            const bool defaultForeground = cell.fg.type & VTERM_COLOR_DEFAULT_MASK;
+            if (historySelected || (!cell.attrs.reverse && defaultBackground != defaultForeground)) {
+                const QColor &contrastBackground = defaultBackground ? inkBackground : background;
+                const auto key = qMakePair(foreground.rgba(), contrastBackground.rgba());
                 if (!readableColors.contains(key))
-                    readableColors.insert(key, readableForeground(foreground, inkBackground));
+                    readableColors.insert(key, readableForeground(foreground, contrastBackground));
                 foreground = readableColors.value(key);
             }
             if (cell.attrs.faint)

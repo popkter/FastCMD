@@ -189,4 +189,43 @@ QtObject {
     readonly property color runtimeBadge: styleColor("runtimeBadge", darkMode ? primaryContainer : "#EFF4FC")
     readonly property color runtimeBadgeText: styleColor("runtimeBadgeText", darkMode ? primaryText : "#4D75A9")
     readonly property color dangerAction: styleColor("dangerAction", darkMode ? errorContainer : "#33FF0000")
+
+    // Shared component roles use the launcher's own dark palette.
+    readonly property color consoleBorder: styleColor("consoleBorder", ThemeConfig.defaultConfig.darkColors.consoleBorder)
+    readonly property color videoSurface: styleColor("videoSurface", ThemeConfig.defaultConfig.darkColors.videoSurface)
+    readonly property color videoForeground: styleColor("videoForeground", ThemeConfig.defaultConfig.darkColors.videoForeground)
+    readonly property color terminalSyntaxCommand: styleColor("terminalSyntaxCommand", ThemeConfig.defaultConfig.darkColors.terminalSyntaxCommand)
+    readonly property color terminalSyntaxWarning: styleColor("terminalSyntaxWarning", ThemeConfig.defaultConfig.darkColors.terminalSyntaxWarning)
+    readonly property color terminalSyntaxString: styleColor("terminalSyntaxString", ThemeConfig.defaultConfig.darkColors.terminalSyntaxString)
+    readonly property color terminalSyntaxSemantic: styleColor("terminalSyntaxSemantic", ThemeConfig.defaultConfig.darkColors.terminalSyntaxSemantic)
+    readonly property color terminalSyntaxOperator: styleColor("terminalSyntaxOperator", ThemeConfig.defaultConfig.darkColors.terminalSyntaxOperator)
+    readonly property color terminalSyntaxError: styleColor("terminalSyntaxError", ThemeConfig.defaultConfig.darkColors.terminalSyntaxError)
+    readonly property color terminalHistorySelection: styleColor("terminalHistorySelection", ThemeConfig.defaultConfig.darkColors.terminalHistorySelection)
+    readonly property color captionForeground: styleColor("captionForeground", ThemeConfig.defaultConfig.darkColors.captionForeground)
+    readonly property color captionForegroundInactive: styleColor("captionForegroundInactive", ThemeConfig.defaultConfig.darkColors.captionForegroundInactive)
+    readonly property color captionForegroundDisabled: styleColor("captionForegroundDisabled", ThemeConfig.defaultConfig.darkColors.captionForegroundDisabled)
+    readonly property color captionHover: styleColor("captionHover", ThemeConfig.defaultConfig.darkColors.captionHover)
+    readonly property color captionPressed: styleColor("captionPressed", ThemeConfig.defaultConfig.darkColors.captionPressed)
+    readonly property color captionHoverClassic: styleColor("captionHoverClassic", ThemeConfig.defaultConfig.darkColors.captionHoverClassic)
+    readonly property color captionPressedClassic: styleColor("captionPressedClassic", ThemeConfig.defaultConfig.darkColors.captionPressedClassic)
+    readonly property color captionCloseHover: styleColor("captionCloseHover", ThemeConfig.defaultConfig.darkColors.captionCloseHover)
+    readonly property color captionClosePressed: styleColor("captionClosePressed", ThemeConfig.defaultConfig.darkColors.captionClosePressed)
+    readonly property color captionCloseHoverClassic: styleColor("captionCloseHoverClassic", ThemeConfig.defaultConfig.darkColors.captionCloseHoverClassic)
+    readonly property color captionClosePressedClassic: styleColor("captionClosePressedClassic", ThemeConfig.defaultConfig.darkColors.captionClosePressedClassic)
+    readonly property color captionCloseForeground: styleColor("captionCloseForeground", ThemeConfig.defaultConfig.darkColors.captionCloseForeground)
+    readonly property color glassPopupTint: styleColor("glassPopupTint", ThemeConfig.defaultConfig.darkColors.glassPopupTint)
+    readonly property color glassPopupBackdrop: styleColor("glassPopupBackdrop", ThemeConfig.defaultConfig.darkColors.glassPopupBackdrop)
+    readonly property color toggleThumb: styleColor("toggleThumb", ThemeConfig.defaultConfig.darkColors.toggleThumb)
+
+    // Decade pack search/control artwork.
+    readonly property color decadeSortForeground: "#A9B0BA"
+    readonly property color decadeSearchText: "#D4D8DF"
+    readonly property color decadeSearchPlaceholder: "#7F8895"
+    readonly property color decadeSearchOuter: "#07090C"
+    readonly property color decadeSearchFocusBorder: "#89516F"
+    readonly property color decadeSearchBorder: "#3B424C"
+    readonly property color decadeSearchInner: "#0E1217"
+    readonly property color decadeSearchInnerBorder: "#1E252D"
+    readonly property color decadeSearchRail: "#515B68"
+    readonly property color decadeSearchIcon: "#8D98A6"
 }

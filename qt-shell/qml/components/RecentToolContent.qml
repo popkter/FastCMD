@@ -34,7 +34,7 @@ Item {
             ? (dialog.operationRunning ? _visualPalette.errorColor : _visualPalette.success) : "white"
         border.width: content.decadeCard ? Theme.borderWidthThin : 0
         border.color: LauncherStyle.decadeCardActionBorder
-        radius: content.standardCard ? Theme.radiusControl / content.cardScale : content.decadeCard ? Theme.radiusSmall : Theme.radiusMedium
+        radius: content.standardCard ? Theme.radiusSmall / content.cardScale : content.decadeCard ? Theme.radiusSmall : Theme.radiusMedium
         color: content.standardCard ? (hovered ? _visualPalette.primaryContainerHover : _visualPalette.primaryContainer)
             : content.decadeCard ? (hovered ? _visualPalette.primaryContainer : LauncherStyle.decadeCardActionFill) : dialog.customScriptMode
             ? (hovered ? _visualPalette.navigationHover : "transparent")
@@ -66,7 +66,7 @@ Item {
         shadowBlur: 0.7
         blurMax: 24
         shadowOpacity: _visualPalette.darkMode ? 0.72 : 0.42
-        shadowColor: "#000000"
+        shadowColor: _visualPalette.dialogShadow
         shadowHorizontalOffset: 0
         shadowVerticalOffset: 6
     }
@@ -85,6 +85,8 @@ Item {
 
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius
+            variant: "surface"
+            elevated: false
             tintColor: content.decadeCard ? LauncherStyle.decadeCardSurface : _visualPalette.surfaceContainerLow
             z: -0.5
         }
@@ -235,6 +237,7 @@ Item {
                         contentItem: Item {}
                         background: HoverTips {
                             hovered: pinButton.hovered
+                            available: !content.decadeCard
                             activationSource: pinButton
                             text: pinButton.text
                             background: Rectangle {
@@ -267,6 +270,12 @@ Item {
                         MouseArea {
                             id: minimizeArea; anchors.fill: parent; hoverEnabled: true; onClicked: dialog.showMinimized()
                         }
+                        HoverTips {
+                            hovered: minimizeArea.containsMouse
+                            activationSource: minimizeArea
+                            text: "最小化"
+                            background: Item {}
+                        }
                     }
 
                     // Close
@@ -282,7 +291,7 @@ Item {
                         border.width: content.decadeCard ? Theme.borderWidthThin : 0
                         border.color: LauncherStyle.decadeCardActionBorder
                         color: content.decadeCard ? (closeArea.containsMouse ? _visualPalette.primaryContainer : LauncherStyle.decadeCardActionFill)
-                            : closeArea.containsMouse ? "#C42B1C" : "transparent"
+                            : closeArea.containsMouse ? _visualPalette.captionCloseHover : "transparent"
                         MaterialIcon {
                             anchors.centerIn: parent
                             icon: "close"
@@ -292,6 +301,13 @@ Item {
                         MouseArea {
                             id: closeArea; anchors.fill: parent; hoverEnabled: true
                             onClicked: dialog.closeCardAnimated()
+                        }
+                        HoverTips {
+                            hovered: closeArea.containsMouse
+                            activationSource: closeArea
+                            available: !content.decadeCard
+                            text: "关闭卡片"
+                            background: Item {}
                         }
                         activeFocusOnTab: true
                         Accessible.role: Accessible.Button

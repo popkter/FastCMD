@@ -48,11 +48,20 @@ ComboBox {
         border.color: control.activeFocus ? (_visualPalette.borderColorFocused || _visualPalette.primary)
                     : control.enabled ? (_visualPalette.borderColorDefault || _visualPalette.outline)
                     : _visualPalette.outline
-        border.width: control.activeFocus ? 2 : 1
-        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5; pressed: control.down }
+        border.width: _visualPalette.glassMode ? 0 : control.activeFocus ? 2 : 1
+        GlassSurface {
+            anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
+            variant: "regular"
+            interactive: true
+            elevated: control.enabled
+            hovered: control.hovered
+            pressed: control.down || control.popup.visible
+            focused: control.activeFocus
+        }
     }
 
     delegate: ItemDelegate {
+        id: option
         width: control.popup.width - control.popup.leftPadding - control.popup.rightPadding
         height: 48
         highlighted: control.highlightedIndex === index
@@ -69,9 +78,16 @@ ComboBox {
         }
         background: Rectangle {
             radius: Theme.radiusSmall
-            color: control.currentIndex === index
+            color: _visualPalette.glassMode ? "transparent" : control.currentIndex === index
                    ? _visualPalette.popupSelected
                    : (parent.highlighted ? _visualPalette.popupHover : "transparent")
+            GlassListHighlight {
+                anchors.fill: parent
+                cornerRadius: parent.radius
+                selected: control.currentIndex === index
+                hovered: option.highlighted || option.hovered
+                pressed: option.down
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import QtTest
 import "../qml/components"
 import "../qml/theme"
@@ -244,6 +245,31 @@ Item {
         SettingsPage { width: 440; height: harness.height }
     }
 
+    Component {
+        id: hoverTipWindow
+        Window {
+            width: 320
+            height: 240
+            visible: true
+            property alias tip: tip
+            Item {
+                x: 260
+                y: 12
+                width: 64
+                height: 40
+                scale: 0.75
+                transformOrigin: Item.TopLeft
+                clip: true
+                HoverTips {
+                    id: tip
+                    text: "运行脚本"
+                    background: Rectangle { anchors.fill: parent }
+                    foreground: Item { anchors.fill: parent }
+                }
+            }
+        }
+    }
+
     TestCase {
         name: "ParityComponents"
         when: windowShown
@@ -289,6 +315,30 @@ Item {
             backend.processSerial = ""
             backend.refreshCalls = 0
         }
+        function test_hoverTipInScaledClippedWindow() {
+            const window = createTemporaryObject(hoverTipWindow, harness)
+            verify(window)
+            const tip = window.tip
+            const surface = findChild(tip, "hoverTipSurface")
+            const foreground = findChild(tip, "hoverTipControlContent")
+            verify(surface && foreground)
+            tip.hovered = true
+            tryCompare(tip, "opened", true, 3000)
+            const bubble = findChild(tip.hostLayer, "hoverTipReveal")
+            verify(bubble && bubble.visible)
+            compare(surface.parent, tip)
+            compare(foreground.parent, tip)
+            compare(surface.width, tip.width)
+            compare(surface.height, tip.height)
+            compare(bubble.parent, tip.hostLayer)
+            verify(bubble.x >= 8 && bubble.x + bubble.width <= tip.hostLayer.width - 8)
+            verify(bubble.y >= 8 && bubble.y + bubble.height <= tip.hostLayer.height - 8)
+            fuzzyCompare(bubble.y, tip.controlBounds.y + tip.controlBounds.height + 6, 0.1)
+            tip.dismiss()
+            compare(tip.reveal, 0)
+            verify(!bubble.visible)
+        }
+
         function test_parameterDefault() {
             const field = createTemporaryObject(parameterComponent, harness, {
                 controller: backend, parameter: {id: "message", label: "Message", kind: "text", default: "old"},
@@ -782,15 +832,26 @@ Item {
             })
             verify(page)
             waitForRendering(page)
-            for (const id of ["material3", "mario", "winxp"]) {
-                const choice = findChild(page, "themeStyleChoice_" + id)
-                verify(choice)
-                verify(choice.width >= choice.implicitWidth)
-            }
             verify(!findChild(page, "themeStyleChoice_glass"))
             const material = findChild(page, "themeStyleChoice_material3")
             const mario = findChild(page, "themeStyleChoice_mario")
             const winxp = findChild(page, "themeStyleChoice_winxp")
+            verify(material && mario && winxp)
+            compare(material.text, "默认")
+            compare(mario.text, "马里奥")
+            compare(winxp.text, "Windows XP")
+            verify(Math.abs(material.width - mario.width) <= 2)
+            verify(Math.abs(mario.width - winxp.width) <= 2)
+            verify(material.y === mario.y && mario.y === winxp.y)
+            compare(material.x, 0)
+            compare(mario.x - material.x - material.width, Theme.space8)
+            compare(winxp.x - mario.x - mario.width, Theme.space8)
+            verify(Math.abs(winxp.x + winxp.width - winxp.parent.width) <= 1)
+            for (const button of [material, mario, winxp]) {
+                verify(button.width >= button.implicitWidth - Theme.space32)
+                compare(button.labelElide, Text.ElideNone)
+                verify(!button.contentFillWidth)
+            }
             const modeRow = findChild(page, "themeModeRow")
             const light = findChild(page, "themeChoice_light")
             const dark = findChild(page, "themeChoice_dark")
@@ -859,7 +920,8 @@ Item {
             verify(custom)
             compare(custom.text, "My theme")
             compare(custom.iconName, "style")
-            tryVerify(() => custom.width >= custom.implicitWidth)
+            tryVerify(() => custom.width >= custom.implicitWidth - Theme.space32)
+            tryVerify(() => custom.y > findChild(page, "themeStyleChoice_material3").y)
             waitForRendering(page)
             click(custom)
             compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom"])

@@ -31,8 +31,21 @@ Item {
         height: root.height - 2 * inset
         width: baseWidth + (root.labelExpanded ? hoverLabel.implicitWidth + Theme.space12 : 0)
         radius: root.compact ? Theme.radiusSmall : Theme.radiusMedium
-        color: root.selected ? _visualPalette.navigationSelected
+        color: _visualPalette.glassMode ? "transparent" : root.selected ? _visualPalette.navigationSelected
             : (mouseArea.containsMouse || width > baseWidth ? _visualPalette.navigationHover : "transparent")
+
+        GlassSurface {
+            anchors.fill: parent
+            cornerRadius: parent.radius
+            visible: _visualPalette.glassMode && (root.selected || mouseArea.containsMouse || iconBackground.width > iconBackground.baseWidth)
+            variant: root.selected ? "tinted" : "clear"
+            tintColor: root.selected ? Qt.darker(_visualPalette.navigationSelected, _visualPalette.darkMode ? 1 : 1.4)
+                                     : _visualPalette.navigationHover
+            elevated: root.selected
+            interactive: true
+            hovered: mouseArea.containsMouse
+            pressed: mouseArea.pressed
+        }
 
         Behavior on width {
             enabled: root.compact && !root.hoverDismissed
@@ -77,7 +90,7 @@ Item {
         Text {
             visible: !root.compact
             text: root.label
-            color: root.selected ? _visualPalette.primary : _visualPalette.textPrimary
+            color: root.selected ? (_visualPalette.glassMode ? _visualPalette.navigationActiveIcon : _visualPalette.primary) : _visualPalette.textPrimary
             font.pixelSize: Theme.fontComponentTitle
             font.weight: root.selected ? Font.Bold : Font.Medium
             Layout.fillWidth: true

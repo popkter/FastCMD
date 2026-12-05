@@ -12,7 +12,7 @@ Item {
     property color outlineColor: _visualPalette.outlineVariant
     property int cornerRadius: Theme.radiusMedium
     property bool dialogSurface: false
-    // Hosts without an isolated page texture (e.g. floating cards) need an
+    // Hosts without an isolated optical texture (e.g. floating cards) need an
     // almost opaque popup so controls below it cannot bleed through.
     property real minimumOpacity: 0.97
     property bool tooltipSurface: false
@@ -20,6 +20,7 @@ Item {
     readonly property Item pageBackgroundSource: _visualPalette.glassMode && hostWindow
         && hostWindow.popupBackgroundSource !== undefined ? hostWindow.popupBackgroundSource : null
     property Item backgroundSource: pageBackgroundSource || glassLens.windowBackgroundSource
+    readonly property bool hasOpticalBackdrop: root.backgroundSource !== null
     readonly property bool usesPageBackground: !!pageBackgroundSource && backgroundSource === pageBackgroundSource
     DesktopBackground {
         id: popupBackdrop
@@ -32,6 +33,7 @@ Item {
     }
 
     MultiEffect {
+        visible: glassLens.effectsAvailable
         anchors.fill: surface
         source: surface
         autoPaddingEnabled: true
@@ -44,22 +46,30 @@ Item {
 
     GlassSurface {
         id: glassLens
+        objectName: "popupGlassLens"
         anchors.fill: parent; cornerRadius: root.cornerRadius
-        tintColor: root.usesPageBackground && !_visualPalette.darkMode && !root.tooltipSurface
-            ? Theme.glassMaterial.lightPagePopupTint || "#A6B3C5" : root.fillColor
-        opacityFloor: root.usesPageBackground
+        variant: "prominent"
+        elevated: false
+        tintColor: root.fillColor
+        opacityFloor: root.hasOpticalBackdrop
             ? (root.tooltipSurface ? Theme.glassMaterial.pageTooltipOpacity || 0.88
-                : _visualPalette.darkMode ? Theme.glassMaterial.darkPagePopupOpacity || 0.72
-                    : Theme.glassMaterial.pagePopupOpacity || 0.32) : root.minimumOpacity
-        minimumTintOpacity: root.usesPageBackground ? opacityFloor
+                : root.dialogSurface
+                    ? (_visualPalette.darkMode ? Theme.glassMaterial.darkDialogPopupOpacity || 0.78
+                        : Theme.glassMaterial.lightDialogPopupOpacity || 0.72)
+                    : (_visualPalette.darkMode ? Theme.glassMaterial.darkPagePopupOpacity || 0.72
+                        : Theme.glassMaterial.pagePopupOpacity || 0.62)) : root.minimumOpacity
+        minimumTintOpacity: root.hasOpticalBackdrop ? opacityFloor
             : _visualPalette.darkMode ? (windowBackdropTinted ? Theme.glassMaterial.surfaceOpacity || 0.16 : 0.55)
                 : (windowBackdropTinted ? Theme.glassMaterial.lightSurfaceOpacity || 0.1 : 0.4)
-        backgroundBaseColor: root.usesPageBackground && !_visualPalette.darkMode
-            ? Theme.glassMaterial.lightPageBackdropColor || "#B6C2D2" : _visualPalette.surface
-        tintStrength: root.usesPageBackground ? opacityFloor
+        backgroundBaseColor: root.hasOpticalBackdrop && !_visualPalette.darkMode
+            ? Theme.glassMaterial.lightPageBackdropColor || _visualPalette.glassPopupBackdrop : _visualPalette.surface
+        tintStrength: root.hasOpticalBackdrop ? opacityFloor
             : _visualPalette.darkMode ? Theme.glassMaterial.darkTintStrength || 0.32
                 : Theme.glassMaterial.lightTintStrength || 0.25
-        blurRadius: root.usesPageBackground ? Theme.glassMaterial.popupBlurRadius || 64 : -1
+        // Pre-blur optical backdrops to avoid sparse-kernel echoes of sharp text.
+        blurRadius: root.hasOpticalBackdrop
+            ? Math.max(1, root.dialogSurface ? Theme.glassMaterial.dialogBlurRadius || 48
+                : Theme.glassMaterial.popupBlurRadius || 36) : -1
         backgroundSource: root.backgroundSource
         systemBackdropActive: root.hostWindow && root.hostWindow.glassBackgroundReady !== undefined
             ? root.hostWindow.glassBackgroundReady : popupBackdrop.ready
@@ -69,7 +79,7 @@ Item {
         anchors.fill: parent
         radius: root.cornerRadius
         color: _visualPalette.glassMode ? "transparent" : root.fillColor
-        border.color: root.outlineColor
+        border.color: _visualPalette.glassMode ? "transparent" : root.outlineColor
         border.width: 1
     }
 }

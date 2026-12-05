@@ -163,7 +163,7 @@ Loader {
                 foregroundColor: _visualPalette.primaryText
                 border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
                 border.color: LauncherStyle.decadeCardActionBorder
-                radius: Theme.radiusControl
+                radius: Theme.radiusSmall
                 // Above AppTextEditMenu's input-event overlay (z: 200).
                 z: 201
                 color: hovered
