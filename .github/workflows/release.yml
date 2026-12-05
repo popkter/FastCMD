@@ -87,6 +87,9 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Install FFmpeg for desktop tests
+        shell: pwsh
+        run: choco install ffmpeg --yes --no-progress
       - name: Cache official runtime archives
         if: needs.prepare.outputs.bundled == 'true'
         uses: actions/cache@v4

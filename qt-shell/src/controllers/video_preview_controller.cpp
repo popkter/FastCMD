@@ -72,7 +72,7 @@ QStringList rawArguments(const QString &path, double position, QSize size,
         QStringLiteral("-i"), nativePath(path), QStringLiteral("-map"), QStringLiteral("0:V:0"),
         QStringLiteral("-vf"), QStringLiteral("scale=%1:%2:flags=bilinear").arg(size.width()).arg(size.height())};
     if (single) args << QStringLiteral("-frames:v") << QStringLiteral("1");
-    else args << QStringLiteral("-vsync") << QStringLiteral("cfr")
+    else args << QStringLiteral("-fps_mode") << QStringLiteral("cfr")
               << QStringLiteral("-r") << QString::number(fps, 'g', 12);
     args << QStringLiteral("-threads:v") << QStringLiteral("1")
          << QStringLiteral("-f") << QStringLiteral("rawvideo") << QStringLiteral("-pix_fmt")

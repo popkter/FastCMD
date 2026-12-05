@@ -368,6 +368,8 @@ Item {
             verify(button)
             const tip = findChild(button, "primaryButtonHoverTip")
             const foreground = findChild(tip, "hoverTipControlContent")
+            verify(tip && foreground)
+            verify(waitForRendering(button))
             const cases = [
                 {x: 16, y: 120, mode: Qt.Horizontal, direction: "right"},
                 {x: window.width - 48, y: 120, mode: Qt.Horizontal, direction: "left"},
@@ -386,8 +388,9 @@ Item {
                 button.width = test.width || 32
                 button.height = test.height || 32
                 button.tipExpansionDirection = test.mode
-                mouseMove(button, button.width / 2, button.height / 2)
-                tryCompare(tip, "opened", true, 3000)
+                // Exercise the layout without depending on native window activation or cursor position.
+                tip.hovered = true
+                tryCompare(tip, "opened", true, 3000, test.direction)
                 const pill = findChild(tip.hostLayer, "hoverTipReveal")
                 verify(pill && pill.visible)
                 const bounds = tip.controlBounds
@@ -426,8 +429,7 @@ Item {
                 compare(foreground.x, 0)
                 compare(foreground.y, 0)
                 verify(!pill.visible)
-                mouseMove(window.contentItem, 0, 0)
-                tryCompare(tip, "hovered", false)
+                tip.hovered = false
             }
         }
 
