@@ -13,7 +13,6 @@ Rectangle {
     required property var controller
     required property var updateBackend
     property var terminalBackend: null
-    property string glassCaptureError: ""
     readonly property bool isDefaultTheme: controller.themeStyle === "material3" || controller.themeStyle === "glass"
     signal pluginManageRequested()
     signal terminalEnableRequested()
@@ -277,7 +276,6 @@ Rectangle {
                         objectName: "themeChoiceRow"
                         label: "主题"
                         stacked: true
-                        description: root.isDefaultTheme ? "" : "当前主题仅支持浅色模式，不支持深色模式与液态玻璃效果"
                         GridLayout {
                             columns: Math.min(3, Math.max(1, themeRepeater.count))
                             Layout.fillWidth: true
@@ -378,8 +376,6 @@ Rectangle {
                         objectName: "glassMaterialToggle"
                         enabled: root.isDefaultTheme
                         label: "Glass 液态玻璃"
-                        description: !root.isDefaultTheme ? "仅 Material 主题支持液态玻璃效果"
-                            : root.glassCaptureError || "由 Windows 系统合成器模糊桌面和后方窗口，无需抓帧"
                         checked: root.isDefaultTheme && root.controller.themeStyle === "glass"
                         onToggled: function(value) { root.controller.saveThemeStyle(value ? "glass" : "material3") }
                     }

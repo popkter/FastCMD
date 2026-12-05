@@ -310,6 +310,7 @@ dependencies = [
  "fastcmd-infra",
  "fastcmd-platform",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

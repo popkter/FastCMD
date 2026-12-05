@@ -484,20 +484,11 @@ fn cancellation_and_local_update_dispatch() {
     assert!(handle.ok("android_stop_services", json!({})).is_null());
     assert_eq!(handle.ok("update_install_and_restart", json!({})), false);
     assert_eq!(handle.ok("update_cancel_download", json!({})), false);
-    let archive = data.path().join("source.zip");
+    let archive = data.path().join("source #%.zip");
     // An empty ZIP end-of-central-directory record, not an executable installer.
     let contents = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
     std::fs::write(&archive, contents).unwrap();
-    let path = archive
-        .to_str()
-        .unwrap()
-        .replace('\\', "/")
-        .replace(' ', "%20");
-    let url = if cfg!(windows) {
-        format!("file:///{path}")
-    } else {
-        format!("file://{path}")
-    };
+    let url = reqwest::Url::from_file_path(&archive).unwrap().to_string();
     let downloaded = handle.ok(
         "update_download",
         json!({"release": {
@@ -548,13 +539,12 @@ fn runner_output_fixture() {
 fn runner_validates_and_renders_all_parts_with_clean_console() {
     let data = tempfile::tempdir().unwrap();
     let handle = open_workspace(data.path());
-    let cwd = data.path().join("fixture cwd");
-    std::fs::create_dir(&cwd).unwrap();
+    let cwd = data.path().join("{fixture}").join("fixture cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let program = std::env::current_exe().unwrap();
     let secret = "fixture-private-value";
     let command = format!(
-        "Var flag = ${{Flag@boolean:true}}\nVar dir = ${{Folder@dir:{}}}\nVar token = ${{Token@secret:{secret}}}\nVar fixture = ${{Fixture:runner_output_fixture}}\nVar program = ${{Program@file:{}}}\n${{program}}",
-        cwd.display(),
-        std::env::current_exe().unwrap().display(),
+        "Var flag = ${{Flag@boolean:true}}\nVar dir = ${{Folder@dir}}\nVar token = ${{Token@secret:{secret}}}\nVar fixture = ${{Fixture:runner_output_fixture}}\nVar program = ${{Program@file}}\n${{program}}",
     );
     let tool = handle.ok("create_custom_tool", json!({"tool": {
         "id": "draft", "section": "custom", "title": "Runner parity",
@@ -569,7 +559,7 @@ fn runner_validates_and_renders_all_parts_with_clean_console() {
     let id = tool["id"].as_str().unwrap();
     let invalid = handle.invoke(
         "run_tool",
-        json!({"tool_id": id, "values": {"dir": null, "token": ""}}),
+        json!({"tool_id": id, "values": {"dir": null, "token": "", "program": &program}}),
     );
     assert_eq!(invalid["error"]["code"], "invalid");
     assert!(invalid["error"]["message"]
@@ -583,7 +573,9 @@ fn runner_validates_and_renders_all_parts_with_clean_console() {
     assert_eq!(
         handle.ok(
             "run_tool",
-            json!({"tool_id": id, "values": {"off": false, "nil": null, "empty": "", "zero": 0}})
+            json!({"tool_id": id, "values": {
+                "dir": &cwd, "program": &program, "off": false, "nil": null, "empty": "", "zero": 0
+            }})
         )["decision"],
         "start"
     );

@@ -27,7 +27,6 @@ ApplicationWindow {
     readonly property bool drawWindowBorder: !Theme.glassMode
     readonly property bool glassEnabled: Theme.glassMode
     readonly property Item popupBackgroundSource: pageContent
-    readonly property string glassCaptureError: desktopBackground.error
     readonly property bool glassBackgroundReady: desktopBackground.ready
     readonly property bool systemBackdropTinted: desktopBackground.drawBackground
     DesktopBackground { id: desktopBackground; hostWindow: window; anchors.fill: parent; z: -10 }
@@ -646,7 +645,6 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         controller: settingsController
-                        glassCaptureError: window.glassCaptureError
                         updateBackend: updateController
                         terminalBackend: developerConsoleController
                         onPluginManageRequested: powershellPluginDialog.open()

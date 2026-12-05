@@ -1019,7 +1019,7 @@ Item {
                 compare(glassToggle.opacity, 0.48)
                 verify(!glassToggle.checked)
                 verify(!toggleControl.enabled)
-                compare(glassToggle.description, "仅 Material 主题支持液态玻璃效果")
+                compare(glassToggle.description, "")
                 verify(light.chosen)
                 verify(!dark.chosen)
                 verify(!system.chosen)
@@ -1054,7 +1054,7 @@ Item {
             compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom"])
             const styleRow = findChild(page, "themeChoiceRow")
             verify(styleRow)
-            compare(styleRow.description, "当前主题仅支持浅色模式，不支持深色模式与液态玻璃效果")
+            compare(styleRow.description, "")
             click(findChild(page, "themeStyleChoice_material3"))
             compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom", "material3"])
             verify(modeRow.visible)
@@ -1070,9 +1070,7 @@ Item {
             compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom", "material3", "glass"])
             verify(glassToggle.checked)
             compare(styleRow.description, "")
-            compare(glassToggle.description, "由 Windows 系统合成器模糊桌面和后方窗口，无需抓帧")
-            page.glassCaptureError = "fixture backdrop error"
-            compare(glassToggle.description, page.glassCaptureError)
+            compare(glassToggle.description, "")
             settingsBackend.themeStyles = builtins
         }
         function test_guidePreview() {

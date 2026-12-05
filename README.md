@@ -4,6 +4,8 @@
 
 > [架构设计](docs/ARCHITECTURE.md) · [V1 → V2 更新日志](CHANGELOG.md) · [FFI RPC 契约](qt-shell/RPC_CONTRACT.md) · [C++ 控制器接口](qt-shell/CPP_INTERFACES.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
 
+在浏览器中打开 [FastCMD 中文使用指南](docs/website/index.html)，可离线查阅快速上手、功能索引、参数语法和常见问题。
+
 ---
 
 ## 一、应用定位
