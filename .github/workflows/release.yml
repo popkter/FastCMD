@@ -1,0 +1,195 @@
+name: Build and publish FastCmd Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 发布为预发行版本
+        type: boolean
+        default: true
+      build_portable:
+        description: 构建免安装版
+        type: boolean
+        default: true
+      build_clean:
+        description: 构建纯净安装版
+        type: boolean
+        default: true
+      build_bundled:
+        description: 构建集成插件版
+        type: boolean
+        default: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      tag: ${{ steps.metadata.outputs.tag }}
+      prerelease: ${{ steps.metadata.outputs.prerelease }}
+      portable: ${{ steps.metadata.outputs.portable }}
+      clean: ${{ steps.metadata.outputs.clean }}
+      bundled: ${{ steps.metadata.outputs.bundled }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read workspace release metadata
+        id: metadata
+        env:
+          PORTABLE: ${{ github.event_name == 'push' || inputs.build_portable }}
+          CLEAN: ${{ github.event_name == 'push' || inputs.build_clean }}
+          BUNDLED: ${{ github.event_name == 'push' || inputs.build_bundled }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import os
+          import tomllib
+          from zoneinfo import ZoneInfo
+
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["workspace"]["package"]["version"]
+          tag = f"v{version}"
+          prerelease = os.environ["PRERELEASE"]
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              if os.environ["GITHUB_REF_NAME"] != tag:
+                  raise SystemExit("Release tag must match Cargo.toml workspace version")
+              tag = os.environ["GITHUB_REF_NAME"]
+              prerelease = str("-" in version.split("+", 1)[0]).lower()
+          editions = {key.lower(): os.environ[key] for key in ("PORTABLE", "CLEAN", "BUNDLED")}
+          if "true" not in editions.values():
+              raise SystemExit("Select at least one Windows edition")
+          date = datetime.datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              for key, value in dict(version=f"{date}_{version}", tag=tag, prerelease=prerelease, **editions).items():
+                  print(f"{key}={value}", file=f)
+          PY
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Cache official runtime archives
+        if: needs.prepare.outputs.bundled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            resources/vendor/python/*.nupkg
+            resources/vendor/scrcpy-win64-*.zip
+            resources/vendor/PowerShell-*-win-x64.zip
+          key: runtimes-fastcmd-windows-x64-${{ hashFiles('resources/vendor/python/python-runtime.json', 'resources/vendor/scrcpy-manifest.json', 'resources/vendor/powershell-plugin.json') }}
+      - name: Locate or install Inno Setup 6
+        if: needs.prepare.outputs.clean == 'true' || needs.prepare.outputs.bundled == 'true'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler missing" }
+          Split-Path -Parent $iscc | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build selected editions
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          PORTABLE: ${{ needs.prepare.outputs.portable }}
+          CLEAN: ${{ needs.prepare.outputs.clean }}
+          BUNDLED: ${{ needs.prepare.outputs.bundled }}
+        run: |
+          $editions = @()
+          $assets = @()
+          if ($env:PORTABLE -eq 'true') {
+            $editions += 'Portable'
+            $assets += 'FastCmd-windows-x64-Portable.zip'
+          }
+          if ($env:CLEAN -eq 'true') {
+            $editions += 'Clean'
+            $assets += 'FastCmd-windows-x64-Clean-Setup.exe'
+          }
+          if ($env:BUNDLED -eq 'true') {
+            $editions += 'Bundled'
+            $assets += 'FastCmd-windows-x64-Setup.exe'
+          }
+          .\packaging\build.ps1 -Edition $editions -VersionOverride $env:RELEASE_VERSION
+          New-Item -ItemType Directory -Path dist/release-assets -Force | Out-Null
+          foreach ($asset in $assets) {
+            Copy-Item -LiteralPath "dist/$asset", "dist/$asset.sha256" -Destination dist/release-assets
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FastCmd-windows-x64-${{ needs.prepare.outputs.version }}
+          path: dist/release-assets/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [prepare, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FastCmd-windows-x64-${{ needs.prepare.outputs.version }}
+          path: release-assets
+      - name: Verify checksums and publish release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TARGET: ${{ github.sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          PORTABLE: ${{ needs.prepare.outputs.portable }}
+          CLEAN: ${{ needs.prepare.outputs.clean }}
+          BUNDLED: ${{ needs.prepare.outputs.bundled }}
+        run: |
+          set -euo pipefail
+          arguments=(release create "$RELEASE_TAG"
+            --repo "$GH_REPO" --target "$RELEASE_TARGET"
+            --title "FastCmd $RELEASE_VERSION" --generate-notes)
+          checksums=()
+          add_asset() {
+            local file="$1" label="$2"
+            test -f "$file" && test -f "$file.sha256"
+            # Require the checksum to reference the expected asset exactly.
+            test "$(cat "$file.sha256")" = "$(sha256sum "$file")"
+            checksums+=("$file.sha256")
+            arguments+=("$file#$label" "$file.sha256#$label.sha256")
+          }
+          if [[ "$PORTABLE" == true ]]; then
+            add_asset FastCmd-windows-x64-Portable.zip 'FastCmd-免安装版-Portable.zip'
+          fi
+          if [[ "$CLEAN" == true ]]; then
+            add_asset FastCmd-windows-x64-Clean-Setup.exe 'FastCmd-安装版-纯净版-Setup.exe'
+          fi
+          if [[ "$BUNDLED" == true ]]; then
+            add_asset FastCmd-windows-x64-Setup.exe 'FastCmd-集成插件版-推荐-Setup.exe'
+          fi
+          test "${#checksums[@]}" -gt 0
+          shopt -s nullglob
+          all_checksums=(*.sha256)
+          test "${#all_checksums[@]}" -eq "${#checksums[@]}"
+          sha256sum --check --strict "${checksums[@]}"
+          if [[ "$PRERELEASE" == true ]]; then arguments+=(--prerelease); fi
+          gh "${arguments[@]}"
