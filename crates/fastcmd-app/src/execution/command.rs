@@ -165,7 +165,8 @@ pub(super) fn build(
             };
             let mut cmd = scrcpy_command(runtime, config, &options)?;
             if options.window_title.is_some() {
-                prepare_embedded_window(&mut cmd);
+                let scrcpy_exe = PathBuf::from(cmd.get_program());
+                prepare_embedded_window(&mut cmd, &scrcpy_exe);
             }
             projection = Some(options);
             Command::from(cmd)

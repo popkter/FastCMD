@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
 };
@@ -162,15 +162,25 @@ pub fn scrcpy_command(
 
 /// Start the SDL window out of view until the desktop shell attaches it.
 /// The shell fits the child to the video aspect ratio, including on scrcpy 3.x.
-pub fn prepare_embedded_window(cmd: &mut Command) {
+pub fn prepare_embedded_window(cmd: &mut Command, scrcpy_exe: &Path) {
+    let is_sdl3 = scrcpy_exe
+        .parent()
+        .is_some_and(|dir| dir.join("SDL3.dll").is_file() || dir.join("libSDL3.0.dylib").is_file());
     cmd.args([
         "--no-audio",
         "--window-borderless",
         "--window-x=-32000",
         "--window-y=-32000",
-        "--window-width=1",
-        "--window-height=1",
     ]);
+    // SDL2 needs a real initial viewport; SDL3 can start tiny as long as
+    // its own aspect-ratio lock does not fight the native host's geometry.
+    if is_sdl3 {
+        cmd.args([
+            "--no-window-aspect-ratio-lock",
+            "--window-width=1",
+            "--window-height=1",
+        ]);
+    }
 }
 
 impl Drop for ScrcpyController {

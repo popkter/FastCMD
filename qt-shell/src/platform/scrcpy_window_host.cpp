@@ -36,16 +36,26 @@ BOOL CALLBACK findVisibleWindow(HWND candidate, LPARAM data) {
 }
 
 bool attach(HWND child, HWND parent) {
+    const LONG_PTR parentStyle = GetWindowLongPtrW(parent, GWL_STYLE);
+    if ((parentStyle & WS_CLIPCHILDREN) == 0) {
+        SetLastError(ERROR_SUCCESS);
+        if (!SetWindowLongPtrW(parent, GWL_STYLE, parentStyle | WS_CLIPCHILDREN)
+            && GetLastError() != ERROR_SUCCESS)
+            return false;
+    }
     ShowWindow(child, SW_HIDE);
     const LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
     constexpr LONG_PTR decorations = WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU
                                      | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     SetLastError(ERROR_SUCCESS);
-    if (!SetWindowLongPtrW(child, GWL_STYLE, (style & ~decorations) | WS_CHILD)
+    if (!SetWindowLongPtrW(child, GWL_STYLE, (style & ~decorations) | WS_CHILD | WS_CLIPSIBLINGS)
         && GetLastError() != ERROR_SUCCESS)
         return false;
     SetLastError(ERROR_SUCCESS);
-    return SetParent(child, parent) || GetLastError() == ERROR_SUCCESS;
+    if (!SetParent(child, parent) && GetLastError() != ERROR_SUCCESS)
+        return false;
+    return SetWindowPos(child, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 QRect videoRect(const QRect &logical, qreal scale, const QSize &video) {
@@ -195,8 +205,12 @@ void ScrcpyWindowHost::synchronize() {
         return;
     }
     if (!shown || !hasGeometry(child, parent, rect)) {
-        SetWindowPos(child, nullptr, rect.x(), rect.y(), rect.width(), rect.height(),
-                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(child, shown ? nullptr : HWND_TOP, rect.x(), rect.y(), rect.width(), rect.height(),
+                     (shown ? SWP_NOZORDER : 0) | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (!shown) {
+            InvalidateRect(child, nullptr, FALSE);
+            UpdateWindow(child);
+        }
     }
 #endif
 }

@@ -73,6 +73,7 @@ impl ApplicationContainer {
         let occupation = Arc::new(ResourceOccupationCoordinator::default());
         let plugin_service = Arc::new(ManagedPluginService::new(
             paths.clone(),
+            resources,
             occupation.clone(),
             events.clone(),
         )?);

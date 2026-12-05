@@ -1,8 +1,11 @@
-use std::{error::Error, ffi::OsString, fs, path::Path, sync::Arc};
+use std::{error::Error, ffi::OsString, fs, path::Path, process::Command, sync::Arc};
 
 use fastcmd_domain::{AppConfigSchema, AppPaths, RuntimeSourceKind};
 use fastcmd_infra::{
-    android::{parse_adb_devices, parse_android_displays, AdbDeviceService, ScrcpyLaunchOptions},
+    android::{
+        parse_adb_devices, parse_android_displays, scrcpy_service::prepare_embedded_window,
+        AdbDeviceService, ScrcpyLaunchOptions,
+    },
     runtime::runtime_environment::RuntimeEnvironment,
 };
 use fastcmd_platform::create_platform_integration;
@@ -109,6 +112,48 @@ fn scrcpy_arguments_keep_native_paths_titles_and_audio_options_separate() {
         defaults.arguments(),
         ["--serial", "usb123", "--display-id=0"].map(OsString::from)
     );
+}
+
+#[test]
+fn embedded_scrcpy_sdl2_preserves_initial_viewport() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let executable = directory.path().join("scrcpy.exe");
+    let mut cmd = Command::new(&executable);
+    prepare_embedded_window(&mut cmd, &executable);
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "--no-audio",
+            "--window-borderless",
+            "--window-x=-32000",
+            "--window-y=-32000"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn embedded_scrcpy_sdl3_disables_aspect_lock_and_starts_tiny() -> Result<(), Box<dyn Error>> {
+    for library in ["SDL3.dll", "libSDL3.0.dylib"] {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join(library), b"")?;
+        let executable = directory.path().join("scrcpy.exe");
+        let mut cmd = Command::new(&executable);
+        prepare_embedded_window(&mut cmd, &executable);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "--no-audio",
+                "--window-borderless",
+                "--window-x=-32000",
+                "--window-y=-32000",
+                "--no-window-aspect-ratio-lock",
+                "--window-width=1",
+                "--window-height=1"
+            ]
+        );
+    }
+    Ok(())
 }
 
 fn adb_fixture(dir: &Path) -> std::io::Result<std::path::PathBuf> {

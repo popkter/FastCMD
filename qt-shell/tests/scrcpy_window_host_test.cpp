@@ -71,6 +71,10 @@ int main(int argc, char **argv) {
     host.setGeometry(-30000, -30000, 400, 300);
     host.show();
     const HWND parent = reinterpret_cast<HWND>(host.winId());
+    // Qt may already set this style; clear it to exercise attach's repair path.
+    SetWindowLongPtrW(parent, GWL_STYLE, GetWindowLongPtrW(parent, GWL_STYLE) & ~WS_CLIPCHILDREN);
+    if (GetWindowLongPtrW(parent, GWL_STYLE) & WS_CLIPCHILDREN)
+        return failure("Could not clear the host clipping style for the test");
     const auto title = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto wideTitle = title.toStdWString();
 
@@ -92,6 +96,11 @@ int main(int argc, char **argv) {
     projection.observeOutput(QStringLiteral("INFO: Texture: 1000x1000"));
     if (!waitFor([&] { return GetParent(child) == parent && IsWindowVisible(child); }))
         return failure("Projection did not appear inside the workbench");
+    if (!(GetWindowLongPtrW(parent, GWL_STYLE) & WS_CLIPCHILDREN))
+        return failure("Projection host did not clip native child windows");
+    const LONG_PTR childStyle = GetWindowLongPtrW(child, GWL_STYLE);
+    if (!(childStyle & WS_CHILD) || !(childStyle & WS_CLIPSIBLINGS) || (childStyle & WS_POPUP))
+        return failure("Projection did not have the expected native child styles");
     const auto scaled = [&](int logical) { return qRound(logical * host.devicePixelRatio()); };
     const int side = scaled(160);
     const QRect centered(scaled(20) + (scaled(200) - side) / 2, scaled(30), side, side);

@@ -134,6 +134,16 @@ ColumnLayout {
                 color: _visualPalette.consoleText
                 font.pixelSize: Theme.fontBody
             }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: root.controller.statusText || ""
+                visible: text.trim().length > 0 && text !== "就绪" && text !== "运行中"
+                width: Math.min(implicitWidth, Math.max(0, scrcpyHost.width - 2 * scrcpyHost.nativeContentInset))
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                color: _visualPalette.consoleMuted
+                font.pixelSize: Theme.fontCaption
+            }
         }
 
         Timer {

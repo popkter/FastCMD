@@ -1,5 +1,7 @@
 use crate::{AppEvent, AppResult, EventSender, MutationGuard, ResourceOccupationCoordinator};
-use fastcmd_domain::{AppPaths, ConfigRepository, PluginInstallRecord, PluginKind, PluginPackage};
+use fastcmd_domain::{
+    single_path_segment, AppPaths, ConfigRepository, PluginInstallRecord, PluginKind, PluginPackage,
+};
 use fastcmd_infra::{
     runtime::{
         plugin_service::PluginService,
@@ -13,6 +15,7 @@ use fastcmd_infra::{
 };
 use std::{
     collections::HashMap,
+    fs::File,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -23,6 +26,64 @@ use std::{
 };
 
 type ActiveInstalls = Arc<Mutex<HashMap<PluginKind, Arc<AtomicBool>>>>;
+
+fn bundled_scrcpy_manifest_name() -> Option<&'static str> {
+    match fastcmd_domain::platform_key().ok()? {
+        "windows-x64" => Some("scrcpy-manifest.json"),
+        "macos-arm64" => Some("scrcpy-manifest-macos-arm64.json"),
+        "macos-x64" => Some("scrcpy-manifest-macos-x64.json"),
+        _ => None,
+    }
+}
+
+fn install_bundled_scrcpy(inner: &PluginService, resources_dir: &Path) -> AppResult<()> {
+    if inner.executable(PluginKind::Android).is_ok() {
+        return Ok(());
+    }
+    let Some(manifest_name) = bundled_scrcpy_manifest_name() else {
+        return Ok(());
+    };
+    let vendor = resources_dir.join("vendor");
+    let manifest_path = vendor.join(manifest_name);
+    if !manifest_path.is_file() {
+        return Ok(());
+    }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        version: String,
+        url: String,
+        sha256: String,
+        archive: String,
+        directory: Option<String>,
+    }
+    let manifest: Manifest = serde_json::from_reader(File::open(manifest_path)?)?;
+    if !single_path_segment(&manifest.archive) {
+        return Err(crate::AppError::Invalid(
+            "invalid bundled scrcpy archive name".into(),
+        ));
+    }
+    let archive = vendor.join(&manifest.archive);
+    if !archive.is_file() {
+        return Ok(());
+    }
+    let directory = manifest.directory.unwrap_or_else(|| {
+        let prefix = match manifest_name {
+            "scrcpy-manifest-macos-arm64.json" => "scrcpy-macos-aarch64",
+            "scrcpy-manifest-macos-x64.json" => "scrcpy-macos-x86_64",
+            _ => "scrcpy-win64",
+        };
+        format!("{prefix}-v{}", manifest.version)
+    });
+    let package = PluginPackage {
+        version: manifest.version,
+        url: manifest.url,
+        digest: manifest.sha256,
+        algorithm: Default::default(),
+        inner: directory,
+    };
+    inner.install(PluginKind::Android, &package, &archive)?;
+    Ok(())
+}
 
 /// The shell receives this guarded facade. Only the runtime resolver needs the
 /// lower-level read path to find installed executables.
@@ -68,6 +129,7 @@ impl Drop for Mutation {
 impl ManagedPluginService {
     pub(crate) fn new(
         paths: AppPaths,
+        resources_dir: &Path,
         occupation: Arc<ResourceOccupationCoordinator>,
         events: EventSender,
     ) -> AppResult<Self> {
@@ -90,6 +152,9 @@ impl ManagedPluginService {
                 if let Err(error) = inner.seed(kind) {
                     tracing::warn!(?kind, %error, "deferring plugin seed activation");
                 }
+            }
+            if let Err(error) = install_bundled_scrcpy(&inner, resources_dir) {
+                tracing::warn!(%error, "could not install bundled scrcpy");
             }
         }
         Ok(Self {
@@ -331,6 +396,7 @@ mod tests {
         let (events, _) = tokio::sync::broadcast::channel(16);
         let service = ManagedPluginService::new(
             paths,
+            &temp.path().join("resources"),
             Arc::new(ResourceOccupationCoordinator::default()),
             events,
         )?;
@@ -343,12 +409,88 @@ mod tests {
     }
 
     #[test]
+    fn startup_installs_bundled_scrcpy_only_when_needed() -> AppResult<()> {
+        let Some(manifest_name) = bundled_scrcpy_manifest_name() else {
+            return Ok(());
+        };
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path().join("data"));
+        let resources = temp.path().join("resources");
+        let vendor = resources.join("vendor");
+        std::fs::create_dir_all(&vendor)?;
+        // Small, stored ZIP fixture with scrcpy, adb and server files for both platforms.
+        let hex = concat!(
+            "504b030414000000000000002100ee40e50507000000070000001c0000007363726370792d77696e36342d76342e302f7363",
+            "726370792e65786566697874757265504b030414000000000000002100ee40e5050700000007000000190000007363726370",
+            "792d77696e36342d76342e302f6164622e65786566697874757265504b030414000000000000002100ee40e5050700000007",
+            "000000180000007363726370792d77696e36342d76342e302f73637263707966697874757265504b03041400000000000000",
+            "2100ee40e5050700000007000000150000007363726370792d77696e36342d76342e302f61646266697874757265504b0304",
+            "14000000000000002100ee40e50507000000070000001f0000007363726370792d77696e36342d76342e302f736372637079",
+            "2d73657276657266697874757265504b0102140014000000000000002100ee40e50507000000070000001c00000000000000",
+            "000000008001000000007363726370792d77696e36342d76342e302f7363726370792e657865504b01021400140000000000",
+            "00002100ee40e50507000000070000001900000000000000000000008001410000007363726370792d77696e36342d76342e",
+            "302f6164622e657865504b0102140014000000000000002100ee40e505070000000700000018000000000000000000000080",
+            "017f0000007363726370792d77696e36342d76342e302f736372637079504b0102140014000000000000002100ee40e50507",
+            "000000070000001500000000000000000000008001bc0000007363726370792d77696e36342d76342e302f616462504b0102",
+            "140014000000000000002100ee40e50507000000070000001f00000000000000000000008001f60000007363726370792d77",
+            "696e36342d76342e302f7363726370792d736572766572504b05060000000005000500670100003a0100000000",
+        );
+        let zip: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(std::io::Error::other))
+            .collect::<Result<_, _>>()?;
+        let archive = vendor.join("scrcpy-win64-v4.0.zip");
+        let mut manifest = serde_json::json!({
+            "version": "4.0",
+            "url": "https://example.com/scrcpy-win64-v4.0.zip",
+            "archive": "scrcpy-win64-v4.0.zip",
+            "sha256": "020136dd2bd51c1c0eddc8fd57fec466e5519288ff486784174e4891cda11783",
+        });
+        if !cfg!(windows) {
+            manifest["directory"] = serde_json::json!("scrcpy-win64-v4.0");
+        }
+        std::fs::write(vendor.join(manifest_name), serde_json::to_vec(&manifest)?)?;
+        let start = || {
+            let (events, _) = tokio::sync::broadcast::channel(16);
+            ManagedPluginService::new(
+                paths.clone(),
+                &resources,
+                Arc::new(ResourceOccupationCoordinator::default()),
+                events,
+            )
+        };
+        let kind = PluginKind::Android;
+        assert!(start()?.executable(kind).is_err()); // Manifest alone is not enough.
+        std::fs::write(&archive, zip)?;
+        let service = start()?;
+        let executable = service.executable(kind)?;
+        let record = service.record(kind)?;
+        assert_eq!(
+            record
+                .as_ref()
+                .and_then(|r| r.package.as_ref())
+                .map(|p| p.version.as_str()),
+            Some("4.0")
+        );
+        assert_eq!(std::fs::read(&executable)?, b"fixture");
+        drop(service);
+        let restarted = start()?;
+        assert_eq!(restarted.record(kind)?, record);
+        assert_eq!(restarted.executable(kind)?, executable);
+        Ok(())
+    }
+
+    #[test]
     fn active_install_cancel_token_is_removed_on_completion() -> AppResult<()> {
         let temp = tempfile::tempdir()?;
         let occupation = Arc::new(ResourceOccupationCoordinator::default());
         let (events, mut receiver) = tokio::sync::broadcast::channel(16);
-        let service =
-            ManagedPluginService::new(AppPaths::new(temp.path()), occupation.clone(), events)?;
+        let service = ManagedPluginService::new(
+            AppPaths::new(temp.path()),
+            &temp.path().join("resources"),
+            occupation.clone(),
+            events,
+        )?;
         let kind = PluginKind::Powershell;
         let mut mutation = service.begin(kind, "installing")?;
         let cancel = Arc::new(AtomicBool::new(false));

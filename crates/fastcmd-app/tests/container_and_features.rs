@@ -325,8 +325,6 @@ async fn wait_for_embedded_projection(
         "--no-audio",
         "--window-x=-32000",
         "--window-y=-32000",
-        "--window-width=1",
-        "--window-height=1",
     ];
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -337,6 +335,8 @@ async fn wait_for_embedded_projection(
                 .any(|line| {
                     arguments.iter().all(|arg| line.text.contains(arg))
                         && !line.text.contains("--no-window-aspect-ratio-lock")
+                        && !line.text.contains("--window-width=1")
+                        && !line.text.contains("--window-height=1")
                 })
             {
                 break;
