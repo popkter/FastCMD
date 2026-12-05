@@ -81,6 +81,17 @@ set(POPTOOLS_CONTROLLER_SOURCES
 )
 
 set(APP_SOURCES src/main.cpp ${POPTOOLS_CONTROLLER_SOURCES})
+set(APP_HEADERS "${POPTOOLS_FFI_INCLUDE_DIR}/poptools_ffi.h")
+foreach(_hdr IN LISTS QOBJECT_HEADERS)
+    list(APPEND APP_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/${_hdr}")
+endforeach()
+list(APPEND APP_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/scrcpy_window_host.h")
+
+# Chinese-locale MSVC emits /showIncludes in CP936 while CMake writes rules.ninja
+# in UTF-8, causing Ninja to miss header edits. Track project headers explicitly
+# so header layout changes always rebuild main.cpp and every controller cleanly.
+set_source_files_properties(${APP_SOURCES} PROPERTIES OBJECT_DEPENDS "${APP_HEADERS}")
+
 if(WIN32)
     list(APPEND APP_SOURCES app.rc)
 endif()
