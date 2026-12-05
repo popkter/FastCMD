@@ -54,7 +54,7 @@ function Write-Checksum([string]$Path) {
 }
 
 function Resolve-QtSdk {
-    $candidates = @($QtDir, $env:QTDIR, $env:Qt6_DIR)
+    $candidates = @($QtDir, $env:QTDIR, $env:Qt6_DIR, $env:QT_ROOT_DIR)
     $cache = Join-Path $qtBuild "CMakeCache.txt"
     if (Test-Path -LiteralPath $cache) {
         foreach ($line in Get-Content -LiteralPath $cache) {
@@ -70,7 +70,7 @@ function Resolve-QtSdk {
             return (Resolve-Path -LiteralPath $prefix).Path
         }
     }
-    throw "Qt 6 SDK not found. Set -QtDir or QTDIR to its installation prefix."
+    throw "Qt 6 SDK not found. Set -QtDir, QTDIR, or QT_ROOT_DIR to its installation prefix."
 }
 
 function Find-InnoCompiler {
