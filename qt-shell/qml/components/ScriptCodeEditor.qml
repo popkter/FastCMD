@@ -10,6 +10,7 @@ ColumnLayout {
     property string language: "powershell"
     property int editorFontSize: Theme.fontSupporting
     property bool wordWrap: false
+    onWordWrapChanged: if (wordWrap) viewport.contentX = 0
     property alias textArea: commandArea
     property alias text: commandArea.text
     property bool findBarOpen: false
@@ -125,12 +126,16 @@ ColumnLayout {
     }
 
     function revealSelection() {
+        if (commandArea.cursorPosition < 0 || commandArea.cursorPosition > commandArea.length)
+            return
         const rect = commandArea.positionToRectangle(commandArea.cursorPosition)
         if (rect.y < viewport.contentY)
             viewport.contentY = Math.max(0, rect.y)
         else if (rect.y + rect.height > viewport.contentY + viewport.height)
             viewport.contentY = Math.min(Math.max(0, viewport.contentHeight - viewport.height), rect.y + rect.height - viewport.height)
-        if (rect.x < viewport.contentX)
+        if (root.wordWrap)
+            viewport.contentX = 0
+        else if (rect.x < viewport.contentX)
             viewport.contentX = Math.max(0, rect.x)
         else if (rect.x + rect.width > viewport.contentX + viewport.width)
             viewport.contentX = Math.min(Math.max(0, viewport.contentWidth - viewport.width), rect.x + rect.width - viewport.width)
@@ -380,12 +385,20 @@ ColumnLayout {
             acceptedButtons: Qt.NoButton
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.AutoFlickIfNeeded
+            // Own the text geometry instead of letting TextArea.flickable resize it.
+            // In NoWrap, contentWidth measures the natural (unwrapped) text width.
+            contentWidth: root.wordWrap ? width : Math.max(width,
+                commandArea.contentWidth + commandArea.leftPadding + commandArea.rightPadding)
+            contentHeight: Math.max(height,
+                commandArea.contentHeight + commandArea.topPadding + commandArea.bottomPadding)
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             ScrollBar.horizontal: ScrollBar { policy: root.wordWrap ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded }
 
-            TextArea.flickable: TextArea {
+            TextArea {
                 id: commandArea
                 objectName: "commandEditorScriptText"
+                width: viewport.contentWidth
+                height: viewport.contentHeight
                 leftPadding: 12
                 rightPadding: 12
                 topPadding: 10
@@ -403,6 +416,7 @@ ColumnLayout {
                 background: null
 
                 Rectangle {
+                    objectName: "scriptEditorCurrentLineHighlight"
                     z: -1
                     x: 0
                     y: commandArea.cursorRectangle.y
@@ -423,6 +437,7 @@ ColumnLayout {
                     onExtractParameterRequested: root.extractParameterRequested()
                 }
                 onTextChanged: if (root.findBarOpen) root.refreshMatches(false)
+                onCursorRectangleChanged: if (activeFocus && !selectionPointer.active) root.revealSelection()
                 Keys.onPressed: event => {
                     const ctrl = event.modifiers & Qt.ControlModifier
                     const shift = event.modifiers & Qt.ShiftModifier
@@ -512,7 +527,9 @@ ColumnLayout {
         EditorButton { text: root.editorFontSize + "px"; onClicked: root.zoom(0) }
         EditorButton {
             objectName: "scriptEditorWrapToggle"
-            text: root.wordWrap ? "自动换行" : "横向滚动"
+            text: root.wordWrap ? "自动换行: 开" : "自动换行: 关"
+            Layout.preferredWidth: implicitWidth
+            color: root.wordWrap ? _visualPalette.primaryContainer : _visualPalette.surfaceContainerHigh
             onClicked: root.wordWrap = !root.wordWrap
         }
     }

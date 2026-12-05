@@ -360,40 +360,56 @@ Item {
             const editor = createTemporaryObject(scriptEditorComponent, harness)
             verify(editor)
             const script = editor.textArea
-            for (const value of ["abcdefghijklmno", Array(36).fill("abcdefghijklmno").join("\n")]) {
-                editor.text = value
-                script.cursorPosition = 0
-                waitForRendering(editor)
-                const a = script.positionToRectangle(2)
-                const b = script.positionToRectangle(value.includes("\n") ? 38 : 12)
-                dragText(script, a, b)
-                compare(script.selectedText, value.substring(2, value.includes("\n") ? 38 : 12))
-                mouseClick(script, a.x, a.y + a.height / 2, Qt.RightButton)
-                const menu = findChild(script, "appTextEditMenu")
-                tryVerify(() => menu.opened)
-                compare(script.selectedText, value.substring(2, value.includes("\n") ? 38 : 12))
-                menu.close()
-                tryCompare(menu, "opened", false)
-            }
             const viewport = findChild(editor, "scriptEditorViewport")
-            verify(viewport.contentHeight > viewport.height)
-            mouseWheel(viewport, viewport.width / 2, viewport.height / 2, 0, -120)
-            tryVerify(() => viewport.contentY > 0)
-            viewport.contentY = 0
-            script.cursorPosition = 0
-            const start = script.positionToRectangle(2)
-            mousePress(script, start.x, start.y + start.height / 2)
-            mouseMove(viewport, viewport.width / 2, viewport.height + 5, 50, Qt.LeftButton)
-            const beforeScroll = viewport.contentY
-            tryVerify(() => viewport.contentY > beforeScroll)
-            mouseRelease(viewport, viewport.width / 2, viewport.height + 5, Qt.LeftButton)
-            verify(script.selectedText.startsWith("cdefghijklmno"))
-            verify(!findChild(editor, "scriptEditorEdgeTimer").running)
+            for (const wrap of [false, true]) {
+                editor.wordWrap = wrap
+                for (const value of ["abcdefghijklmno", Array(36).fill("abcdefghijklmno").join("\n")]) {
+                    editor.text = value
+                    script.cursorPosition = 0
+                    waitForRendering(editor)
+                    const a = script.positionToRectangle(2)
+                    const b = script.positionToRectangle(value.includes("\n") ? 38 : 12)
+                    dragText(script, a, b)
+                    compare(script.selectedText, value.substring(2, value.includes("\n") ? 38 : 12))
+                    mouseClick(script, a.x, a.y + a.height / 2, Qt.RightButton)
+                    const menu = findChild(script, "appTextEditMenu")
+                    tryVerify(() => menu.opened)
+                    compare(script.selectedText, value.substring(2, value.includes("\n") ? 38 : 12))
+                    menu.close()
+                    tryCompare(menu, "opened", false)
+                }
+                verify(viewport.contentHeight > viewport.height)
+                const verticalBar = viewport.ScrollBar.vertical
+                verify(verticalBar.size < 1)
+                verticalBar.position = (1 - verticalBar.size) / 2
+                tryVerify(() => viewport.contentY > 0)
+                viewport.contentY = 0
+                mouseWheel(viewport, viewport.width / 2, viewport.height / 2, 0, -120)
+                tryVerify(() => viewport.contentY > 0)
+                viewport.contentY = 0
+                script.cursorPosition = 0
+                const start = script.positionToRectangle(2)
+                mousePress(script, start.x, start.y + start.height / 2)
+                mouseMove(viewport, viewport.width / 2, viewport.height + 5, 50, Qt.LeftButton)
+                const beforeScroll = viewport.contentY
+                tryVerify(() => viewport.contentY > beforeScroll)
+                mouseRelease(viewport, viewport.width / 2, viewport.height + 5, Qt.LeftButton)
+                verify(script.selectedText.startsWith("cdefghijklmno"))
+                verify(!findChild(editor, "scriptEditorEdgeTimer").running)
+            }
 
             editor.text = "abcdefghijklmnopqrstuvwxyz".repeat(20)
+            editor.wordWrap = false
             script.cursorPosition = 0
             waitForRendering(editor)
             verify(viewport.contentWidth > viewport.width)
+            const horizontalBar = viewport.ScrollBar.horizontal
+            verify(horizontalBar.size < 1)
+            horizontalBar.position = (1 - horizontalBar.size) / 2
+            tryVerify(() => viewport.contentX > 0)
+            viewport.contentX = 0
+            dragText(script, script.positionToRectangle(2), script.positionToRectangle(30))
+            compare(script.selectedText, editor.text.substring(2, 30))
             const horizontalStart = script.positionToRectangle(2)
             mousePress(script, horizontalStart.x, horizontalStart.y + horizontalStart.height / 2)
             mouseMove(viewport, viewport.width + 5, horizontalStart.y + horizontalStart.height / 2, 50, Qt.LeftButton)
@@ -401,6 +417,16 @@ Item {
             tryVerify(() => viewport.contentX > beforeHorizontalScroll)
             mouseRelease(viewport, viewport.width + 5, horizontalStart.y + horizontalStart.height / 2, Qt.LeftButton)
             verify(script.selectedText.startsWith("cdefghijklmnopqrstuvwxyz"))
+            editor.wordWrap = true
+            compare(horizontalBar.policy, ScrollBar.AlwaysOff)
+            compare(horizontalBar.size, 1)
+            script.cursorPosition = 0
+            viewport.contentY = 0
+            waitForRendering(editor)
+            const wrappedEnd = script.positionToRectangle(90)
+            verify(wrappedEnd.y > script.positionToRectangle(2).y)
+            dragText(script, script.positionToRectangle(2), wrappedEnd)
+            compare(script.selectedText, editor.text.substring(2, 90))
             editor.visible = false
             const field = createTemporaryObject(parameterComponent, harness, {
                 controller: backend, parameter: {id: "message", label: "Message", kind: "text", default: "abcdefghijklmno"},
@@ -519,15 +545,57 @@ Item {
             verify(script.canUndo)
             compare(script.cursorPosition, script.length)
             script.text = "abcdefghij".repeat(30) + "\nsecond logical line"
-            click(findChild(editor, "scriptEditorWrapToggle"))
+            script.cursorPosition = 0
+            const wrapToggle = findChild(editor, "scriptEditorWrapToggle")
+            compare(script.wrapMode, TextEdit.NoWrap)
+            verify(viewport.contentWidth > viewport.width)
+            const r1 = script.positionToRectangle(0)
+            const r2 = script.positionToRectangle(301)
+            verify(r2.y < r1.y + r1.height * 1.8)
+            viewport.contentX = 120
+            compare(viewport.contentX, 120)
+            click(wrapToggle)
+            verify(editor.wordWrap)
             compare(script.wrapMode, TextEdit.Wrap)
-            waitForRendering(editor)
+            verify(script.width <= viewport.width + 1)
+            verify(viewport.contentWidth <= viewport.width + 1)
+            compare(viewport.contentX, 0)
+            verify(script.positionToRectangle(301).y >= r1.y + r1.height * 2.5)
             const second = findChild(editor, "scriptEditorLineNumber_2")
             tryCompare(second, "y", script.positionToRectangle(301).y - viewport.contentY)
-            click(findChild(editor, "scriptEditorWrapToggle"))
-            compare(script.wrapMode, TextEdit.NoWrap)
-            waitForRendering(editor)
+            const wrappedY = script.positionToRectangle(301).y
+            editor.width = 340
+            tryVerify(() => script.width === viewport.width && script.positionToRectangle(301).y > wrappedY)
             tryCompare(second, "y", script.positionToRectangle(301).y - viewport.contentY)
+            editor.width = 600
+            tryVerify(() => script.width === viewport.width && script.positionToRectangle(301).y === wrappedY)
+            tryCompare(second, "y", wrappedY - viewport.contentY)
+            script.cursorPosition = 100
+            const highlight = findChild(editor, "scriptEditorCurrentLineHighlight")
+            compare(highlight.y, script.cursorRectangle.y)
+            compare(highlight.height, script.cursorRectangle.height)
+            compare(highlight.width, script.width)
+            click(wrapToggle)
+            verify(!editor.wordWrap)
+            compare(script.wrapMode, TextEdit.NoWrap)
+            verify(viewport.contentWidth > viewport.width)
+            verify(script.positionToRectangle(301).y < r1.y + r1.height * 1.8)
+            tryCompare(second, "y", script.positionToRectangle(301).y - viewport.contentY)
+            const unwrappedWidth = viewport.contentWidth
+            editor.width = 340
+            tryVerify(() => viewport.width < 340 && viewport.contentWidth === unwrappedWidth)
+            editor.width = 600
+            tryVerify(() => viewport.width > 500 && viewport.contentWidth === unwrappedWidth)
+            script.text = "short line"
+            tryCompare(viewport, "contentWidth", viewport.width)
+            compare(script.width, viewport.width)
+            compare(viewport.contentX, 0)
+            script.text = "word with spaces ".repeat(25) + "\nsecond logical line"
+            script.cursorPosition = 0
+            const secondStart = script.text.indexOf("\n") + 1
+            click(wrapToggle)
+            verify(script.positionToRectangle(secondStart).y >= r1.y + r1.height * 2.5)
+            tryCompare(findChild(editor, "scriptEditorLineNumber_2"), "y", script.positionToRectangle(secondStart).y - viewport.contentY)
         }
 
         function test_scriptEditorExtractJumpExpandGuardExternal() {
