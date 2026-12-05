@@ -296,7 +296,7 @@ bool ScriptEditorController::openInExternalEditor(const QString &content, const 
         emit externalEditStateChanged();
         return false;
     };
-    const QDir directory(QDir(QDir::tempPath()).filePath(QStringLiteral("PopToolsEditor")));
+    const QDir directory(QDir(QDir::tempPath()).filePath(QStringLiteral("FastCmdEditor")));
     if (!QDir().mkpath(directory.absolutePath())) return fail(QStringLiteral("无法创建外部编辑器临时目录"));
 
     QString title = titleHint;

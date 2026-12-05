@@ -86,9 +86,15 @@ Rectangle {
                         expansionDirection: Qt.Horizontal
                         hovered: toolMouse.containsMouse
                         activationSource: toolMouse
-                        available: contentViewport.width < rowContent.width
+                        readonly property bool titleClipped: titleText.truncated
+                            || titleColumn.x + titleText.x + titleText.contentWidth > contentViewport.width
+                        readonly property bool descriptionClipped: descriptionText.truncated
+                            || titleColumn.x + descriptionText.x + descriptionText.contentWidth > contentViewport.width
+                        available: (titleClipped || descriptionClipped)
                             && !resizeHandle.pressed && !root.overlaysVisible
-                        text: toolRow.title
+                        text: titleClipped && descriptionClipped && toolRow.description.length > 0
+                            ? toolRow.title + "\n" + toolRow.description
+                            : titleClipped ? toolRow.title : toolRow.description
                         background: Rectangle {
                             anchors.fill: parent
                             radius: Theme.radiusSmall
@@ -125,10 +131,11 @@ Rectangle {
                                     MaterialIcon { anchors.centerIn: parent; icon: toolRow.iconName || "terminal"; iconSize: 19; color: toolRow.selected ? _visualPalette.primary : _visualPalette.secondary }
                                 }
                                 ColumnLayout {
+                                    id: titleColumn
                                     Layout.fillWidth: true
                                     spacing: 1
-                                    Text { Layout.fillWidth: true; text: toolRow.title; color: toolRow.selected ? _visualPalette.primary : _visualPalette.textPrimary; font.pixelSize: Theme.fontBody; font.weight: toolRow.selected ? Font.Bold : Font.Normal; elide: Text.ElideRight }
-                                    Text { Layout.fillWidth: true; text: toolRow.description; color: _visualPalette.textSecondary; font.pixelSize: Theme.fontMicro; elide: Text.ElideRight }
+                                    Text { id: titleText; Layout.fillWidth: true; text: toolRow.title; color: toolRow.selected ? _visualPalette.primary : _visualPalette.textPrimary; font.pixelSize: Theme.fontBody; font.weight: toolRow.selected ? Font.Bold : Font.Normal; elide: Text.ElideRight }
+                                    Text { id: descriptionText; Layout.fillWidth: true; text: toolRow.description; color: _visualPalette.textSecondary; font.pixelSize: Theme.fontMicro; elide: Text.ElideRight }
                                 }
                                 MaterialIcon { icon: "chevron_right"; iconSize: 18; color: toolRow.selected ? _visualPalette.primary : _visualPalette.textSecondary }
                             }

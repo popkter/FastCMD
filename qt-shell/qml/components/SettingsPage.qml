@@ -298,17 +298,17 @@ Rectangle {
                                     implicitHeight: 32
                                     text: {
                                         switch (modelData.id) {
-                                        case "material3": return "默认"
-                                        case "mario": return "马里奥"
-                                        case "winxp": return "Windows XP"
+                                        case "material3": return "Material"
+                                        case "mario": return "热烈"
+                                        case "winxp": return "经典"
                                         default: return modelData.name
                                         }
                                     }
                                     iconName: {
                                         switch (modelData.id) {
                                         case "material3": return "palette"
-                                        case "mario": return "sports_esports"
-                                        case "winxp": return "desktop_windows"
+                                        case "mario": return "whatshot"
+                                        case "winxp": return "history"
                                         default: return "style"
                                         }
                                     }
@@ -324,7 +324,6 @@ Rectangle {
                                         ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
                                     foregroundColor: chosen
                                         ? _visualPalette.primaryText : _visualPalette.textPrimary
-                                    showHoverTips: true
                                     Accessible.name: text + "主题"
                                     onClicked: {
                                         if (modelData.id !== "material3" || !root.isDefaultTheme)
@@ -379,7 +378,7 @@ Rectangle {
                         objectName: "glassMaterialToggle"
                         enabled: root.isDefaultTheme
                         label: "Glass 液态玻璃"
-                        description: !root.isDefaultTheme ? "仅默认（Material）主题支持液态玻璃效果"
+                        description: !root.isDefaultTheme ? "仅 Material 主题支持液态玻璃效果"
                             : root.glassCaptureError || "由 Windows 系统合成器模糊桌面和后方窗口，无需抓帧"
                         checked: root.isDefaultTheme && root.controller.themeStyle === "glass"
                         onToggled: function(value) { root.controller.saveThemeStyle(value ? "glass" : "material3") }
@@ -453,7 +452,7 @@ Rectangle {
                             contentFillWidth: true
                             contentHorizontalPadding: 0
                             onClicked: root.controller.openConfigurationDirectory()
-                            showHoverTips: true
+                            showHoverTips: labelTruncated
                         }
                     }
                     RowLayout {
@@ -626,7 +625,7 @@ Rectangle {
                             spacing: Theme.space4
                             Text {
                                 Layout.fillWidth: true
-                                text: "泡泡的工作台 · Pop’s Workbench"
+                                text: "FastCmd"
                                 color: _visualPalette.textPrimary
                                 font.pixelSize: Theme.fontComponentTitle
                                 font.weight: Font.DemiBold

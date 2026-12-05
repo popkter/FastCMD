@@ -5,7 +5,7 @@
     "icon": "apps",
     "cards": [
       {
-        "title": "你的脚本工作台",
+        "title": "你的 FastCmd 脚本工作台",
         "body": "管理 PowerShell、Bash、Batch 和 Python 脚本。搜索、筛选、排序，在详情区填写参数、运行或停止，并查看控制台输出。",
         "icon": "code"
       },

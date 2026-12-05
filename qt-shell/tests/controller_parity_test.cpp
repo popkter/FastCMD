@@ -54,7 +54,7 @@ struct Workspace {
     Workspace() {
         CHECK(directory.isValid());
         QString error;
-        CHECK_INFO(bridge.initialize(QStringLiteral(POPTOOLS_TEST_RESOURCES), directory.path(), &error), error);
+        CHECK_INFO(bridge.initialize(QStringLiteral(FASTCMD_TEST_RESOURCES), directory.path(), &error), error);
         // Never stop or query a user's real ADB server/device, even if adb is on PATH.
         auto config = call("get_config").toObject();
         auto android = config["android"].toObject();
@@ -332,7 +332,7 @@ void settingsAndPlugins() {
     QVariantMap report;
     QObject::connect(&plugins, &PluginController::pythonDoctorChecked, &plugins,
         [&](const QVariantMap &value) { report = value; });
-    const QString missing = "poptools_parity_nonexistent_7462";
+    const QString missing = "fastcmd_parity_nonexistent_7462";
     CHECK(plugins.pythonDoctorCheck("", "import os\nimport json\nimport " + missing));
     WAIT(!report.isEmpty());
     CHECK_INFO(report.value("error").toString().isEmpty(), report.value("error").toString());

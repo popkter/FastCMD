@@ -15,8 +15,8 @@ QtObject {
     }
 
     readonly property var defaultConfig: ({
-        "name": "Material 3",
-        "description": "Default PopTools v2 Material 3 blue theme",
+        "name": "Material",
+        "description": "Default FastCmd v2 Material 3 blue theme",
         "supportsDarkMode": true,
         "supportsGlass": true,
         "colors": {

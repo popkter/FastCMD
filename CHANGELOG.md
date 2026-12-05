@@ -1,34 +1,36 @@
-# 更新日志 · Changelog（V1 → V2 架构与体验全面升级）
+# 更新日志 · Changelog（V1 PopTools → V2 FastCmd 全面升级）
 
-本文档对比 **V1（`1.2.4`，Python 3.11 + PySide6）** 与 **V2（`2.0.0-alpha.1`，Pure Rust + Qt 6 C++20/QML）** 的架构重构、性能跃升、新增功能、行为对齐与范围调整。
+本文档对比 **V1（`1.2.4`，泡泡的工作台 / PopTools，Python 3.11 + PySide6）** 与 **V2（`2.0.0-alpha.1`，FastCmd，Pure Rust + Qt 6 C++20/QML）** 的品牌升级、架构重构、性能跃升、新增功能、行为对齐与范围调整。
 
 ---
 
 ## 概览：V1 与 V2 核心差异一览
 
-| 维度 | V1（`1.2.4`） | V2（`2.0.0-alpha.1`） |
+| 维度 | V1（`1.2.4` · PopTools） | V2（`2.0.0-alpha.1` · **FastCmd**） |
 | --- | --- | --- |
-| **核心技术栈** | Python 3.11 + PySide6 6.11 + Pydantic + PyAV + PyInstaller | **Rust 5-Crate Workspace + C-ABI `poptools-ffi` + Qt 6.10.3 C++20/QML + 原生 `libvterm`** |
-| **主程序运行时** | 依赖打包的 Python 解释器与数十个 Python 依赖库 | **纯原生二进制（`泡泡的工作台.exe` + `poptools_ffi.dll`）**，应用本体零 Python 运行时依赖 |
+| **品牌与产品定位** | 泡泡的工作台 / Pop’s Workbench | **FastCmd**（去个人化，聚焦脚本与命令极速管理与运行） |
+| **核心技术栈** | Python 3.11 + PySide6 6.11 + Pydantic + PyAV + PyInstaller | **Rust 5-Crate Workspace (`fastcmd-*`) + C-ABI `fastcmd_ffi` + Qt 6.10.3 C++20/QML + 原生 `libvterm`** |
+| **主程序运行时** | 依赖打包的 Python 解释器与数十个 Python 依赖库 | **纯原生二进制（`FastCmd.exe` + `fastcmd_ffi.dll`）**，应用本体零 Python 运行时依赖 |
 | **架构与并发安全** | 单仓 Python 模块 + 全局路径与回调 | 严格 5 层 DAG（由 Cargo 与架构适应度测试强制校验）、显式 `AppPaths`、统一 `ResourceOccupationCoordinator` 与 4 阶段 `LifecycleManager` |
 | **视频预览引擎** | PyAV / 单次解码，逐帧步进平均约 `147 ms/帧` | 持久化 FFmpeg `rawvideo rgb24` 流式解码 + 14 帧环形缓冲 + **WinMM 单调硬件音频主时钟** + **128 MB 区间 `ScrubCache` & 预热器**，实测逐帧降至 **2.7–3.3 ms/帧（提速 ~45–50×）** |
 | **视频时间轴体验** | 基础播放头拖动与简单缩放 | **剪映风格交互**：暂停逐帧自动平移跟随、边缘拖拽 16ms 自动卷动、播放头锚点对数缩放、毫秒+帧号点击直跳、长按连发与 `J`/`K`/`L` 剪辑快捷键 |
-| **自定义脚本编辑器** | 基础 `TextArea`，存在右键层拦截导致鼠标 A→B 拖选失效 | **IDE-Lite 代码编辑器**：修复全应用拖选 + 原生 C++ `QSyntaxHighlighter`（4 语言 + PopTools 模板高亮与错误波浪线）+ 行号槽/当前行高亮/查找替换/快捷键/动态自动换行/全屏专注/未保存保护/外部编辑器自动同步 |
+| **自定义脚本编辑器** | 基础 `TextArea`，存在右键层拦截导致鼠标 A→B 拖选失效 | **IDE-Lite 代码编辑器**：修复全应用拖选 + 原生 C++ `QSyntaxHighlighter`（4 语言 + 模板高亮与错误波浪线）+ 行号槽/当前行高亮/查找替换/快捷键/动态自动换行/全屏专注/未保存保护/外部编辑器自动同步 |
 | **脚本模板与参数交互** | 编辑时无实时预览、仅部分控件可保存默认值 | **9 项 V1 行为全对齐 + 4 项交互升级**：300ms 实时参数解析与渲染结果预览、`+ 插入参数` 与选区提取、预览芯片点击跳转、必填就地红框聚焦、全控件（含开关/下拉/单选）保存默认值 |
 | **控制台与存储可靠性** | 全量字符串拼接输出 | `ConsoleRingBuffer` 固定上限 $O(\Delta)$ 增量行流 + 跨 chunk ANSI 清洗与 `@secret` 实时脱敏 + 原子写盘与损坏自动备份隔离 |
-| **数据兼容** | `%LOCALAPPDATA%\PopTools` | **100% 沿用并自动平滑迁移** V1 配置与全部用户脚本 |
+| **数据目录与兼容** | `%LOCALAPPDATA%\PopTools` | 切换至 **`%LOCALAPPDATA%\FastCmd`**，首次启动**自动无损复制迁移**旧 `PopTools` 配置与脚本 |
 
 ---
 
 ## `2.0.0-alpha.1` — V2 全面重构与升级详情
 
 ### 1. 架构与底层内核重构（Pure Rust + Qt 6 C++20）
+- **品牌与全仓深度重命名**：正式更名为 **FastCmd**（涵盖 5 个 Rust crate `fastcmd-*`、C-ABI `fastcmd_ffi`、Qt 构建目标 `fastcmd`、QML 终端模块 `FastCmd.Terminal`、应用标识与发布包 `dist/FastCmd/FastCmd.exe`）。
 - **5-Crate 严格分层后端**：
-  - `poptools-domain`：零 OS / 零异步运行时的纯领域模型、v1→v2 迁移与策略（参数模板、ADB 静态检测、并发淘汰策略）。
-  - `poptools-platform`：Windows / macOS 窗口边框、桌面毛玻璃、前台窗口钩子（`SetWinEventHook`）、进程树终止与悬浮窗几何计算。
-  - `poptools-infra`：原子 JSON 写盘与损坏备份、带 SHA-256/512 与 Zip-Slip 防护的插件安装器、`rustls-tls` 安全 HTTP 更新器、跨进程插件锁、`portable-pty`、ADB/scrcpy、FFmpeg 引擎与主题目录。
-  - `poptools-app`：统一组合根 `ApplicationContainer`、4 阶段确定性关闭（`Ui → Workloads → Workers → Infrastructure`）、统一资源占用协调器 `ResourceOccupationCoordinator` 与有界 $O(\Delta)$ `ConsoleRingBuffer`。
-  - `poptools-ffi`：C-ABI 动态库，内置 Tokio 运行时，向 Qt C++ 壳层暴露 **93 个 JSON RPC 命令**、异步事件推送与视频帧字节通道。
+  - `fastcmd-domain`：零 OS / 零异步运行时的纯领域模型、v1→v2 迁移与策略（参数模板、ADB 静态检测、并发淘汰策略）。
+  - `fastcmd-platform`：Windows / macOS 窗口边框、桌面毛玻璃、前台窗口钩子（`SetWinEventHook`）、进程树终止与悬浮窗几何计算。
+  - `fastcmd-infra`：原子 JSON 写盘与损坏备份、旧 `PopTools` 数据首次自动迁移、带 SHA-256/512 与 Zip-Slip 防护的插件安装器、`rustls-tls` 安全 HTTP 更新器、跨进程插件锁、`portable-pty`、ADB/scrcpy、FFmpeg 引擎与主题目录。
+  - `fastcmd-app`：统一组合根 `ApplicationContainer`、4 阶段确定性关闭（`Ui → Workloads → Workers → Infrastructure`）、统一资源占用协调器 `ResourceOccupationCoordinator` 与有界 $O(\Delta)$ `ConsoleRingBuffer`。
+  - `fastcmd-ffi`：C-ABI 动态库，内置 Tokio 运行时，向 Qt C++ 壳层暴露 **93 个 JSON RPC 命令**、异步事件推送与视频帧字节通道。
 - **原生 Qt 6 C++20 / QML 壳层**：
   - 完整迁移并重构 103 个 QML 视图/组件、12 个 C++ 控制器、5 个平台适配器与内置 C 语言 `libvterm` 终端渲染项。
   - 在 `qt-shell/CMakeLists.txt` 中显式声明项目头文件 `OBJECT_DEPENDS`，彻底规避中文 Windows 环境下 MSVC `/showIncludes`（CP936）与 Ninja（UTF-8）编码不一致导致的陈旧 `.obj` ABI 崩溃问题。
@@ -99,5 +101,5 @@
 
 ## 从 V1 平滑升级说明
 
-- **数据零迁移成本**：V2 默认读写与 V1 相同的本地数据目录（Windows：`%LOCALAPPDATA%\PopTools`，macOS：`~/Library/Application Support/PopTools`）。
-- **自动配置升级与回退保护**：首次启动 V2 时会自动将 V1 `config.json` 升级至 v2 Schema 并保留备份；原有自定义脚本 JSON、参数默认值与覆写项均可直接加载使用（已使用 25 份真实 V1 生产脚本完成隔离启动回归验证，0 报错、0 隔离文件）。
+- **数据目录自动迁移**：V2 默认使用独立目录（Windows：`%LOCALAPPDATA%\FastCmd`，macOS：`~/Library/Application Support/FastCmd`）。首次启动检测到同级存在旧 `PopTools` 目录时，会自动无损复制 `config.json`、`video-preview.json`、`tools/`、`scripts/`、`themes/`、`backups/` 并写入 `.migrated_from_poptools` 标记，同时自动完成 `config.json` v1→v2 迁移；原 `PopTools` 目录原样保留，不破坏 V1 安装。
+- **脚本与分享完全向后兼容**：运行时同时注入 `FASTCMD_*` 与旧 `POPTOOLS_*` 环境变量；剪贴板分享导入同时支持新格式 `fastcmd.custom-script` 与旧格式 `poptools.custom-script`；已使用 25 份真实 V1 生产脚本验证全量迁移与启动，0 报错、0 隔离文件。

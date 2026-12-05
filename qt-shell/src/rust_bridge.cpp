@@ -19,7 +19,7 @@ bool RustBridge::initialize(const QString &resourcesDir, const QString &dataDir,
     const QByteArray resUtf8 = resourcesDir.toUtf8();
     const QByteArray dataUtf8 = dataDir.toUtf8();
     char *err = nullptr;
-    m_handle = poptools_create(
+    m_handle = fastcmd_create(
         resUtf8.constData(),
         dataUtf8.isEmpty() ? nullptr : dataUtf8.constData(),
         &RustBridge::handleEventCallback,
@@ -30,26 +30,26 @@ bool RustBridge::initialize(const QString &resourcesDir, const QString &dataDir,
             *errorOut = err ? QString::fromUtf8(err) : QStringLiteral("Failed to initialize Rust backend");
         }
         if (err) {
-            poptools_free_string(err);
+            fastcmd_free_string(err);
         }
         return false;
     }
     if (err) {
-        poptools_free_string(err);
+        fastcmd_free_string(err);
     }
     return true;
 }
 
 void RustBridge::shutdown() {
     m_shuttingDown.store(true, std::memory_order_release);
-    PopToolsHandle *handle = nullptr;
+    FastCmdHandle *handle = nullptr;
     {
         std::unique_lock<std::shared_mutex> lock(m_handleMutex);
         handle = m_handle;
         m_handle = nullptr;
     }
     if (handle) {
-        poptools_destroy(handle);
+        fastcmd_destroy(handle);
     }
 }
 
@@ -63,14 +63,14 @@ RustResult RustBridge::invoke(const QString &method, const QJsonObject &args) co
     }
     const QByteArray methodUtf8 = method.toUtf8();
     const QByteArray argsUtf8 = QJsonDocument(args).toJson(QJsonDocument::Compact);
-    char *raw = poptools_invoke(m_handle, methodUtf8.constData(), argsUtf8.constData());
+    char *raw = fastcmd_invoke(m_handle, methodUtf8.constData(), argsUtf8.constData());
     if (!raw) {
         out.errorCode = QStringLiteral("ffi");
-        out.errorMessage = QStringLiteral("Null response from poptools_invoke");
+        out.errorMessage = QStringLiteral("Null response from fastcmd_invoke");
         return out;
     }
     const QByteArray bytes(raw);
-    poptools_free_string(raw);
+    fastcmd_free_string(raw);
 
     QJsonParseError parseError{};
     const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
@@ -131,13 +131,13 @@ QImage RustBridge::videoFrame(const QString &frameId) const {
     size_t len = 0;
     uint32_t width = 0;
     uint32_t height = 0;
-    if (!poptools_video_get_frame(m_handle, idUtf8.constData(), &bytes, &len, &width, &height)) {
+    if (!fastcmd_video_get_frame(m_handle, idUtf8.constData(), &bytes, &len, &width, &height)) {
         return {};
     }
     QImage image;
     if (bytes && len > 0) {
         image.loadFromData(bytes, static_cast<int>(len), "PNG");
-        poptools_free_bytes(bytes, len);
+        fastcmd_free_bytes(bytes, len);
     }
     return image;
 }

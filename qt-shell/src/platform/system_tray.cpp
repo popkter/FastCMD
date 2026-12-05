@@ -113,7 +113,7 @@ SystemTrayController::SystemTrayController(QApplication *app, QObject *parent)
     QApplication::setEffectEnabled(Qt::UI_AnimateMenu, false);
     QApplication::setEffectEnabled(Qt::UI_FadeMenu, false);
 #endif
-    m_tray->setToolTip(QStringLiteral("泡泡的工作台"));
+    m_tray->setToolTip(QStringLiteral("FastCmd"));
     m_menu->addAction(QStringLiteral("显示主界面"), this, &SystemTrayController::show_window);
     m_menu->addMenu(m_presetMenu);
     m_menu->addMenu(m_recentMenu);
@@ -153,7 +153,7 @@ void SystemTrayController::show_window() {
 void SystemTrayController::notify_hidden() {
     if (!m_available || m_notified || m_quitting) return;
     m_notified = true;
-    m_tray->showMessage(QStringLiteral("泡泡的工作台 已最小化到托盘"),
+    m_tray->showMessage(QStringLiteral("FastCmd 已最小化到托盘"),
         QStringLiteral("右键托盘图标可直接使用预置功能，也可显示主界面或退出。"),
         QSystemTrayIcon::Information, 3000);
 }

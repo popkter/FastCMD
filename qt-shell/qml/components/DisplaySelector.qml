@@ -75,6 +75,7 @@ RowLayout {
         text: "选择屏幕"
         iconName: "expand_more"
         compact: true
+        showHoverTips: false
         Layout.preferredWidth: 28
         Layout.preferredHeight: Theme.captionActionHeight
         glyphSize: 18
@@ -104,6 +105,7 @@ RowLayout {
                 }
                 PrimaryButton {
                     text: "刷新屏幕列表"; iconName: "refresh"; compact: true
+                    showHoverTips: false
                     Layout.preferredWidth: 28; Layout.preferredHeight: 28; glyphSize: 18
                     color: hovered ? _visualPalette.popupHover : "transparent"
                     foregroundColor: _visualPalette.textSecondary

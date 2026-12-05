@@ -64,6 +64,7 @@ Item {
         property int openCalls: 0
         property var androidDevices: [{serial: "fixture-1", model: "Test_Device"}, {serial: "fixture-2", model: "Other_Device"}]
         property bool androidDeviceRefreshing: false
+        property var selectedAndroidDevice: ({serial: "fixture-1", available: true, label: "Test Device"})
         property string selectedSerial: ""
         property string processSerial: ""
         property bool processRefreshing: false
@@ -200,6 +201,10 @@ Item {
         VideoPreviewWorkspace { width: 850; height: 600 }
     }
     Component {
+        id: deviceSelectorComponent
+        DeviceSelector { width: 200; compact: true }
+    }
+    Component {
         id: pickerComponent
         AndroidDevicePicker { width: 400 }
     }
@@ -208,8 +213,8 @@ Item {
         property string themeMode: "system"
         property string themeStyle: "material3"
         property var themeStyles: [
-            {id: "material3", name: "Material 3"}, {id: "glass", name: "Glass"},
-            {id: "mario", name: "Mario"}, {id: "winxp", name: "Windows XP"}
+            {id: "material3", name: "Material"}, {id: "glass", name: "Glass"},
+            {id: "mario", name: "热烈"}, {id: "winxp", name: "经典"}
         ]
         property var savedThemeStyles: []
         property var savedThemeModes: []
@@ -246,6 +251,10 @@ Item {
     }
 
     Component {
+        id: primaryButtonComponent
+        PrimaryButton { width: 160; text: "Run script" }
+    }
+    Component {
         id: hoverTipWindow
         Window {
             width: 320
@@ -268,6 +277,11 @@ Item {
                 }
             }
         }
+    }
+
+    Component {
+        id: directionTestWindow
+        Window { width: 480; height: 320; visible: true }
     }
 
     TestCase {
@@ -327,16 +341,121 @@ Item {
             const bubble = findChild(tip.hostLayer, "hoverTipReveal")
             verify(bubble && bubble.visible)
             compare(surface.parent, tip)
-            compare(foreground.parent, tip)
+            compare(foreground.parent, bubble)
+            compare(surface.visible, false)
             compare(surface.width, tip.width)
             compare(surface.height, tip.height)
             compare(bubble.parent, tip.hostLayer)
             verify(bubble.x >= 8 && bubble.x + bubble.width <= tip.hostLayer.width - 8)
             verify(bubble.y >= 8 && bubble.y + bubble.height <= tip.hostLayer.height - 8)
-            fuzzyCompare(bubble.y, tip.controlBounds.y + tip.controlBounds.height + 6, 0.1)
+            compare(tip.resolvedDirection, "left")
+            fuzzyCompare(bubble.x + bubble.width, tip.controlBounds.x + tip.controlBounds.width, 0.1)
+            const mapped = foreground.mapToItem(tip.hostLayer, 0, 0, foreground.width, foreground.height)
+            compare(mapped, tip.controlBounds)
             tip.dismiss()
             compare(tip.reveal, 0)
             verify(!bubble.visible)
+            compare(foreground.parent, tip)
+            verify(surface.visible)
+        }
+
+        function test_expandingTooltipDirections() {
+            const window = createTemporaryObject(directionTestWindow, harness)
+            verify(window)
+            const button = createTemporaryObject(primaryButtonComponent, window.contentItem, {
+                compact: true, width: 32, height: 32, text: "Save current default", radius: Theme.radiusTiny
+            })
+            verify(button)
+            const tip = findChild(button, "primaryButtonHoverTip")
+            const foreground = findChild(tip, "hoverTipControlContent")
+            const cases = [
+                {x: 16, y: 120, mode: Qt.Horizontal, direction: "right"},
+                {x: window.width - 48, y: 120, mode: Qt.Horizontal, direction: "left"},
+                {x: 200, y: 16, mode: Qt.Vertical, direction: "down"},
+                {x: 200, y: window.height - 48, mode: Qt.Vertical, direction: "up"},
+                // Both horizontal sides are too narrow; fall back vertically.
+                {x: 16, y: 120, width: 448, mode: Qt.Horizontal, direction: "down"},
+                {x: 16, y: window.height - 48, width: 448, mode: Qt.Horizontal, direction: "up"},
+                // Both vertical sides are too short; choose the roomier horizontal side.
+                {x: 16, y: 16, height: 288, mode: Qt.Vertical, direction: "right"},
+                {x: window.width - 48, y: 16, height: 288, mode: Qt.Vertical, direction: "left"}
+            ]
+            for (const test of cases) {
+                button.x = test.x
+                button.y = test.y
+                button.width = test.width || 32
+                button.height = test.height || 32
+                button.tipExpansionDirection = test.mode
+                mouseMove(button, button.width / 2, button.height / 2)
+                tryCompare(tip, "opened", true, 3000)
+                const pill = findChild(tip.hostLayer, "hoverTipReveal")
+                verify(pill && pill.visible)
+                const bounds = tip.controlBounds
+                compare(tip.resolvedDirection, test.direction)
+                compare(pill.radius, button.radius)
+                switch (test.direction) {
+                case "right":
+                    compare(pill.x, bounds.x)
+                    compare(pill.height, bounds.height)
+                    verify(pill.width > bounds.width)
+                    break
+                case "left":
+                    compare(pill.x + pill.width, bounds.x + bounds.width)
+                    compare(pill.height, bounds.height)
+                    verify(pill.x < bounds.x)
+                    break
+                case "down":
+                    compare(pill.y, bounds.y)
+                    verify(pill.height > bounds.height)
+                    break
+                case "up":
+                    compare(pill.y + pill.height, bounds.y + bounds.height)
+                    verify(pill.y < bounds.y)
+                    break
+                }
+                verify(pill.x >= tip.edgeMargin && pill.x + pill.width <= tip.hostWidth - tip.edgeMargin)
+                verify(pill.y >= tip.edgeMargin && pill.y + pill.height <= tip.hostHeight - tip.edgeMargin)
+                compare(foreground.parent, pill)
+                compare(foreground.mapToItem(tip.hostLayer, 0, 0), Qt.point(bounds.x, bounds.y))
+                compare(foreground.width, tip.width)
+                compare(foreground.height, tip.height)
+                // Clicking the original control dismisses the pill without moving its content.
+                mouseClick(button, button.width / 2, button.height / 2)
+                compare(tip.reveal, 0)
+                compare(foreground.parent, tip)
+                compare(foreground.x, 0)
+                compare(foreground.y, 0)
+                verify(!pill.visible)
+                mouseMove(window.contentItem, 0, 0)
+                tryCompare(tip, "hovered", false)
+            }
+        }
+
+        function test_primaryButtonHoverTipPolicy() {
+            const button = createTemporaryObject(primaryButtonComponent, harness)
+            verify(button)
+            const tip = findChild(button, "primaryButtonHoverTip")
+            verify(tip)
+            waitForRendering(button)
+            compare(button.labelTruncated, false)
+            compare(button.showHoverTips, false)
+            compare(tip.available, false)
+            button.showHoverTips = true
+            compare(tip.available, false)
+            button.contentFillWidth = true
+            button.labelElide = Text.ElideRight
+            button.width = 40
+            tryCompare(button, "labelTruncated", true)
+            compare(tip.available, true)
+
+            const iconButton = createTemporaryObject(primaryButtonComponent, harness, {compact: true})
+            verify(iconButton)
+            const iconTip = findChild(iconButton, "primaryButtonHoverTip")
+            compare(iconButton.showHoverTips, true)
+            compare(iconTip.available, true)
+            compare(iconTip.textColor, Theme.textPrimary)
+            iconButton.showHoverTips = false
+            compare(iconTip.available, false)
         }
 
         function test_parameterDefault() {
@@ -837,9 +956,17 @@ Item {
             const mario = findChild(page, "themeStyleChoice_mario")
             const winxp = findChild(page, "themeStyleChoice_winxp")
             verify(material && mario && winxp)
-            compare(material.text, "默认")
-            compare(mario.text, "马里奥")
-            compare(winxp.text, "Windows XP")
+            compare(material.text, "Material")
+            compare(mario.text, "热烈")
+            compare(winxp.text, "经典")
+            for (const button of [material, mario, winxp]) {
+                compare(button.labelTruncated, false)
+                compare(button.showHoverTips, false)
+                compare(findChild(button, "primaryButtonHoverTip").available, false)
+            }
+            compare(material.iconName, "palette")
+            compare(mario.iconName, "whatshot")
+            compare(winxp.iconName, "history")
             verify(Math.abs(material.width - mario.width) <= 2)
             verify(Math.abs(mario.width - winxp.width) <= 2)
             verify(material.y === mario.y && mario.y === winxp.y)
@@ -892,7 +1019,7 @@ Item {
                 compare(glassToggle.opacity, 0.48)
                 verify(!glassToggle.checked)
                 verify(!toggleControl.enabled)
-                compare(glassToggle.description, "仅默认（Material）主题支持液态玻璃效果")
+                compare(glassToggle.description, "仅 Material 主题支持液态玻璃效果")
                 verify(light.chosen)
                 verify(!dark.chosen)
                 verify(!system.chosen)
@@ -1222,13 +1349,33 @@ Item {
             keyClick(Qt.Key_Escape)
             verify(workspace.playbackShortcutsEnabled)
         }
+        function test_deviceSelectorHoverTipsDisabled() {
+            const selector = createTemporaryObject(deviceSelectorComponent, harness, {
+                controller: backend, toolId: "fixture-tool"
+            })
+            verify(selector)
+            compare(selector.showHoverTips, false)
+            const tip = findChild(selector, "deviceSelectorHoverTip")
+            verify(tip)
+            compare(tip.available, false)
+            selector.openDeviceMenu()
+            tryCompare(selector, "popupVisible", true)
+            const popup = findChild(selector, "toolDevicePopup")
+            verify(popup)
+            compare(popup.contentItem.showHoverTips, false)
+            compare(findChild(popup.contentItem, "devicePopupRefresh").showHoverTips, false)
+            selector.closeDeviceMenu()
+        }
         function test_androidDevicePicker() {
             const picker = createTemporaryObject(pickerComponent, harness, {
                 controller: backend, deviceState: {serial: "fixture-1", available: true}
             })
             verify(picker)
+            compare(picker.showHoverTips, false)
             waitForRendering(picker)
-            click(findChild(picker, "devicePopupRefresh"))
+            const refreshButton = findChild(picker, "devicePopupRefresh")
+            compare(refreshButton.showHoverTips, false)
+            click(refreshButton)
             compare(backend.refreshCalls, 1)
             const list = findChild(picker, "androidDeviceChoicesList")
             tryCompare(list, "count", 2)
@@ -1236,10 +1383,14 @@ Item {
             verify(second)
             mouseClick(second, second.width / 2, second.height / 2)
             compare(backend.selectedSerial, "fixture-2")
-            click(byText(picker, "查看设备进程"))
+            const processesButton = byText(picker, "查看设备进程")
+            compare(processesButton.showHoverTips, false)
+            click(processesButton)
             compare(backend.processSerial, "fixture-1")
             verify(picker.processListActive)
-            click(byText(picker, "收起"))
+            const collapseButton = byText(picker, "收起")
+            compare(collapseButton.showHoverTips, false)
+            click(collapseButton)
             verify(!picker.showProcesses)
         }
     }

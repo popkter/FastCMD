@@ -404,6 +404,7 @@ Item {
         Accessible.name: text
         contentItem: Item {}
         background: HoverTips {
+            cornerRadius: Theme.radiusTiny
             hovered: scrollButton.hovered
             activationSource: scrollButton
             text: scrollButton.text

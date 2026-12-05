@@ -32,6 +32,7 @@ RowLayout {
         spacing: Theme.space4
         HoverTips {
             anchors.fill: undefined
+            expansionDirection: Qt.Vertical
             Layout.fillWidth: true
             implicitWidth: titleText.implicitWidth
             implicitHeight: titleText.implicitHeight
@@ -54,6 +55,7 @@ RowLayout {
         }
         HoverTips {
             anchors.fill: undefined
+            expansionDirection: Qt.Vertical
             Layout.fillWidth: true
             implicitWidth: descriptionText.implicitWidth
             implicitHeight: descriptionText.implicitHeight

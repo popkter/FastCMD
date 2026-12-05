@@ -230,7 +230,7 @@ QtObject {
     readonly property color buttonHighlight: ThemeConfig.colorToken("buttonHighlight", ThemeConfig.defaultPalette.buttonHighlight)
     property int unit: 8
 
-    // PopTools / Page 1: Screen / 自定义, Screen / 终端, Screen / 设置.
+    // FastCmd / Page 1: Screen / 自定义, Screen / 终端, Screen / 设置.
     // Dimensions are logical pixels; responsive rules use available content width.
     readonly property int windowMinimumWidth: 960
     readonly property int windowMinimumHeight: 640

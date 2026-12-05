@@ -11,7 +11,9 @@ Item {
     property bool available: true
     property Item activationSource: null
     property int maximumWidth: 360
-    property int expansionDirection: Qt.Vertical
+    property int expansionDirection: Qt.Horizontal
+    property real cornerRadius: Theme.radiusSmall
+    property color pillColor: "transparent"
     property color textColor: _visualPalette.textPrimary
     property alias background: surface.data
     property alias foreground: controlContent.data
@@ -28,7 +30,7 @@ Item {
     readonly property real edgeMargin: 8
     readonly property real gap: 6
     readonly property rect controlBounds: {
-        if (!hostLayer || reveal === 0)
+        if (!hostLayer)
             return Qt.rect(0, 0, width, height)
         // Track ancestor geometry and scale as well as the control itself.
         let item = root
@@ -43,6 +45,34 @@ Item {
         }
         return root.mapToItem(hostLayer, 0, 0, root.width, root.height)
     }
+
+    readonly property real hostWidth: hostLayer ? hostLayer.width : 0
+    readonly property real hostHeight: hostLayer ? hostLayer.height : 0
+    readonly property real horizontalExtra: Math.max(0, Math.min(maximumWidth - controlBounds.width,
+        labelMetrics.implicitWidth + Theme.space12))
+    readonly property real verticalTargetWidth: Math.max(controlBounds.width,
+        Math.min(maximumWidth, labelMetrics.implicitWidth + 2 * Theme.space12, hostWidth - 2 * edgeMargin))
+    readonly property real verticalExtra: labelMetrics.implicitHeight + Theme.space8
+    readonly property real spaceRight: hostWidth - edgeMargin - controlBounds.x - controlBounds.width
+    readonly property real spaceLeft: controlBounds.x - edgeMargin
+    readonly property real spaceDown: hostHeight - edgeMargin - controlBounds.y - controlBounds.height
+    readonly property real spaceUp: controlBounds.y - edgeMargin
+    readonly property string resolvedDirection: {
+        if (sideways) {
+            // A control as wide as maximumWidth has no horizontal label room.
+            if (horizontalExtra > Theme.space12) {
+                if (spaceRight >= horizontalExtra) return "right"
+                if (spaceLeft >= horizontalExtra) return "left"
+            }
+            return spaceDown >= verticalExtra || spaceDown >= spaceUp ? "down" : "up"
+        }
+        if (spaceDown >= verticalExtra) return "down"
+        if (spaceUp >= verticalExtra) return "up"
+        return spaceRight >= spaceLeft ? "right" : "left"
+    }
+    readonly property bool expandedHorizontally: resolvedDirection === "right" || resolvedDirection === "left"
+    readonly property bool inOverlay: reveal > 0 && visible && !!hostLayer
+    readonly property color resolvedPillColor: pillColor.a > 0 ? pillColor : _visualPalette.navigationHover
 
     onHoveredChanged: if (!hovered) dismissed = false
     onCanShowChanged: {
@@ -102,73 +132,102 @@ Item {
         id: surface
         objectName: "hoverTipSurface"
         anchors.fill: parent
+        visible: !root.inOverlay
 
         Rectangle {
             anchors.fill: parent
             visible: surface.children.length === 1 && root.hovered && root.available && root.enabled
-            radius: Theme.radiusSmall
-            color: _visualPalette.surfaceContainer
+            radius: root.cornerRadius
+            color: root.resolvedPillColor
         }
     }
 
     Item {
         id: controlContent
         objectName: "hoverTipControlContent"
-        anchors.fill: parent
+        parent: root.inOverlay ? expandingPill : root
+        z: root.inOverlay ? 2 : 1
+        x: root.inOverlay ? root.controlBounds.x - expandingPill.x : 0
+        y: root.inOverlay ? root.controlBounds.y - expandingPill.y : 0
+        width: root.width
+        height: root.height
+        // Reparenting bypasses the control's scaled card/window ancestors.
+        // Retain the mapped size while keeping the original layout dimensions.
+        transform: Scale {
+            xScale: root.inOverlay && root.width > 0 ? root.controlBounds.width / root.width : 1
+            yScale: root.inOverlay && root.height > 0 ? root.controlBounds.height / root.height : 1
+        }
+    }
+
+    Text {
+        id: labelMetrics
+        visible: false
+        text: root.text.replace(/[\r\n]+/g, " ")
+        textFormat: Text.PlainText
+        font.pixelSize: Theme.fontCaption
+        font.weight: Font.Medium
     }
 
     Rectangle {
-        id: bubble
+        id: expandingPill
         objectName: "hoverTipReveal"
         parent: root.hostLayer
         z: 2000
         visible: root.reveal > 0 && root.visible && !!root.hostLayer
-        opacity: root.reveal
-        width: Math.max(0, Math.min(root.maximumWidth, label.implicitWidth + 2 * Theme.space12,
-            parent ? parent.width - 2 * root.edgeMargin : 0))
-        height: Math.max(0, Math.min(label.implicitHeight + 2 * Theme.space8,
-            parent ? parent.height - 2 * root.edgeMargin : 0))
-        radius: Theme.radiusSmall
-        color: _visualPalette.glassMode ? Qt.alpha(_visualPalette.popupSurface, 0.96) : _visualPalette.popupSurface
-        border.width: Theme.borderWidthThin
-        border.color: _visualPalette.outlineVariant
         clip: true
+        radius: root.cornerRadius
+        color: _visualPalette.glassMode ? "transparent" : root.resolvedPillColor
+        border.width: 0
 
-        readonly property real spaceLeft: root.controlBounds.x - root.edgeMargin - root.gap
-        readonly property real spaceRight: parent ? parent.width - root.edgeMargin - root.gap
-            - root.controlBounds.x - root.controlBounds.width : 0
-        readonly property real spaceAbove: root.controlBounds.y - root.edgeMargin - root.gap
-        readonly property real spaceBelow: parent ? parent.height - root.edgeMargin - root.gap
-            - root.controlBounds.y - root.controlBounds.height : 0
-        readonly property bool opensForward: root.sideways
-            ? spaceRight >= width || spaceRight >= spaceLeft
-            : spaceAbove < height && spaceBelow > spaceAbove
-        readonly property real desiredX: root.sideways
-            ? (opensForward ? root.controlBounds.x + root.controlBounds.width + root.gap
-                            : root.controlBounds.x - width - root.gap)
-            : root.controlBounds.x + (root.controlBounds.width - width) / 2
-        readonly property real desiredY: root.sideways
-            ? root.controlBounds.y + (root.controlBounds.height - height) / 2
-            : (opensForward ? root.controlBounds.y + root.controlBounds.height + root.gap
-                            : root.controlBounds.y - height - root.gap)
-        x: parent ? Math.max(root.edgeMargin, Math.min(desiredX, parent.width - width - root.edgeMargin)) : 0
-        y: parent ? Math.max(root.edgeMargin, Math.min(desiredY, parent.height - height - root.edgeMargin)) : 0
+        readonly property real cw: root.controlBounds.width
+        readonly property real ch: root.controlBounds.height
+        readonly property real cx: root.controlBounds.x
+        readonly property real cy: root.controlBounds.y
+        readonly property real desiredWidth: root.expandedHorizontally
+            ? cw + root.horizontalExtra * root.reveal
+            : cw + (root.verticalTargetWidth - cw) * root.reveal
+        readonly property real desiredHeight: root.expandedHorizontally ? ch : ch + root.verticalExtra * root.reveal
+        width: Math.max(0, Math.min(desiredWidth, root.hostWidth - 2 * root.edgeMargin))
+        height: Math.max(0, Math.min(desiredHeight, root.hostHeight - 2 * root.edgeMargin))
+        readonly property real desiredX: root.resolvedDirection === "right" ? cx
+            : root.resolvedDirection === "left" ? cx + cw - width : cx + (cw - width) / 2
+        readonly property real desiredY: root.resolvedDirection === "up" ? cy + ch - height : cy
+        x: Math.max(root.edgeMargin, Math.min(desiredX, root.hostWidth - width - root.edgeMargin))
+        y: Math.max(root.edgeMargin, Math.min(desiredY, root.hostHeight - height - root.edgeMargin))
+
+        GlassSurface {
+            objectName: "hoverTipGlassSurface"
+            anchors.fill: parent
+            cornerRadius: parent.radius
+            visible: _visualPalette.glassMode
+            variant: "clear"
+            tintColor: root.resolvedPillColor
+            elevated: true
+        }
 
         Text {
             id: label
-            anchors.fill: parent
-            anchors.leftMargin: Theme.space12
-            anchors.rightMargin: Theme.space12
-            anchors.topMargin: Theme.space8
-            anchors.bottomMargin: Theme.space8
-            text: root.text
+            objectName: "hoverTipLabel"
+            z: 1
+            x: root.resolvedDirection === "right" ? controlContent.x + expandingPill.cw : Theme.space12
+            width: Math.max(0, root.resolvedDirection === "right" ? expandingPill.width - x - Theme.space12
+                : root.resolvedDirection === "left" ? controlContent.x - Theme.space12
+                : expandingPill.width - 2 * Theme.space12)
+            y: root.resolvedDirection === "down" ? controlContent.y + expandingPill.ch
+                : root.resolvedDirection === "up" ? Theme.space4 : 0
+            height: Math.max(0, root.expandedHorizontally ? expandingPill.ch
+                : root.resolvedDirection === "down" ? expandingPill.height - y - Theme.space4
+                : controlContent.y - Theme.space4)
+            text: labelMetrics.text
+            textFormat: Text.PlainText
             color: root.textColor
             font.pixelSize: Theme.fontCaption
             font.weight: Font.Medium
-            horizontalAlignment: Text.AlignHCenter
+            horizontalAlignment: root.resolvedDirection === "right" ? Text.AlignLeft
+                : root.resolvedDirection === "left" ? Text.AlignRight : Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            wrapMode: Text.Wrap
             elide: Text.ElideRight
+            opacity: Math.min(1, root.reveal * 1.4)
         }
     }
 }

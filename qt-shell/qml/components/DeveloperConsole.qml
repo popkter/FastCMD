@@ -4,7 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
-import PopTools.Terminal 1.0
+import FastCmd.Terminal 1.0
 import "../theme"
 
 Item {

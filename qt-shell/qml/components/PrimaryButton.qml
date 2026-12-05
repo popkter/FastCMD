@@ -18,7 +18,8 @@ Item {
     property string glassVariant: dangerStyle || successStyle || !tonal ? "tinted" : "regular"
     property bool compact: false
     property bool showHoverTips: compact
-    property int tipExpansionDirection: Qt.Vertical
+    readonly property bool labelTruncated: buttonLabel.truncated
+    property int tipExpansionDirection: Qt.Horizontal
     property bool successStyle: false
     property bool dangerStyle: false
     property bool iconSpinning: false
@@ -55,10 +56,13 @@ Item {
                             : (mouseArea.containsMouse ? _visualPalette.primaryHover : _visualPalette.primary)
     HoverTips {
         id: tip
+        objectName: "primaryButtonHoverTip"
         expansionDirection: root.tipExpansionDirection
+        cornerRadius: root.radius
+        textColor: _visualPalette.textPrimary
         hovered: root.hovered
         activationSource: root
-        available: root.showHoverTips
+        available: root.showHoverTips && (root.compact || buttonLabel.truncated)
         text: root.text
         background: Rectangle {
             id: buttonBackground

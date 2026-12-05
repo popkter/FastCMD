@@ -12,7 +12,7 @@ ColumnLayout {
     required property var controller
     required property var deviceState
     property bool explicitTarget: false
-    property bool showHoverTips: true
+    property bool showHoverTips: false
     property real maximumListHeight: 208
     property bool showProcesses: false
     readonly property string selectedSerial: deviceState.serial || ""
@@ -182,6 +182,7 @@ ColumnLayout {
             Layout.fillWidth: true
             text: root.showProcesses ? "刷新进程" : "查看设备进程"
             iconName: "refresh"
+            showHoverTips: false
             tonal: true
             enabled: !root.processListActive || !root.controller.processRefreshing
             onClicked: {
@@ -194,6 +195,7 @@ ColumnLayout {
             text: "收起"
             iconName: "expand_less"
             compact: true
+            showHoverTips: false
             tonal: true
             onClicked: root.showProcesses = false
         }

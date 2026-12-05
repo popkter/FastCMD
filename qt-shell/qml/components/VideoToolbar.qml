@@ -21,6 +21,7 @@ RowLayout {
 
     component Action: PrimaryButton {
         captionAction: root.chrome
+        tipExpansionDirection: Qt.Vertical
         Layout.preferredWidth: 32
         implicitHeight: root.chrome ? Theme.captionActionHeight : Theme.controlHeight
         Layout.preferredHeight: root.chrome ? Theme.captionActionHeight : 30
@@ -261,6 +262,7 @@ RowLayout {
     }
     HoverTips {
         id: preparationTip
+        expansionDirection: Qt.Vertical
         anchors.fill: undefined
         objectName: "videoPreviewPreparationStatus"
         property bool preparing: root.controller && root.controller.previewOptimizing

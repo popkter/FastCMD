@@ -270,6 +270,90 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastcmd-app"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "chrono",
+ "fastcmd-domain",
+ "fastcmd-infra",
+ "fastcmd-platform",
+ "parking_lot",
+ "pinyin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "fastcmd-domain"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "directories",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fastcmd-ffi"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "base64 0.22.1",
+ "fastcmd-app",
+ "fastcmd-domain",
+ "fastcmd-infra",
+ "fastcmd-platform",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "fastcmd-infra"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "fastcmd-domain",
+ "fastcmd-platform",
+ "flate2",
+ "fs2",
+ "hex",
+ "portable-pty",
+ "regex",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zip",
+]
+
+[[package]]
+name = "fastcmd-platform"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "fastcmd-domain",
+ "serde",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -898,90 +982,6 @@ name = "pinyin"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16f2611cd06a1ac239a0cea4521de9eb068a6ca110324ee00631aa68daa74fc0"
-
-[[package]]
-name = "poptools-app"
-version = "2.0.0-alpha.1"
-dependencies = [
- "chrono",
- "parking_lot",
- "pinyin",
- "poptools-domain",
- "poptools-infra",
- "poptools-platform",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "poptools-domain"
-version = "2.0.0-alpha.1"
-dependencies = [
- "directories",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "poptools-ffi"
-version = "2.0.0-alpha.1"
-dependencies = [
- "base64 0.22.1",
- "parking_lot",
- "poptools-app",
- "poptools-domain",
- "poptools-infra",
- "poptools-platform",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "poptools-infra"
-version = "2.0.0-alpha.1"
-dependencies = [
- "flate2",
- "fs2",
- "hex",
- "poptools-domain",
- "poptools-platform",
- "portable-pty",
- "regex",
- "reqwest",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "zip",
-]
-
-[[package]]
-name = "poptools-platform"
-version = "2.0.0-alpha.1"
-dependencies = [
- "poptools-domain",
- "serde",
- "thiserror 2.0.21",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "portable-pty"

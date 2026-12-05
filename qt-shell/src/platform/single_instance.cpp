@@ -13,7 +13,7 @@
 namespace {
 constexpr ULONG_PTR activationTag = 0x50544C32;
 constexpr DWORD maxPayload = 64 * 1024;
-constexpr wchar_t serverClass[] = L"PopToolsWorkbenchActivationV2";
+constexpr wchar_t serverClass[] = L"FastCmdActivationV2";
 LRESULT CALLBACK activationProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_NCCREATE) {
         const auto *create = reinterpret_cast<CREATESTRUCTW *>(lp);
@@ -40,7 +40,7 @@ SingleInstanceLock::SingleInstanceLock(const QString &lockPath, QObject *parent)
     QDir().mkpath(info.absolutePath());
     const QString canonical = QFileInfo(info.absolutePath()).canonicalFilePath();
     const QString identity = QDir(canonical.isEmpty() ? info.absolutePath() : canonical).filePath(info.fileName());
-    m_identity = QStringLiteral("PopTools-v2-") + QString::fromLatin1(
+    m_identity = QStringLiteral("FastCmd-v2-") + QString::fromLatin1(
         QCryptographicHash::hash(identity.toCaseFolded().toUtf8(), QCryptographicHash::Sha256).toHex());
 #ifndef Q_OS_WIN
     m_lock = std::make_unique<QLockFile>(info.absoluteFilePath());

@@ -1,0 +1,491 @@
+use crate::FastCmdHandle;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use fastcmd_app::{AppError, AppResult, ApplicationContainer};
+use fastcmd_domain::{
+    synchronize_parameters, ConfigRepository, ParameterDefinition, PluginKind, ThemeCatalogPort,
+    ToolSection,
+};
+use fastcmd_infra::{
+    runtime::{
+        background_process::{BackgroundProcess, OutputStream},
+        runtime_environment::{strip_verbatim_prefix, Executable},
+    },
+    storage::custom_tool_transfer::decode_custom_tool,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::{path::PathBuf, time::Duration};
+
+struct Args(Map<String, Value>);
+
+impl Args {
+    fn new(value: Value) -> AppResult<Self> {
+        match value {
+            Value::Object(map) => Ok(Self(map)),
+            _ => Err(AppError::Invalid("arguments must be a JSON object".into())),
+        }
+    }
+
+    fn take<T: DeserializeOwned>(&mut self, name: &str) -> AppResult<T> {
+        let value = self
+            .0
+            .remove(name)
+            .ok_or_else(|| AppError::Invalid(format!("missing argument: {name}")))?;
+        serde_json::from_value(value).map_err(|error| AppError::Invalid(format!("{name}: {error}")))
+    }
+
+    fn optional<T: DeserializeOwned>(&mut self, name: &str) -> AppResult<Option<T>> {
+        serde_json::from_value(self.0.remove(name).unwrap_or(Value::Null))
+            .map_err(|error| AppError::Invalid(format!("{name}: {error}")))
+    }
+}
+
+fn value<T: Serialize>(result: T) -> AppResult<Value> {
+    Ok(serde_json::to_value(result)?)
+}
+
+pub(super) fn response(result: AppResult<Value>) -> Value {
+    match result {
+        Ok(value) => json!({ "ok": value }),
+        Err(error) => {
+            let code = match &error {
+                AppError::Domain(_) => "domain",
+                AppError::Platform(_) => "platform",
+                AppError::Infra(_) => "infra",
+                AppError::Io(_) => "io",
+                AppError::Json(_) => "json",
+                AppError::Busy(_) => "busy",
+                AppError::NotFound(_) => "not_found",
+                AppError::Invalid(_) => "invalid",
+                AppError::Conflict(_) => "conflict",
+                AppError::Closed => "closed",
+            };
+            json!({ "error": { "code": code, "message": error.to_string() } })
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PlaybackSetting {
+    Playing(bool),
+    Rate(f64),
+    Volume(f64),
+    Resolution(Option<u32>),
+}
+
+pub(super) async fn dispatch(
+    handle: &FastCmdHandle,
+    method: &str,
+    args: Value,
+) -> AppResult<Value> {
+    let mut a = Args::new(args)?;
+    let c = &handle.container;
+    match method {
+        // Tools, scripts, execution and console.
+        "list_tools" => {
+            let query: Option<String> = a.optional("query")?;
+            let mode = a.optional("mode")?;
+            let section: Option<ToolSection> = a.optional("section")?;
+            let mut tools = c
+                .scripts
+                .list_tools(query.as_deref().unwrap_or_default(), mode)?;
+            if let Some(section) = section {
+                tools.retain(|tool| tool.section == section);
+            }
+            value(tools)
+        }
+        "get_tool" => value(c.scripts.resolve(&a.take::<String>("tool_id")?)?),
+        "create_custom_tool" => value(c.scripts.create(a.take("tool")?)?),
+        "update_custom_tool" => value(c.scripts.update(a.take("tool")?)?),
+        "delete_custom_tool" => value(c.scripts.delete(&a.take::<String>("tool_id")?)?),
+        "reorder_custom_tools" => value(c.scripts.reorder(a.take("ids")?)?),
+        "set_tool_sort_mode" => value(c.scripts.set_sort_mode(a.take("mode")?)?),
+        "analyze_tool_adb" => {
+            let tool = c.scripts.resolve(&a.take::<String>("tool_id")?)?;
+            value(&*c.scripts.analysis.analyze(&tool))
+        }
+        "export_script_clipboard" => value(c.scripts.share(&a.take::<String>("tool_id")?)?),
+        "import_script_clipboard" => {
+            let text: String = a.take("text")?;
+            let replace_id: Option<String> = a.optional("replace_id")?;
+            match replace_id {
+                Some(id) => {
+                    let existing = c.scripts.get(&id)?;
+                    let mut tool = decode_custom_tool(&text)?;
+                    tool.id = existing.id;
+                    tool.revision = existing.revision;
+                    value(c.scripts.update(tool)?)
+                }
+                None => value(c.scripts.import(&text)?),
+            }
+        }
+        "inspect_clipboard_import" => {
+            let tool = decode_custom_tool(&a.take::<String>("text")?)?;
+            let existing = c.tool_registry.get(&tool.id);
+            Ok(json!({
+                "tool": tool,
+                "duplicate": existing.is_some(),
+                "existing_title": existing.map(|tool| tool.title),
+            }))
+        }
+        "run_tool" => {
+            let id: String = a.take("tool_id")?;
+            value(c.execution.start_tool(&id, a.take("values")?).await?)
+        }
+        "stop_tool" => value(c.execution.stop(&a.take::<String>("tool_id")?).await),
+        "running_tools" => value(c.execution.running()),
+        "project_scrcpy_display" => {
+            let serial = a.take("serial")?;
+            let display_id = a.take("display_id")?;
+            c.execution
+                .project_scrcpy_display(serial, display_id)
+                .await?;
+            Ok(Value::Null)
+        }
+        "scrcpy_window_session" => value(c.execution.scrcpy_window_session()),
+        "stop_scrcpy_window_session" => {
+            let pid = a.take("pid")?;
+            let title: String = a.take("title")?;
+            value(c.execution.stop_scrcpy_window_session(pid, &title).await)
+        }
+        "confirm_replacement" => value(c.execution.confirm_replacement().await?),
+        "cancel_replacement" => value(c.execution.cancel_replacement().await),
+        "get_console_snapshot" => value(c.console.snapshot(&a.take::<String>("tool_id")?)),
+        "clear_console" => value(c.console.clear(&a.take::<String>("tool_id")?)),
+        "parse_parameter_templates" => {
+            let command: String = a.take("command")?;
+            let args: Vec<String> = a.optional("args")?.unwrap_or_default();
+            let existing: Vec<ParameterDefinition> = a.optional("existing")?.unwrap_or_default();
+            let templates: Vec<_> = std::iter::once(command.as_str())
+                .chain(args.iter().map(String::as_str))
+                .collect();
+            value(synchronize_parameters(&templates, &existing)?)
+        }
+
+        "save_parameter_defaults" => value(
+            c.scripts
+                .save_parameter_defaults(&a.take::<String>("tool_id")?, &a.take("values")?)?,
+        ),
+        "analyze_command_adb" => value(c.scripts.analysis.analyze_command_adb(
+            a.take("kind")?,
+            &a.take::<String>("command")?,
+            &a.optional::<Vec<String>>("args")?.unwrap_or_default(),
+            a.optional("android_device_mode")?.unwrap_or_default(),
+        )),
+        "render_parameter_template" => value(c.scripts.analysis.render_parameter_template(
+            &a.take::<String>("command")?,
+            &a.optional::<Vec<String>>("args")?.unwrap_or_default(),
+            &a.optional("values")?.unwrap_or_default(),
+        )),
+
+        // Settings, themes, plugins, Python Doctor, backup and updates.
+        "get_config" => value(c.config_repo.load()?),
+        "save_config" => value(c.config_repo.save(&a.take("config")?)?),
+        "list_themes" => value(c.theme_catalog.list_themes()?),
+        "get_theme_config" => value(
+            c.theme_catalog
+                .theme_config(&a.take::<String>("theme_id")?)?,
+        ),
+        "list_plugins" => list_plugins(c),
+        "plugin_latest_package" => {
+            let kind = a.take("kind")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.latest_package(kind)).await
+        }
+        "install_plugin" => {
+            let kind = a.take("kind")?;
+            let package = a.optional("package")?;
+            let archive: Option<PathBuf> = a.optional("archive")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.install_plugin(kind, package, archive.as_deref())).await
+        }
+        "plugin_cancel_install" => value(c.plugin_service.cancel_install(a.take("kind")?)),
+        "android_stop_services" => {
+            let service = c.plugin_service.clone();
+            blocking(move || service.stop_android_services()).await
+        }
+        "python_doctor_check" => {
+            let path: Option<PathBuf> = a.optional("path")?;
+            let source: Option<String> = a.optional("source")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.python_doctor_check(path.as_deref(), source.as_deref())).await
+        }
+        "python_install_dependencies" => {
+            let packages: Vec<String> = a.take("packages")?;
+            let service = c.plugin_service.clone();
+            blocking(move || service.python_install_dependencies(&packages)).await
+        }
+        "python_cancel_install" => value(c.plugin_service.python_cancel_install()),
+        "uninstall_plugin" => value(c.plugin_service.uninstall(a.take("kind")?)?),
+        "probe_runtime" => {
+            let kind: String = a.take("kind")?;
+            match kind.as_str() {
+                "ffmpeg" | "ffprobe" => value(probe_media_binary(handle, &kind).await?),
+                _ => {
+                    let executable: Executable = serde_json::from_value(Value::String(kind))?;
+                    value(
+                        c.runtime_env
+                            .probe(executable, &c.config_repo.load()?)
+                            .await?,
+                    )
+                }
+            }
+        }
+        "inspect_python_script" => value(
+            c.scripts
+                .analysis
+                .inspect_python_script(&a.take::<PathBuf>("path")?)?,
+        ),
+        "export_workspace_backup" => value(c.backup.export(&a.take::<PathBuf>("target")?)?),
+        "import_workspace_backup" => value(c.backup.import(&a.take::<PathBuf>("source")?)?),
+        "check_for_updates" => {
+            let prereleases = match a.optional("prereleases")? {
+                Some(value) => value,
+                None => c.config_repo.load()?.update.prerelease_updates_enabled,
+            };
+            value(
+                c.updater
+                    .check(env!("CARGO_PKG_VERSION"), prereleases)
+                    .await?,
+            )
+        }
+        "update_download" => {
+            let release = a.take("release")?;
+            let service = c.updater.clone();
+            blocking(move || {
+                service
+                    .download_release(&release)
+                    .map(strip_verbatim_prefix)
+            })
+            .await
+        }
+        "update_cancel_download" => value(c.updater.cancel_download()),
+        "update_install_and_restart" => {
+            let service = c.updater.clone();
+            blocking(move || service.install_and_restart()).await
+        }
+        "get_app_info" => Ok(json!({
+            "product_name": "FastCmd",
+            "version": env!("CARGO_PKG_VERSION"),
+            "data_dir": c.paths.data_dir(),
+            "resources_dir": handle.resources_dir,
+            "scripts_dir": c.paths.scripts_dir(),
+        })),
+        "get_user_guide" => c.user_guide(),
+
+        // Terminal groups and PTY sessions.
+        "terminal_list_tabs" => value(c.terminal.groups()),
+        "terminal_create_group" => value(
+            c.terminal
+                .create_group(a.take("title")?, a.take("color")?)?,
+        ),
+        "terminal_update_group" => value(c.terminal.update_group(
+            &a.take::<String>("group_id")?,
+            a.take("title")?,
+            a.take("color")?,
+            a.take("collapsed")?,
+        )?),
+        "terminal_reorder_group" => value(
+            c.terminal
+                .reorder_group(&a.take::<String>("group_id")?, a.take("index")?)?,
+        ),
+        "terminal_close_group" => value(c.terminal.close_group(&a.take::<String>("group_id")?)?),
+        "terminal_create_tab" => value(
+            c.terminal
+                .open_tab(&a.take::<String>("group_id")?, a.take("spec")?)?,
+        ),
+        "terminal_close_tab" => value(c.terminal.close_tab(&a.take::<String>("tab_id")?)?),
+        "terminal_activate_tab" => {
+            let id: String = a.take("tab_id")?;
+            c.terminal.activate_tab(&id)?;
+            value(c.terminal.ensure_tab_started(&id)?)
+        }
+        "terminal_rename_tab" => value(
+            c.terminal
+                .rename_tab(&a.take::<String>("tab_id")?, a.take("title")?)?,
+        ),
+        "terminal_move_tab" => value(c.terminal.move_tab(
+            &a.take::<String>("tab_id")?,
+            &a.take::<String>("group_id")?,
+            a.take("index")?,
+        )?),
+        "terminal_write_input" => value(c.terminal.write(
+            &a.take::<String>("tab_id")?,
+            a.take::<String>("data")?.as_bytes(),
+        )?),
+        "terminal_resize" => value(c.terminal.resize(
+            &a.take::<String>("tab_id")?,
+            a.take("cols")?,
+            a.take("rows")?,
+        )?),
+        "terminal_restart_tab" => value(c.terminal.restart_tab(&a.take::<String>("tab_id")?)?),
+        "terminal_resume_tabs" => value(
+            c.terminal
+                .resume_tabs()
+                .into_iter()
+                .map(|(id, error)| format!("{id}: {error}"))
+                .collect::<Vec<_>>(),
+        ),
+
+        // Preset tools and video.
+        "list_presets" => value(c.preset_registry.all()),
+        "android_list_devices" => value(c.android.list_devices(&c.config_repo.load()?).await?),
+        "android_list_displays" => value(
+            c.android
+                .list_displays(&c.config_repo.load()?, &a.take::<String>("serial")?)
+                .await?,
+        ),
+        "android_list_processes" => value(
+            c.android
+                .list_processes(&c.config_repo.load()?, &a.take::<String>("serial")?)
+                .await?,
+        ),
+        "recording_start" => value(c.recording.start(&a.take::<String>("serial")?)?),
+        "recording_stop" => value(c.recording.stop().await?),
+        "recording_export" => value(c.recording.export(&a.take::<PathBuf>("parent")?)?),
+        "recording_discard" => value(c.recording.discard()?),
+        "recording_status" => value(c.recording.status()),
+        "video_get_state" => value(c.video_preview.snapshot()),
+        "video_add_files" => value(c.video_preview.add(&a.take::<Vec<PathBuf>>("files")?)?),
+        "video_select" => value(c.video_preview.select(a.take("index")?)?),
+        "video_remove" => value(c.video_preview.remove(a.take("index")?)?),
+        "video_reorder" => value(c.video_preview.reorder(a.take("from")?, a.take("to")?)?),
+        "video_clear" => value(c.video_preview.clear()?),
+        "video_probe" => {
+            let metadata = c.video_preview.probe().await?;
+            Ok(json!({
+                "duration_secs": metadata.duration_secs,
+                "fps": metadata.fps,
+                "width": metadata.width,
+                "height": metadata.height,
+                "has_audio": metadata.has_audio,
+                "codec_name": metadata.codec_name,
+            }))
+        }
+        "video_seek" => value(c.video_preview.seek(a.take("seconds")?)?),
+        "video_scrub" => value(c.video_preview.scrub(a.take("position")?).await?),
+        "video_step" => value(c.video_preview.step(a.take("frames")?)?),
+        "video_set_playback" => {
+            match a.take("setting")? {
+                PlaybackSetting::Playing(playing) => c.video_preview.set_playing(playing),
+                PlaybackSetting::Rate(rate) => c.video_preview.set_rate(rate),
+                PlaybackSetting::Volume(volume) => c.video_preview.set_volume(volume),
+                PlaybackSetting::Resolution(height) => c.video_preview.set_resolution(height),
+            }?;
+            Ok(Value::Null)
+        }
+        "video_request_filmstrip" => {
+            let frames = c
+                .video_preview
+                .filmstrip(&a.take::<Vec<f64>>("times")?, a.take("height")?)
+                .await?;
+            value(
+                frames
+                    .into_iter()
+                    .map(|(time, png)| {
+                        json!({
+                            "time": time,
+                            "png_base64": STANDARD.encode(png),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+        "video_prepare_proxy" => value(strip_verbatim_prefix(
+            c.video_preview.build_proxy(a.take("height")?).await?,
+        )),
+
+        // Launcher state and geometry. The Qt shell owns actual windows.
+        "launcher_get_state" => value(c.launcher.state()),
+        "launcher_set_visible" => value(c.launcher.set_visible(a.take("visible")?)?),
+        "launcher_set_expanded" => value(c.launcher.set_expanded(a.take("expanded")?)?),
+        "launcher_set_pinned" => value(c.launcher.set_pinned(a.take("pinned")?)?),
+        "launcher_set_style" => value(c.launcher.set_strategy(a.take("style")?)?),
+        "launcher_open_card" => {
+            let id: String = a.take("tool_id")?;
+            c.scripts.resolve(&id)?;
+            value(c.launcher.open_card(&id)?)
+        }
+        "launcher_return_card" => value(c.launcher.return_card(&a.take::<String>("tool_id")?)?),
+        "launcher_close_card" => value(c.launcher.close_card(&a.take::<String>("tool_id")?)?),
+        "launcher_compute_geometry" => value(c.launcher.geometry(
+            a.take("area")?,
+            a.take("closed")?,
+            a.take("expanded")?,
+            a.take("ratio")?,
+        )),
+        _ => Err(AppError::NotFound(format!("RPC method: {method}"))),
+    }
+}
+
+// Blocking process and HTTP adapters must not run on the async runtime,
+// and cancellation RPCs must remain callable while an operation is active.
+async fn blocking<T: Serialize + Send + 'static>(
+    operation: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<Value> {
+    value(
+        tokio::task::spawn_blocking(operation)
+            .await
+            .map_err(std::io::Error::other)??,
+    )
+}
+
+fn list_plugins(c: &ApplicationContainer) -> AppResult<Value> {
+    let config = c.config_repo.load()?;
+    let mut plugins = Vec::new();
+    for (kind, executable) in [
+        (PluginKind::Python, Executable::Python),
+        (PluginKind::Android, Executable::Adb),
+        (PluginKind::Powershell, Executable::Powershell),
+    ] {
+        let record = c.plugin_service.record(kind)?;
+        let resolved_path = c.runtime_env.resolve(executable, &config).ok();
+        plugins.push(json!({
+            "kind": kind,
+            "record": record,
+            "available": resolved_path.is_some(),
+            "resolved_path": resolved_path,
+        }));
+    }
+    value(plugins)
+}
+
+/// Media binaries are not variants of RuntimeEnvironment::Executable. Use the
+/// existing process adapter for their standalone version probes.
+async fn probe_media_binary(handle: &FastCmdHandle, kind: &str) -> AppResult<String> {
+    let bundled = handle
+        .resources_dir
+        .join("ffmpeg")
+        .join(format!("{kind}{}", std::env::consts::EXE_SUFFIX));
+    let executable = if bundled.is_file() {
+        bundled
+    } else {
+        PathBuf::from(kind)
+    };
+    let mut command = tokio::process::Command::new(executable);
+    command.arg("-version");
+    let runner = BackgroundProcess::new(handle.container.platform.clone().process_terminator());
+    let output = parking_lot::Mutex::new(Vec::new());
+    let status = runner
+        .run(&mut command, Duration::from_secs(15), |stream, chunk| {
+            if stream == OutputStream::Stdout {
+                let mut output = output.lock();
+                let remaining = (16 * 1024usize).saturating_sub(output.len());
+                output.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+        })
+        .await?;
+    let output = output.into_inner();
+    let line = String::from_utf8_lossy(&output)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    if !status.success() || !line.starts_with(&format!("{kind} version ")) {
+        return Err(AppError::Invalid(format!(
+            "{kind} version probe failed: {status}"
+        )));
+    }
+    Ok(line)
+}

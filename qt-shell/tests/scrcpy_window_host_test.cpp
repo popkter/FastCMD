@@ -10,7 +10,7 @@
 #include <windows.h>
 
 namespace {
-constexpr auto fixtureClass = L"PopToolsScrcpyTestWindow";
+constexpr auto fixtureClass = L"FastCmdScrcpyTestWindow";
 constexpr UINT replaceWindow = WM_APP + 1;
 
 HWND createFixture(const wchar_t *title) {

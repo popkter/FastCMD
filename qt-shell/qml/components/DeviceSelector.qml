@@ -16,7 +16,7 @@ Column {
     property bool compact: false
     property bool captionAction: false
     property bool iconOnly: false
-    property bool showHoverTips: true
+    property bool showHoverTips: false
     property bool inlineMode: false
     property bool inlineExpanded: false
     property real uiScale: 1
@@ -94,6 +94,8 @@ Column {
         HoverTips {
             id: deviceTip
             objectName: "deviceSelectorHoverTip"
+            cornerRadius: root.outlined ? Theme.radiusSmall * root.uiScale
+                : root.iconOnly ? Theme.radiusSmall : root.compact ? Theme.radiusTiny : Theme.radiusSmall
             hovered: selectorMouse.containsMouse
             activationSource: selectorMouse
             available: root.showHoverTips && root.compact && !root.popupVisible
@@ -224,6 +226,7 @@ Column {
             controller: root.controller
             deviceState: root.deviceState
             explicitTarget: root.compact && root.explicitTarget
+            showHoverTips: false
             onDeviceSelected: root.closeDeviceMenu()
         }
     }

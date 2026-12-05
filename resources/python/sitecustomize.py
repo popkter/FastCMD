@@ -1,4 +1,4 @@
-"""Load PopTools' private venv into the bundled base Python process."""
+"""Load FastCmd's private venv into the bundled base Python process."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ import os
 import site
 import sys
 
-site_packages = os.environ.get("POPTOOLS_PYTHON_SITE_PACKAGES", "")
+site_packages = (
+    os.environ.get("FASTCMD_PYTHON_SITE_PACKAGES")
+    or os.environ.get("POPTOOLS_PYTHON_SITE_PACKAGES", "")
+)
 virtual_environment = os.environ.get("VIRTUAL_ENV", "")
 
 if site_packages:

@@ -13,13 +13,13 @@
 struct TerminalSession;
 
 #if defined(_WIN32)
-#  if defined(POPTOOLS_TERMINAL_LIBRARY)
-#    define POPTOOLS_TERMINAL_EXPORT __declspec(dllexport)
+#  if defined(FASTCMD_TERMINAL_LIBRARY)
+#    define FASTCMD_TERMINAL_EXPORT __declspec(dllexport)
 #  else
-#    define POPTOOLS_TERMINAL_EXPORT __declspec(dllimport)
+#    define FASTCMD_TERMINAL_EXPORT __declspec(dllimport)
 #  endif
 #else
-#  define POPTOOLS_TERMINAL_EXPORT __attribute__((visibility("default")))
+#  define FASTCMD_TERMINAL_EXPORT __attribute__((visibility("default")))
 #endif
 
 class TerminalItem : public QQuickPaintedItem
@@ -139,4 +139,4 @@ private:
     QTimer m_geometryUpdateTimer;
 };
 
-extern "C" POPTOOLS_TERMINAL_EXPORT void poptools_register_terminal_type();
+extern "C" FASTCMD_TERMINAL_EXPORT void fastcmd_register_terminal_type();

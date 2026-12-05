@@ -30,6 +30,16 @@ Item {
             return JSON.parse(loadPresetText(id, directory))
         }
 
+        function test_presetNamesAndConfigCopies() {
+            const expected = {material3: "Material", mario: "热烈", winxp: "经典", glass: "Glass"}
+            compare(ThemeConfig.defaultConfig.name, expected.material3)
+            for (const id of Object.keys(expected)) {
+                const text = loadPresetText(id)
+                compare(text, loadPresetText(id, "../../resources/themes/"), id)
+                compare(JSON.parse(text).name, expected[id], id)
+            }
+        }
+
         function test_liquidGlassTokens() {
             const text = loadPresetText("glass")
             compare(text, loadPresetText("glass", "../../resources/themes/"))
@@ -101,6 +111,50 @@ Item {
         Component {
             id: glassComponent
             Components.GlassSurface { width: 80; height: 32 }
+        }
+
+        Component {
+            id: hoverTipComponent
+            Item {
+                x: 16; y: 16; width: 80; height: 32
+                Components.HoverTips {
+                    objectName: "tooltip"
+                    text: "Full label"
+                }
+            }
+        }
+
+        function test_hoverTipVisualStyle() {
+            const host = createTemporaryObject(hoverTipComponent, harness)
+            verify(host)
+            const tip = findChild(host, "tooltip")
+            verify(tip)
+            tip.hovered = true
+            tryCompare(tip, "opened", true, 3000)
+            const bubble = findChild(tip.hostLayer, "hoverTipReveal")
+            const label = findChild(bubble, "hoverTipLabel")
+            const glass = findChild(bubble, "hoverTipGlassSurface")
+            verify(bubble && label && glass)
+            for (const style of ["material3", "glass", "mario", "winxp"]) {
+                for (const dark of [false, true]) {
+                    verify(ThemeConfig.applyTheme(style, dark, loadPreset(style)))
+                    compare(bubble.color, Theme.glassMode ? Qt.rgba(0, 0, 0, 0) : Theme.navigationHover)
+                    compare(bubble.radius, Theme.radiusSmall)
+                    compare(bubble.border.width, 0)
+                    compare(label.color, Theme.textPrimary)
+                    compare(label.font.pixelSize, Theme.fontCaption)
+                    compare(label.font.weight, Font.Medium)
+                    compare(tip.resolvedDirection, "right")
+                    compare(label.x, tip.controlBounds.width)
+                    compare(bubble.width - label.x - label.width, Theme.space12)
+                    compare(label.height, tip.controlBounds.height)
+                    compare(glass.visible, Theme.glassMode)
+                    compare(glass.variant, "clear")
+                    compare(glass.tintColor, Theme.navigationHover)
+                    compare(glass.elevated, true)
+                }
+            }
+            tip.dismiss()
         }
 
         function test_liquidGlassSurface() {

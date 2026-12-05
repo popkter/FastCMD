@@ -1105,7 +1105,7 @@ void TerminalItem::markSessionChanged(TerminalSession *session)
         update();
 }
 
-extern "C" POPTOOLS_TERMINAL_EXPORT void poptools_register_terminal_type()
+extern "C" FASTCMD_TERMINAL_EXPORT void fastcmd_register_terminal_type()
 {
-    qmlRegisterType<TerminalItem>("PopTools.Terminal", 1, 0, "TerminalView");
+    qmlRegisterType<TerminalItem>("FastCmd.Terminal", 1, 0, "TerminalView");
 }

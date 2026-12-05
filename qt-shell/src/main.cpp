@@ -34,7 +34,7 @@
 #include <shobjidl.h>
 #endif
 
-extern "C" void poptools_register_terminal_type();
+extern "C" void fastcmd_register_terminal_type();
 
 namespace {
 struct BundlePaths {
@@ -54,14 +54,15 @@ BundlePaths findBundle() {
 }
 
 QString dataDirectory() {
-    const QString overridePath = qEnvironmentVariable("POPTOOLS_DATA_DIR");
+    QString overridePath = qEnvironmentVariable("FASTCMD_DATA_DIR");
+    if (overridePath.isEmpty()) overridePath = qEnvironmentVariable("POPTOOLS_DATA_DIR");
     if (!overridePath.isEmpty()) return QDir(overridePath).absolutePath();
 #ifdef Q_OS_WIN
     const QString local = qEnvironmentVariable("LOCALAPPDATA");
-    if (!local.isEmpty()) return QDir(local).filePath(QStringLiteral("PopTools"));
+    if (!local.isEmpty()) return QDir(local).filePath(QStringLiteral("FastCmd"));
 #endif
     return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-        .filePath(QStringLiteral("PopTools"));
+        .filePath(QStringLiteral("FastCmd"));
 }
 
 QString terminalDirectory(const QStringList &args) {
@@ -79,15 +80,15 @@ int main(int argc, char *argv[]) {
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     SystemBackdropController::prepareSystemBackdrops();
 #ifdef Q_OS_WIN
-    SetCurrentProcessExplicitAppUserModelID(L"PopTools.ZhangPaopaoToolbox");
+    SetCurrentProcessExplicitAppUserModelID(L"FastCmd.Desktop");
 #endif
     QApplication app(argc, argv);
-    QCoreApplication::setOrganizationName(QStringLiteral("PopTools"));
-    QCoreApplication::setApplicationName(QStringLiteral("泡泡的工作台 · Pop’s Workbench"));
+    QCoreApplication::setOrganizationName(QStringLiteral("FastCmd"));
+    QCoreApplication::setApplicationName(QStringLiteral("FastCmd"));
     app.setFont(QFont(QStringLiteral("Microsoft YaHei UI"), 10));
     const QString terminalCwd = terminalDirectory(app.arguments());
     const QString data = dataDirectory();
-    SingleInstanceLock instance(QDir(data).filePath(QStringLiteral("poptools.lock")));
+    SingleInstanceLock instance(QDir(data).filePath(QStringLiteral("fastcmd.lock")));
     if (!instance.tryAcquire()) {
         QJsonObject payload{{QStringLiteral("action"), QStringLiteral("activate")}};
         if (!terminalCwd.isEmpty()) {
@@ -124,7 +125,7 @@ int main(int argc, char *argv[]) {
     }
     QCoreApplication::setApplicationVersion(bridge.invoke(QStringLiteral("get_app_info"))
         .object().value(QStringLiteral("version")).toString());
-    poptools_register_terminal_type();
+    fastcmd_register_terminal_type();
 
     PluginController pluginController(&bridge);
     SettingsController settingsController(&bridge, &pluginController);

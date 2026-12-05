@@ -199,7 +199,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         compact: true
                         iconOnly: content.decadeCard
-                        showHoverTips: !content.decadeCard
+                        showHoverTips: false
                         inlineMode: content.decadeCard
                         controller: dialog.deviceController
                         toolId: dialog.toolId
@@ -236,6 +236,8 @@ Item {
                         onClicked: dialog.pinned = checked
                         contentItem: Item {}
                         background: HoverTips {
+                            cornerRadius: content.standardCard ? Theme.radiusTiny / content.cardScale
+                                : content.decadeCard ? Theme.radiusSmall : Theme.radiusTiny
                             hovered: pinButton.hovered
                             available: !content.decadeCard
                             activationSource: pinButton
@@ -263,18 +265,19 @@ Item {
                         objectName: "recentToolMinimizeButton"
                         visible: !dialog.customScriptMode
                         width: 42; height: parent.height
-                        color: minimizeArea.containsMouse ? _visualPalette.surfaceContainerHigh : "transparent"
-                        MaterialIcon {
-                            anchors.centerIn: parent; icon: "remove"; iconSize: 19; color: _visualPalette.textPrimary
-                        }
+                        color: minimizeArea.containsMouse && minimizeTip.reveal === 0 ? _visualPalette.surfaceContainerHigh : "transparent"
                         MouseArea {
                             id: minimizeArea; anchors.fill: parent; hoverEnabled: true; onClicked: dialog.showMinimized()
                         }
                         HoverTips {
+                            id: minimizeTip
                             hovered: minimizeArea.containsMouse
                             activationSource: minimizeArea
                             text: "最小化"
                             background: Item {}
+                            foreground: MaterialIcon {
+                                anchors.centerIn: parent; icon: "remove"; iconSize: 19; color: _visualPalette.textPrimary
+                            }
                         }
                     }
 
@@ -291,23 +294,27 @@ Item {
                         border.width: content.decadeCard ? Theme.borderWidthThin : 0
                         border.color: LauncherStyle.decadeCardActionBorder
                         color: content.decadeCard ? (closeArea.containsMouse ? _visualPalette.primaryContainer : LauncherStyle.decadeCardActionFill)
-                            : closeArea.containsMouse ? _visualPalette.captionCloseHover : "transparent"
-                        MaterialIcon {
-                            anchors.centerIn: parent
-                            icon: "close"
-                            iconSize: content.standardCard ? 20 / content.cardScale : 19
-                            color: closeArea.containsMouse ? "white" : _visualPalette.textPrimary
-                        }
+                            : closeArea.containsMouse && closeTip.reveal === 0 ? _visualPalette.captionCloseHover : "transparent"
                         MouseArea {
                             id: closeArea; anchors.fill: parent; hoverEnabled: true
                             onClicked: dialog.closeCardAnimated()
                         }
                         HoverTips {
+                            id: closeTip
+                            cornerRadius: parent.radius
+                            pillColor: _visualPalette.captionCloseHover
+                            textColor: "white"
                             hovered: closeArea.containsMouse
                             activationSource: closeArea
                             available: !content.decadeCard
                             text: "关闭卡片"
                             background: Item {}
+                            foreground: MaterialIcon {
+                                anchors.centerIn: parent
+                                icon: "close"
+                                iconSize: content.standardCard ? 20 / content.cardScale : 19
+                                color: closeArea.containsMouse || closeTip.reveal > 0 ? "white" : _visualPalette.textPrimary
+                            }
                         }
                         activeFocusOnTab: true
                         Accessible.role: Accessible.Button

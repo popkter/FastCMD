@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/poptools-domain",
-  "crates/poptools-platform",
-  "crates/poptools-infra",
-  "crates/poptools-app",
-  "crates/poptools-ffi",
+  "crates/fastcmd-domain",
+  "crates/fastcmd-platform",
+  "crates/fastcmd-infra",
+  "crates/fastcmd-app",
+  "crates/fastcmd-ffi",
 ]
 
 [workspace.package]
@@ -13,13 +13,13 @@ version = "2.0.0-alpha.1"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"
-authors = ["Pop's Workbench Contributors"]
+authors = ["FastCmd Contributors"]
 
 [workspace.dependencies]
-poptools-domain = { path = "crates/poptools-domain" }
-poptools-platform = { path = "crates/poptools-platform" }
-poptools-infra = { path = "crates/poptools-infra" }
-poptools-app = { path = "crates/poptools-app" }
+fastcmd-domain = { path = "crates/fastcmd-domain" }
+fastcmd-platform = { path = "crates/fastcmd-platform" }
+fastcmd-infra = { path = "crates/fastcmd-infra" }
+fastcmd-app = { path = "crates/fastcmd-app" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -86,4 +86,4 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 - `trayController`
 - `updateController`
 - `floatingController`
-- Register native terminal type via `extern "C" void poptools_register_terminal_type();` BEFORE `engine.load(...)`!
+- Register native terminal type via `extern "C" void fastcmd_register_terminal_type();` BEFORE `engine.load(...)`!

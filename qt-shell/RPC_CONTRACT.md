@@ -1,13 +1,13 @@
-# PopTools FFI JSON RPC Contract (Frozen for Parallel Codex Implementation)
+# FastCmd FFI JSON RPC Contract
 
-All C++ controllers call `RustBridge::invoke(method, argsJson)` (or `invokeAsync(...)`), which calls `poptools_invoke(handle, method, args_json)` in `crates/poptools-ffi`.
+All C++ controllers call `RustBridge::invoke(method, argsJson)` (or `invokeAsync(...)`), which calls `fastcmd_invoke(handle, method, args_json)` in `crates/fastcmd-ffi`.
 
-Response format from `poptools_invoke`:
+Response format from `fastcmd_invoke`:
 - Success: `{"ok": <json>}`
 - Failure: `{"error": {"code": "<domain|platform|infra|io|json|busy|not_found|invalid|conflict|closed|unknown>", "message": "<utf8>"}}`
 
-Push event callback format (`PopToolsEventCallback` -> `RustBridge::appEventReceived(type, payload)`):
-Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", rename_all = "snake_case")]`):
+Push event callback format (`FastCmdEventCallback` -> `RustBridge::appEventReceived(type, payload)`):
+Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", rename_all = "snake_case")]`):
 - `console_delta`: `{ tool_id, reset, trimmed_count, appended: [{ seq, stream, text }] }`
 - `execution_state_changed`: `{ tool_id, running, exit_code, status }`
 - `execution_capacity_requested`: `{ requested_tool_id, victim_tool_id, victim_title }`
@@ -46,7 +46,7 @@ Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", re
 - `get_console_snapshot`: `{ "tool_id": string }` -> `ConsoleLine[]`
 - `clear_console`: `{ "tool_id": string }` -> `ConsoleDelta`
 - `parse_parameter_templates`: `{ "command": string, "args"?: string[], "existing"?: ParameterDefinition[] }` -> `ParameterDefinition[]`
-- `save_parameter_defaults`: `{ "tool_id": string, "values": object }` -> `ToolDefinition` (rewrites embedded template defaults via `poptools_domain::rewrite_parameter_defaults` and persists updated custom tool)
+- `save_parameter_defaults`: `{ "tool_id": string, "values": object }` -> `ToolDefinition` (rewrites embedded template defaults via `fastcmd_domain::rewrite_parameter_defaults` and persists updated custom tool)
 - `analyze_command_adb`: `{ "kind": string, "command": string, "args"?: string[], "android_device_mode"?: string }` -> `{ "uses_adb": bool, "needs_device": bool, "explicit_target": bool }` (live static ADB analysis for unsaved command drafts in CommandEditorDialog)
 - `render_parameter_template`: `{ "command": string, "args"?: string[], "values"?: object }` -> `{ "parameters": ParameterDefinition[], "result": string, "error": string|null }` (interactive Help guide parameter template preview)
 
@@ -109,7 +109,7 @@ Matches `poptools_app::AppEvent` (`#[serde(tag = "type", content = "payload", re
 - `video_clear`: `{}` -> `null`
 - `video_probe`: `{}` -> `VideoMetadata`
 - `video_seek`: `{ "seconds": number }` -> `null`
-- `video_scrub`: `{ "position": number }` -> `string` (frame_id for `poptools_video_get_frame`)
+- `video_scrub`: `{ "position": number }` -> `string` (frame_id for `fastcmd_video_get_frame`)
 - `video_step`: `{ "frames": number }` -> `null`
 - `video_set_playback`: `{ "setting": {"playing": bool} | {"rate": number} | {"volume": number} | {"resolution": number|null} }` -> `null`
 - `video_request_filmstrip`: `{ "times": number[], "height": number }` -> `[{ "time": number, "png_base64": string }]`

@@ -1,4 +1,4 @@
-# 泡泡的工作台 · Pop’s Workbench v2
+# FastCmd
 
 **当前版本：`2.0.0-alpha.1`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：Windows 10/11 x64（主支持） / macOS 12+**
 
@@ -8,11 +8,11 @@
 
 ## 一、应用定位
 
-**泡泡的工作台（Pop’s Workbench v2）** 是一款面向开发、测试与日常效率场景的本地桌面工作台，将**多标签交互终端**、**参数化自定义脚本**、**Android 投屏与联合录制**、**帧级视频预览**与**调色盘取色**整合于同一原生桌面应用中。
+**FastCmd** 是一款面向开发、测试与日常效率场景的本地**脚本与命令管理工具**，将**参数化自定义脚本**、**多标签交互终端**、**后台悬浮快速启动器**以及**Android 投屏/联合录制、帧级视频预览、调色盘**整合于同一原生桌面应用中。
 
-相较 V1（Python + PySide6），V2 使用 **Rust 5-Crate 严格分层核心 + Qt 6 C++20/QML 原生壳层** 全面重写：主程序本体**零 Python 运行时依赖**，兼顾原生启动与渲染性能、内存边界安全、帧级视频步进以及类 IDE 的脚本编辑体验，同时**完整兼容 V1 本地数据目录与自定义脚本格式**。
+相较 V1（旧名 *泡泡的工作台 / Pop’s Workbench*，Python + PySide6），V2 正式更名为 **FastCmd** 并以 **Rust 5-Crate 严格分层核心 + Qt 6 C++20/QML 原生壳层** 全面重写：主程序本体**零 Python 运行时依赖**，兼顾原生启动与渲染性能、帧级视频步进与类 IDE 脚本编辑体验，并在首次启动时**自动兼容迁移旧 `%LOCALAPPDATA%\PopTools` 配置与自定义脚本**。
 
-**核心工作流：终端验证命令 → 一键转为参数化脚本 → 表单/悬浮窗快捷运行 → 预设工具辅助排障与多媒体检查。**
+**核心工作流：终端验证命令 → 一键转为参数化脚本 → 表单/悬浮窗秒跑 → 内置工具辅助排障与多媒体检查。**
 
 ---
 
@@ -69,7 +69,7 @@ Write-Host "环境=${env} 已下发"
   - 全部 10 类控件及非自定义 `Override` 工具均支持「设为默认值」（脏值高亮提示 + Toast 反馈）。
 
 #### 轻量 IDE 脚本编辑器（`ScriptCodeEditor` + C++ `QSyntaxHighlighter`）
-- **原生语法高亮**：覆盖 PowerShell / Python / Bash / Batch 词法，叠加 PopTools `Var`/`pVal` 与 `${...}` 占位符专属高亮；非法占位符或未知 `@类型` 实时标红波浪下划线，零侵入纯文本与撤销栈。
+- **原生语法高亮**：覆盖 PowerShell / Python / Bash / Batch 词法，叠加 FastCmd `Var`/`pVal` 与 `${...}` 占位符专属高亮；非法占位符或未知 `@类型` 实时标红波浪下划线，零侵入纯文本与撤销栈。
 - **实时模板预览与快捷插入**：300ms 防抖展示识别出的参数芯片及可折叠的渲染命令预览；点击预览芯片一键跳转并选中对应占位符；点击「+ 插入参数」在光标处插入 11 种模板，若当前有选区则自动将选区包装为默认值（亦支持右键「提取选中内容为参数」）。
 - **完整编辑体验**：行号槽（自动换行/横向滚动均精确对齐）、当前行高亮、底部状态栏（行/列/选区字数/总行数）、自动换行实时切换、字号缩放、查找替换条、全屏专注模式、未保存退出二次确认。
 - **外部编辑器联动**：一键在 VS Code（或系统默认编辑器）中打开对应后缀临时文件（`.ps1`/`.py`/`.sh`/`.bat`），基于目录+文件双监听（兼容原子重命名保存）+ 150ms 防抖自动回填。
@@ -118,8 +118,10 @@ Write-Host "环境=${env} 已下发"
 
 ### 3. 外观与主题
 
-- **主主题风格**：默认 **Material 3**（支持浅色 / 深色 / 跟随系统，并可叠加 **Glass 液态玻璃材质**）、**马里奥（Mario）**、**Windows XP**。
-- **自定义主题扩展**：支持通过 `%LOCALAPPDATA%\PopTools\themes\` 扩展 JSON 主题配置，校验失败时安全回退至 `material3`。
+- **主主题风格**：**Material**（默认主题，支持浅色 / 深色 / 跟随系统，并可开启无闪烁的 **Glass 液态玻璃** 效果）、**热烈**（仅浅色模式）、**经典**（仅浅色模式）。切换至「热烈」或「经典」时，主题模式与液态玻璃开关保留显示并置灰不可调节。
+- **主题 Token 架构**：基于 Material 3 设计规范，由 `ThemeConfig` 原子快照管理主题配置，`Theme` 统一提供语义颜色与 Material 3 圆角规范 Token。
+- **统一工具提示**：与导航栏一致的原位圆角胶囊展开样式（含 Glass 材质与动效），根据视口空间自动选择右、左、下、上四向展开，保持原控件内容位置不变，仅用于纯图标控件、实际被截断的文本或快捷键等额外信息，避免重复提示完整可见的标签。
+- **自定义主题扩展**：支持通过 `%LOCALAPPDATA%\FastCmd\themes\` 扩展 JSON 主题配置，校验失败时安全回退至 `material3`。
 
 ---
 
@@ -128,14 +130,14 @@ Write-Host "环境=${env} 已下发"
 V2 采用严格的依赖有向无环图（DAG），由 Cargo Workspace 与架构适应度测试（`architecture_rules.rs`）共同保障：
 
 ```text
-PopToolProjectV2/
+FastCmd/
 ├── Cargo.toml                     # Rust Workspace 根配置 (Edition 2021, MSRV 1.80)
 ├── crates/
-│   ├── poptools-domain/           # 纯领域层：模型、v1->v2 迁移、参数模板/ADB/并发策略、端口 Trait（零 OS/运行时依赖）
-│   ├── poptools-platform/         # 平台抽象：Win32/macOS 窗口边框、毛玻璃、前台钩子、进程树终止、悬浮窗几何
-│   ├── poptools-infra/            # 基础设施：原子 JSON 存储、安全解压/校验、插件与运行环境、PTY、ADB/scrcpy、FFmpeg、更新器
-│   ├── poptools-app/              # 应用服务：ApplicationContainer、4 阶段生命周期、资源占用协调、O(Δ) 控制台缓冲、各业务服务
-│   └── poptools-ffi/              # C-ABI 动态库 (poptools_ffi.dll)：托管 Tokio 运行时，暴露 93 个 JSON RPC 命令与异步事件流
+│   ├── fastcmd-domain/            # 纯领域层：模型、v1->v2 迁移、参数模板/ADB/并发策略、端口 Trait（零 OS/运行时依赖）
+│   ├── fastcmd-platform/          # 平台抽象：Win32/macOS 窗口边框、毛玻璃、前台钩子、进程树终止、悬浮窗几何
+│   ├── fastcmd-infra/             # 基础设施：原子 JSON 存储、旧数据自动迁移、安全解压/校验、插件与运行环境、PTY、ADB/scrcpy、FFmpeg、更新器
+│   ├── fastcmd-app/               # 应用服务：ApplicationContainer、4 阶段生命周期、资源占用协调、O(Δ) 控制台缓冲、各业务服务
+│   └── fastcmd-ffi/               # C-ABI 动态库 (fastcmd_ffi.dll)：托管 Tokio 运行时，暴露 93 个 JSON RPC 命令与异步事件流
 ├── qt-shell/
 │   ├── CMakeLists.txt             # Qt 6 C++20 / Ninja 构建与 CTest 测试配置
 │   ├── src/                       # main.cpp、RustBridge、12 个 C++ 控制器与 5 个平台适配器
@@ -144,7 +146,7 @@ PopToolProjectV2/
 │   └── tests/                     # C++ 单元测试 + Qt Quick (qmltestrunner) 组件交互测试
 ├── resources/                     # 图标、Material Icons 字体、内置工具/帮助 JSON、主题 JSON、可选离线插件种子
 ├── docs/ARCHITECTURE.md           # 详细系统架构与子系统契约
-└── dist/PopToolsWorkbench-Qt/     # Windows 便携独立发布包（泡泡的工作台.exe）
+└── dist/FastCmd/                  # Windows 便携独立发布包（FastCmd.exe）
 ```
 
 ### 调用链路
@@ -154,9 +156,9 @@ QML Views (qt-shell/qml)
    │  Q_PROPERTY / Q_INVOKABLE / Signals
    ▼
 C++ Controllers & RustBridge (qt-shell/src)
-   │  C ABI (poptools_ffi.h · 93 RPCs + Event Push + Frame Buffer)
+   │  C ABI (fastcmd_ffi.h · 93 RPCs + Event Push + Frame Buffer)
    ▼
-poptools-ffi ──► poptools-app ──► poptools-infra ──► poptools-platform ──► poptools-domain
+fastcmd-ffi ──► fastcmd-app ──► fastcmd-infra ──► fastcmd-platform ──► fastcmd-domain
 ```
 
 ---
@@ -173,15 +175,15 @@ poptools-ffi ──► poptools-app ──► poptools-infra ──► poptools-
 在 x64 Visual Studio 开发者命令行（或先执行 `vcvars64.bat`）中运行，并将 `$env:QTDIR` 指向 Qt SDK 路径（例如 `...\6.10.3\msvc2022_64`）：
 
 ```powershell
-# 1. 编译 Rust C-ABI 动态库 (target/release/poptools_ffi.dll)
-cargo build --release --locked -p poptools-ffi
+# 1. 编译 Rust C-ABI 动态库 (target/release/fastcmd_ffi.dll)
+cargo build --release --locked -p fastcmd-ffi
 
-# 2. 配置并编译 Qt 6 桌面壳层 (qt-shell/build/poptools_workbench.exe)
+# 2. 配置并编译 Qt 6 桌面壳层 (qt-shell/build/fastcmd.exe)
 cmake -S qt-shell -B qt-shell/build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:QTDIR"
-cmake --build qt-shell/build --target poptools_workbench
+cmake --build qt-shell/build --target fastcmd
 ```
 
-> 便携发布包（`dist/PopToolsWorkbench-Qt/泡泡的工作台.exe`）仅需将 `poptools_workbench.exe`、`poptools_ffi.dll`、`qt-shell/qml/`、`resources/` 与 Qt 6 运行库放置于同一目录即可独立运行。
+> 便携发布包（`dist/FastCmd/FastCmd.exe`）仅需将 `fastcmd.exe`、`fastcmd_ffi.dll`、`qt-shell/qml/`、`resources/` 与 Qt 6 运行库放置于同一目录即可独立运行。
 
 ### 2. 运行质量门禁与自动化测试
 
@@ -198,19 +200,20 @@ ctest --test-dir qt-shell/build --output-on-failure
 核心测试套件包括：
 - **Rust Workspace**：领域策略、原子存储与迁移、PTY/OSC 7、执行器与脱敏、架构分层规则（`architecture_rules`）、FFI 冒烟测试。
 - **Qt C++**：`script_editor_test`（4 语言语法高亮/模板错误检测/外部编辑器监听）、`scrcpy_window_host_test`、`controller_parity_test`（终端/脚本/设置与插件/视频/预设/悬浮窗/更新端到端联调）。
-- **Qt Quick (`qmltestrunner`)**：`tst_terminal_tab_close`、`tst_parity_components`（涵盖鼠标拖选、脚本编辑器快捷键、查找替换、自动换行、参数默认值、必填校验、视频时间轴与缩放等 32 项交互用例）。
+- **Qt Quick (`qmltestrunner`)**：`tst_terminal_tab_close`、`tst_parity_components`（涵盖鼠标拖选、脚本编辑器快捷键、查找替换、自动换行、参数默认值、必填校验、视频时间轴与缩放、设备选择器等交互用例）、`tst_theme_tokens`（主题 Token、预设配置一致性与 Glass 原子切换）。
 
 ---
 
-## 六、数据目录与 V1 兼容性
+## 六、数据目录与 V1 自动迁移
 
-V2 沿用与 V1 完全一致的本机数据路径，现有配置与自定义脚本可直接继承（首次加载自动备份并平滑迁移 `config.json`）：
+FastCmd 使用独立的本机数据目录，并在首次启动时自动无损拷贝迁移旧 V1（`PopTools`）数据：
 
 ```text
-Windows: %LOCALAPPDATA%\PopTools
-macOS:   ~/Library/Application Support/PopTools
+Windows: %LOCALAPPDATA%\FastCmd
+macOS:   ~/Library/Application Support/FastCmd
 ```
 
-- 损坏的配置或单条非法脚本文件会自动隔离备份，不会导致应用无法启动。
-- 若使用自定义目录进行隔离测试，可设置环境变量 `POPTOOLS_DATA_DIR`。
+- **首次启动自动迁移**：当 `FastCmd` 目录尚未初始化且同级存在旧 `PopTools` 目录时，自动将 `config.json`、`video-preview.json`、`tools/`、`scripts/`、`themes/`、`backups/` 无损复制到 `FastCmd` 并写入 `.migrated_from_poptools` 标记，同时自动完成 `config.json` v1→v2 迁移；原 `PopTools` 目录保持不动，可与 V1 安全共存。
+- **脚本环境变量与分享双兼容**：脚本运行时同时注入 `FASTCMD_*` 与旧 `POPTOOLS_*` 环境变量；剪贴板导入同时支持新格式 `fastcmd.custom-script` 与旧格式 `poptools.custom-script`。
+- **目录覆盖与容错**：可通过环境变量 `FASTCMD_DATA_DIR`（兼容 `POPTOOLS_DATA_DIR`）指定隔离数据目录；损坏的配置或单条非法脚本文件会自动隔离备份。
 - 关闭主窗口默认最小化至系统托盘，完全退出请通过托盘菜单选择「退出」。

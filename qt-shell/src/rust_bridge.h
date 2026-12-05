@@ -12,7 +12,7 @@
 #include <functional>
 #include <shared_mutex>
 
-#include "poptools_ffi.h"
+#include "fastcmd_ffi.h"
 
 struct RustResult {
     bool ok = false;
@@ -58,5 +58,5 @@ private:
     static void handleEventCallback(void *userData, const char *eventJson);
     mutable std::shared_mutex m_handleMutex;
     std::atomic<bool> m_shuttingDown{false};
-    PopToolsHandle *m_handle = nullptr;
+    FastCmdHandle *m_handle = nullptr;
 };
