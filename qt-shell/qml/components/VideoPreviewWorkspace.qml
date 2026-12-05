@@ -14,6 +14,8 @@ Item {
     property bool shortcutsEnabled: true
     property bool captureBusy: false
     property bool viewportReported: false
+    readonly property bool playbackShortcutsEnabled: visible && shortcutsEnabled
+        && controller !== null && controller.loaded && !videoTimeline.editingTimecode
     readonly property real previewDevicePixelRatio: Screen.devicePixelRatio
     function reportPreviewActivity() {
         if (controller && typeof controller.setPreviewActive === "function")
@@ -92,7 +94,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 100
-            color: "#101217"
+            color: _visualPalette.videoSurface
             radius: Theme.radiusSmall
             clip: true
             property real zoomFactor: 1
@@ -137,12 +139,12 @@ Item {
                 spacing: 12
                 MaterialIcon {
                     Layout.alignment: Qt.AlignHCenter
-                    icon: "video_library"; iconSize: 40; color: "#CCD3DD"
+                    icon: "video_library"; iconSize: 40; color: _visualPalette.videoForeground
                 }
                 Text {
                     Layout.fillWidth: true
                     text: root.controller && root.controller.busy ? "正在打开视频…" : "拖入视频，或点击文件夹图标打开"
-                    color: "#CCD3DD"
+                    color: _visualPalette.videoForeground
                     font.pixelSize: Theme.fontBody
                     wrapMode: Text.WordWrap
                     horizontalAlignment: Text.AlignHCenter
@@ -228,6 +230,7 @@ Item {
             wrapMode: Text.WordWrap
         }
         VideoTimeline {
+            id: videoTimeline
             objectName: "videoTimeline"
             Layout.fillWidth: true
             controller: root.controller
@@ -443,22 +446,74 @@ Item {
     }
     Shortcut {
         sequence: "Space"
-        enabled: root.visible && root.shortcutsEnabled && root.controller && root.controller.loaded
+        enabled: root.playbackShortcutsEnabled
         onActivated: root.controller.togglePlayback()
     }
     Shortcut {
         sequence: "Left"
-        enabled: root.visible && root.shortcutsEnabled && root.controller && root.controller.loaded
+        autoRepeat: true
+        enabled: root.playbackShortcutsEnabled
         onActivated: root.controller.step(-1)
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.visible && root.shortcutsEnabled && root.controller && root.controller.loaded
+        autoRepeat: true
+        enabled: root.playbackShortcutsEnabled
         onActivated: root.controller.step(1)
+    }
+    Shortcut {
+        sequence: "Shift+Left"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.step(-5)
+    }
+    Shortcut {
+        sequence: "Shift+Right"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.step(5)
+    }
+    Shortcut {
+        sequence: "Home"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.seek(0)
+    }
+    Shortcut {
+        sequence: "End"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.seek(root.controller.duration)
+    }
+    Shortcut {
+        sequence: "Shift+Z"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.fit()
+    }
+    Shortcut {
+        sequence: "Ctrl+C"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.captureViewport()
+    }
+    Shortcut {
+        sequence: "K"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.togglePlayback()
+    }
+    Shortcut {
+        sequence: "L"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: {
+            if (!root.controller.playing) root.controller.play()
+            else root.controller.setRate(root.controller.rate < 1 ? 1
+                : root.controller.rate < 1.5 ? 1.5 : 2)
+        }
+    }
+    Shortcut {
+        sequence: "J"
+        enabled: root.playbackShortcutsEnabled
+        onActivated: root.controller.step(-15)
     }
     Shortcut {
         sequence: "Ctrl+O"
         enabled: root.visible && root.shortcutsEnabled && root.controller !== null
+            && !videoTimeline.editingTimecode
         onActivated: root.controller.chooseFiles()
     }
 }

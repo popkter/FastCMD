@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtTest
 import "../qml/components"
+import "../qml/theme"
 
 Item {
     id: harness
@@ -23,6 +24,19 @@ Item {
         property bool loaded: true
         property bool busy: false
         property bool playing: false
+        property real duration: 60
+        property real position: 0
+        property real nominalFps: 30
+        property bool detailed: true
+        property var thumbnails: []
+        property real previewTarget: 0
+        property real previewTime: 0
+        property string previewSource: ""
+        property bool previewBusy: false
+        signal changed()
+        signal fitRequested()
+        signal zoomRequested(real factor)
+        onPlayingChanged: changed()
         property real rate: 1
         property real volume: 1
         property int resolution: 0
@@ -30,9 +44,14 @@ Item {
         property var playlist: []
         property bool listVisible: false
         property string fileName: "fixture.mp4"
+        property string frameSource: ""
+        property string message: ""
         property bool previewOptimizing: false
         property bool previewReady: true
         property int lastStep: 0
+        property int stepCalls: 0
+        property int scrubCalls: 0
+        property real lastSeek: -1
         property int openCalls: 0
         property var androidDevices: [{serial: "fixture-1", model: "Test_Device"}, {serial: "fixture-2", model: "Other_Device"}]
         property bool androidDeviceRefreshing: false
@@ -60,8 +79,20 @@ Item {
             pythonRuntimeBusy = false
         }
         function chooseFiles() { ++openCalls }
-        function step(direction) { lastStep = direction }
+        function step(direction) { lastStep = direction; ++stepCalls }
+        function seek(target) { lastSeek = target; position = target }
+        function beginScrub() {}
+        function scrub(target) { ++scrubCalls; position = target }
+        function endScrub(target) { position = target }
+        function fit() { fitRequested() }
+        function zoom(factor) { zoomRequested(factor) }
+        function requestThumbnails(start, end, scale) {}
+        function requestPreview(time) { previewTarget = time }
+        function clearPreview() {}
         function togglePlayback() { playing = !playing }
+        function play() { playing = true }
+        function pause() { playing = false }
+        function closeList() { listVisible = false }
         function setRate(value) { rate = value }
         function setResolution(value) { resolution = value }
         function toggleList() { listVisible = !listVisible }
@@ -88,8 +119,61 @@ Item {
         VideoToolbar { width: 850; height: 48 }
     }
     Component {
+        id: timelineComponent
+        VideoTimeline { width: 600 }
+    }
+    Component {
+        id: signalSpyComponent
+        SignalSpy {}
+    }
+    Component {
+        id: videoWorkspaceComponent
+        VideoPreviewWorkspace { width: 850; height: 600 }
+    }
+    Component {
         id: pickerComponent
         AndroidDevicePicker { width: 400 }
+    }
+    QtObject {
+        id: settingsBackend
+        property string themeMode: "system"
+        property string themeStyle: "material3"
+        property var themeStyles: [
+            {id: "material3", name: "Material 3"}, {id: "glass", name: "Glass"},
+            {id: "mario", name: "Mario"}, {id: "winxp", name: "Windows XP"}
+        ]
+        property var savedThemeStyles: []
+        property var savedThemeModes: []
+        property bool floatingLauncherEnabled: true
+        property string floatingLauncherStyle: "default"
+        property string configurationDirectory: "fixture-config"
+        property string configurationStatus: ""
+        property var pluginManager: null
+        property var runtimePlugins: []
+        property string appVersion: "test"
+        property string appInfoUrl: "https://example.invalid"
+        function saveThemeStyle(style) {
+            savedThemeStyles = savedThemeStyles.concat([style])
+            themeStyle = style
+            return true
+        }
+        function saveThemeMode(mode) {
+            savedThemeModes = savedThemeModes.concat([mode])
+            themeMode = mode
+            return true
+        }
+    }
+    QtObject {
+        id: updateBackend
+        property string updateCheckFrequency: "weekly"
+        property bool canChangeUpdateChannel: true
+        property bool prereleaseUpdatesEnabled: false
+        property string state: "idle"
+        property string status: ""
+    }
+    Component {
+        id: settingsComponent
+        SettingsPage { width: 440; height: harness.height }
     }
 
     TestCase {
@@ -119,7 +203,14 @@ Item {
             backend.pythonDependencyInstalling = false
             backend.pythonRuntimeBusy = false
             backend.playing = false
+            backend.duration = 60
+            backend.fileName = "fixture.mp4"
+            backend.thumbnails = []
+            backend.position = 0
             backend.lastStep = 0
+            backend.stepCalls = 0
+            backend.scrubCalls = 0
+            backend.lastSeek = -1
             backend.rate = 1
             backend.resolution = 0
             backend.selectedSerial = ""
@@ -138,6 +229,120 @@ Item {
             click(byText(field.item, "设为默认值"))
             compare(backend.savedDefaults.message, "saved from form")
             compare(field.parameterValues.message, "saved from form")
+        }
+        function test_themeStyleSelection() {
+            settingsBackend.themeStyle = "material3"
+            settingsBackend.themeMode = "system"
+            settingsBackend.savedThemeStyles = []
+            settingsBackend.savedThemeModes = []
+            const page = createTemporaryObject(settingsComponent, harness, {
+                controller: settingsBackend, updateBackend: updateBackend
+            })
+            verify(page)
+            waitForRendering(page)
+            for (const id of ["material3", "mario", "winxp"]) {
+                const choice = findChild(page, "themeStyleChoice_" + id)
+                verify(choice)
+                verify(choice.width >= choice.implicitWidth)
+            }
+            verify(!findChild(page, "themeStyleChoice_glass"))
+            const material = findChild(page, "themeStyleChoice_material3")
+            const mario = findChild(page, "themeStyleChoice_mario")
+            const winxp = findChild(page, "themeStyleChoice_winxp")
+            const modeRow = findChild(page, "themeModeRow")
+            const light = findChild(page, "themeChoice_light")
+            const dark = findChild(page, "themeChoice_dark")
+            const system = findChild(page, "themeChoice_system")
+            const glassToggle = findChild(page, "glassMaterialToggle")
+            const toggleControl = findChild(page, "glassMaterialToggleControl")
+            verify(material.chosen)
+            verify(modeRow.visible)
+            verify(modeRow.enabled)
+            verify(glassToggle.visible)
+            verify(glassToggle.enabled)
+            verify(!glassToggle.checked)
+            verify(system.chosen)
+            click(toggleControl)
+            compare(settingsBackend.savedThemeStyles, ["glass"])
+            verify(material.chosen)
+            verify(glassToggle.checked)
+            verify(modeRow.visible)
+            verify(modeRow.enabled)
+            click(material)
+            compare(settingsBackend.savedThemeStyles, ["glass"])
+            click(toggleControl)
+            compare(settingsBackend.savedThemeStyles, ["glass", "material3"])
+            verify(material.chosen)
+            verify(!glassToggle.checked)
+            const expectedStyles = ["glass", "material3"]
+            for (const choice of [mario, winxp]) {
+                click(choice)
+                expectedStyles.push(choice === mario ? "mario" : "winxp")
+                compare(settingsBackend.savedThemeStyles, expectedStyles)
+                compare(choice.color, Theme.primaryContainer)
+                verify(choice.chosen)
+                verify(modeRow.visible)
+                verify(!modeRow.enabled)
+                compare(modeRow.opacity, 0.48)
+                verify(glassToggle.visible)
+                verify(!glassToggle.enabled)
+                compare(glassToggle.opacity, 0.48)
+                verify(!glassToggle.checked)
+                verify(!toggleControl.enabled)
+                compare(glassToggle.description, "仅默认（Material）主题支持液态玻璃效果")
+                verify(light.chosen)
+                verify(!dark.chosen)
+                verify(!system.chosen)
+                for (const button of [light, dark, system]) {
+                    verify(!button.enabled)
+                    compare(button.border.color, Theme.outline)
+                    compare(button.foregroundColor, Theme.textSecondary)
+                }
+                compare(light.color, Theme.surfaceContainerHigh)
+                compare(dark.color.a, 0)
+                compare(system.color.a, 0)
+                waitForRendering(page)
+                mouseClick(dark, dark.width / 2, dark.height / 2)
+                mouseClick(glassToggle, glassToggle.width / 2, glassToggle.height / 2)
+                mouseClick(toggleControl, toggleControl.width / 2, toggleControl.height / 2)
+                compare(settingsBackend.savedThemeModes, [])
+                compare(settingsBackend.savedThemeStyles, expectedStyles)
+                compare(settingsBackend.themeMode, "system")
+                verify(!glassToggle.checked)
+            }
+            // The catalog is the source of truth, not a hard-coded list.
+            const builtins = settingsBackend.themeStyles
+            settingsBackend.themeStyles = builtins.concat([{id: "custom", name: "My theme"}])
+            const custom = findChild(page, "themeStyleChoice_custom")
+            verify(custom)
+            compare(custom.text, "My theme")
+            compare(custom.iconName, "style")
+            tryVerify(() => custom.width >= custom.implicitWidth)
+            waitForRendering(page)
+            click(custom)
+            compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom"])
+            const styleRow = findChild(page, "themeChoiceRow")
+            verify(styleRow)
+            compare(styleRow.description, "当前主题仅支持浅色模式，不支持深色模式与液态玻璃效果")
+            click(findChild(page, "themeStyleChoice_material3"))
+            compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom", "material3"])
+            verify(modeRow.visible)
+            verify(modeRow.enabled)
+            verify(glassToggle.visible)
+            verify(glassToggle.enabled)
+            verify(toggleControl.enabled)
+            verify(system.chosen)
+            click(dark)
+            compare(settingsBackend.savedThemeModes, ["dark"])
+            verify(dark.chosen)
+            click(toggleControl)
+            compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom", "material3", "glass"])
+            verify(glassToggle.checked)
+            compare(styleRow.description, "")
+            compare(glassToggle.description, "由 Windows 系统合成器模糊桌面和后方窗口，无需抓帧")
+            page.glassCaptureError = "fixture backdrop error"
+            compare(glassToggle.description, page.glassCaptureError)
+            settingsBackend.themeStyles = builtins
         }
         function test_guidePreview() {
             const guide = createTemporaryObject(guideComponent, harness, {controller: backend})
@@ -182,6 +387,236 @@ Item {
             resolution.currentIndex = 1
             resolution.activated(1)
             compare(backend.resolution, 240)
+        }
+        function test_videoTimelinePlayheadVisibility() {
+            const timeline = createTemporaryObject(timelineComponent, harness, {controller: backend})
+            verify(timeline)
+            const track = findChild(timeline, "videoTimelineTrack")
+            const playhead = findChild(timeline, "videoTimelinePlayhead")
+            verify(track)
+            verify(playhead)
+            waitForRendering(timeline)
+            verify(track.width > 0)
+            timeline.pixelsPerSecond = track.width / 2.4
+            timeline.followPlayback = false
+            compare(timeline.viewStart, 0)
+
+            backend.position = 2.943
+            verify(timeline.viewStart > 0)
+            verify(playhead.x >= 7 && playhead.x <= track.width - 7)
+            const forwardStart = timeline.viewStart
+
+            backend.position = 1.5
+            verify(timeline.viewStart < forwardStart)
+            verify(playhead.x >= 7 && playhead.x <= track.width - 7)
+
+            // Pan before the anchor exits the viewport so its handle is not clipped.
+            timeline.pan(10)
+            backend.position = timeline.viewStart + timeline.viewSpan - 1 / timeline.pixelsPerSecond
+            verify(timeline.viewStart > 10)
+            verify(playhead.x >= 7 && playhead.x <= track.width - 7)
+            const edgeStart = timeline.viewStart
+            backend.position = edgeStart + 1 / timeline.pixelsPerSecond
+            verify(timeline.viewStart < edgeStart)
+            verify(playhead.x >= 7 && playhead.x <= track.width - 7)
+
+            // Playback can still be inspected independently of the playhead.
+            backend.playing = true
+            timeline.followPlayback = false
+            const manualStart = timeline.viewStart
+            backend.position = 30
+            compare(timeline.viewStart, manualStart)
+            timeline.followPlayback = true
+            backend.position = 31
+            verify(timeline.viewStart > manualStart)
+            verify(playhead.x >= 0 && playhead.x <= track.width)
+
+            // A pending scrub must not move the viewport on frame delivery.
+            backend.playing = false
+            timeline.dragTime = backend.position
+            const scrubStart = timeline.viewStart
+            backend.position = 40
+            compare(timeline.viewStart, scrubStart)
+            timeline.dragTime = -1
+        }
+        function test_videoTimelineTimecodeJump() {
+            const timeline = createTemporaryObject(timelineComponent, harness, {controller: backend})
+            verify(timeline)
+            compare(timeline.parseJumpTarget("12.5"), 12.5)
+            compare(timeline.parseJumpTarget("01:05.250"), 65.25)
+            compare(timeline.parseJumpTarget("01:02:03.125"), 3723.125)
+            compare(timeline.parseJumpTarget("90f"), 3)
+            compare(timeline.parseJumpTarget("90F"), 3)
+            compare(timeline.parseJumpTarget("#30"), 1)
+            verify(isNaN(timeline.parseJumpTarget("abc")))
+            verify(isNaN(timeline.parseJumpTarget("00:99")))
+            verify(isNaN(timeline.parseJumpTarget("")))
+            backend.position = 3
+            const timecode = findChild(timeline, "videoTimelineTimecode")
+            verify(timecode.text.includes("第 90 帧"))
+            waitForRendering(timeline)
+            const input = findChild(timeline, "videoTimecodeJumpInput")
+            click(timecode)
+            verify(timeline.editingTimecode)
+            verify(input.activeFocus)
+            input.text = "90f"
+            keyClick(Qt.Key_Return)
+            compare(backend.lastSeek, 3)
+            verify(!timeline.editingTimecode)
+            click(timecode)
+            input.text = "999"
+            keyClick(Qt.Key_Return)
+            compare(backend.lastSeek, backend.duration)
+            click(timecode)
+            input.text = "7"
+            keyClick(Qt.Key_Escape)
+            verify(!timeline.editingTimecode)
+            compare(backend.lastSeek, backend.duration)
+            click(timecode)
+            input.text = "invalid"
+            keyClick(Qt.Key_Return)
+            verify(timeline.editingTimecode)
+            timeline.forceActiveFocus()
+            verify(!timeline.editingTimecode)
+            compare(backend.lastSeek, backend.duration)
+        }
+        function test_videoTimelineLogZoom() {
+            const timeline = createTemporaryObject(timelineComponent, harness, {controller: backend})
+            verify(timeline)
+            waitForRendering(timeline)
+            timeline.fit()
+            backend.position = 30
+            const initial = timeline.pixelsPerSecond
+            timeline.setZoomLevel(0.5)
+            verify(timeline.pixelsPerSecond > initial)
+            fuzzyCompare(timeline.zoomLevel, 0.5, 0.000001)
+            verify(timeline.playheadTime >= timeline.viewStart)
+            verify(timeline.playheadTime <= timeline.viewStart + timeline.viewSpan)
+            timeline.pan(0)
+            backend.zoom(1.6)
+            verify(timeline.playheadTime >= timeline.viewStart)
+            verify(timeline.playheadTime <= timeline.viewStart + timeline.viewSpan)
+            const slider = findChild(timeline, "videoTimelineZoomSlider")
+            compare(slider.value, timeline.zoomLevel)
+            mouseDoubleClickSequence(slider, slider.width / 2, slider.height / 2)
+            tryCompare(timeline, "zoomLevel", 0)
+            compare(slider.value, 0)
+            timeline.setZoomLevel(-1)
+            compare(timeline.pixelsPerSecond, timeline.minimumScale)
+        }
+        function test_videoTimelineEdgeScroll() {
+            const timeline = createTemporaryObject(timelineComponent, harness, {controller: backend})
+            verify(timeline)
+            waitForRendering(timeline)
+            const track = findChild(timeline, "videoTimelineTrack")
+            const pointer = findChild(timeline, "videoTimelinePointer")
+            const timer = findChild(timeline, "videoTimelineEdgeScrollTimer")
+            timeline.setZoomLevel(0.5)
+            timeline.pan(15)
+            const start = timeline.viewStart
+            mousePress(pointer, track.width - 3, 50)
+            tryVerify(() => timeline.viewStart > start)
+            tryVerify(() => backend.scrubCalls > 1)
+            verify(timer.running)
+            compare(timeline.dragTime, timeline.hoverTime)
+            mouseRelease(pointer, track.width - 3, 50)
+            verify(!timer.running)
+            const right = timeline.viewStart
+            mousePress(pointer, 3, 50)
+            tryVerify(() => timeline.viewStart < right)
+            mouseRelease(pointer, 3, 50)
+            verify(!timer.running)
+            mousePress(pointer, track.width - 3, 50)
+            tryCompare(timer, "running", true)
+            timeline.visible = false
+            verify(!timer.running)
+            mouseRelease(pointer, track.width - 3, 50)
+        }
+        function test_videoTimelineFilmstripCache() {
+            const timeline = createTemporaryObject(timelineComponent, harness, {controller: backend})
+            verify(timeline)
+            backend.thumbnails = [{start: 0, end: 60, source: ""}]
+            compare(timeline.cachedThumbnails.length, 1)
+            const thumbnail = findChild(timeline, "videoTimelineThumbnail")
+            verify(thumbnail)
+            backend.thumbnails = []
+            timeline.setZoomLevel(0.5)
+            compare(timeline.cachedThumbnails.length, 1)
+            compare(findChild(timeline, "videoTimelineThumbnail"), thumbnail)
+            backend.fileName = "another.mp4"
+            compare(timeline.cachedThumbnails.length, 0)
+            backend.thumbnails = [{start: 0, end: 10, source: ""}]
+            compare(timeline.cachedThumbnails.length, 1)
+            backend.duration = 0
+            compare(timeline.cachedThumbnails.length, 0)
+        }
+        function test_videoToolbarZoomSlider() {
+            const toolbar = createTemporaryObject(toolbarComponent, harness, {controller: backend, mode: "timeline"})
+            verify(toolbar)
+            waitForRendering(toolbar)
+            const slider = findChild(toolbar, "videoTimelineZoomSlider")
+            verify(slider && slider.visible)
+            const edits = createTemporaryObject(signalSpyComponent, harness, {target: toolbar, signalName: "zoomLevelEdited"})
+            const resets = createTemporaryObject(signalSpyComponent, harness, {target: toolbar, signalName: "resetZoomRequested"})
+            verify(edits.valid && resets.valid)
+            mousePress(slider, 8, slider.height / 2)
+            mouseMove(slider, slider.width * 0.7, slider.height / 2, 20, Qt.LeftButton)
+            mouseRelease(slider, slider.width * 0.7, slider.height / 2)
+            verify(edits.count > 0)
+            verify(edits.signalArguments[edits.count - 1][0] > 0.5)
+            mouseDoubleClickSequence(slider, slider.width / 2, slider.height / 2)
+            tryCompare(resets, "count", 1)
+        }
+        function test_videoToolbarStepRepeat() {
+            const toolbar = createTemporaryObject(toolbarComponent, harness, {controller: backend, mode: "playback"})
+            verify(toolbar)
+            waitForRendering(toolbar)
+            const next = findChild(toolbar, "videoNextButton")
+            mousePress(next)
+            tryVerify(() => backend.stepCalls >= 3)
+            compare(backend.lastStep, 1)
+            mouseRelease(next)
+            const count = backend.stepCalls
+            wait(120)
+            compare(backend.stepCalls, count)
+        }
+        function test_videoWorkspaceShortcuts() {
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            waitForRendering(workspace)
+            workspace.forceActiveFocus()
+            keyClick(Qt.Key_Left, Qt.ShiftModifier)
+            compare(backend.lastStep, -5)
+            keyClick(Qt.Key_Right, Qt.ShiftModifier)
+            compare(backend.lastStep, 5)
+            keyClick(Qt.Key_J)
+            compare(backend.lastStep, -15)
+            keyClick(Qt.Key_End)
+            compare(backend.lastSeek, backend.duration)
+            keyClick(Qt.Key_Home)
+            compare(backend.lastSeek, 0)
+            keyClick(Qt.Key_L)
+            verify(backend.playing)
+            keyClick(Qt.Key_L)
+            compare(backend.rate, 1.5)
+            keyClick(Qt.Key_L)
+            compare(backend.rate, 2)
+            keyClick(Qt.Key_K)
+            verify(!backend.playing)
+            const timeline = findChild(workspace, "videoTimeline")
+            timeline.setZoomLevel(0.5)
+            keyClick(Qt.Key_Z, Qt.ShiftModifier)
+            compare(timeline.zoomLevel, 0)
+            click(findChild(timeline, "videoTimelineTimecode"))
+            verify(timeline.editingTimecode)
+            verify(!workspace.playbackShortcutsEnabled)
+            const calls = backend.stepCalls
+            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_Space)
+            compare(backend.stepCalls, calls)
+            verify(!backend.playing)
+            keyClick(Qt.Key_Escape)
+            verify(workspace.playbackShortcutsEnabled)
         }
         function test_androidDevicePicker() {
             const picker = createTemporaryObject(pickerComponent, harness, {

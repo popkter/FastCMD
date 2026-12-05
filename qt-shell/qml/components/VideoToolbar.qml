@@ -11,7 +11,11 @@ RowLayout {
     property var controller: null
     property bool chrome: false
     property string mode: "file"
+    property real zoomLevel: 0
     signal locateRequested()
+    signal zoomLevelEdited(real level)
+    signal resetZoomRequested()
+    onZoomLevelChanged: zoomSlider.value = zoomLevel
     spacing: root.chrome ? Theme.space12 : Theme.space4
     readonly property bool ready: controller !== null && controller.loaded
 
@@ -23,7 +27,7 @@ RowLayout {
         compact: true
         showHoverTips: false
         labelFontWeight: root.chrome ? Font.Normal : Font.DemiBold
-        radius: root.chrome ? Theme.radiusTiny : Theme.radiusControl
+        radius: root.chrome ? Theme.radiusTiny : Theme.radiusSmall
         contentSpacing: root.chrome ? 6 : (compact ? 0 : Theme.controlSpacing)
         disabledOpacity: root.chrome ? 0.4 : 1
         glyphSize: 20
@@ -32,6 +36,25 @@ RowLayout {
         foregroundColor: captionHighlight ? _visualPalette.primaryText
             : root.chrome ? _visualPalette.chromeForeground : _visualPalette.textPrimary
         Accessible.name: text
+    }
+    component FrameStepAction: Action {
+        id: frameStep
+        required property int direction
+        property bool repeated: false
+        visible: root.mode === "playback"
+        // The decoder coalesces successive frame requests while busy.
+        enabled: root.ready
+        onPressedChanged: if (pressed) repeated = false
+        onClicked: if (!repeated) root.controller.step(direction)
+        Timer {
+            interval: frameStep.repeated ? 55 : 320
+            repeat: true
+            running: frameStep.pressed && frameStep.visible && frameStep.enabled
+            onTriggered: {
+                frameStep.repeated = true
+                root.controller.step(frameStep.direction)
+            }
+        }
     }
     Action {
         objectName: "videoOpenButton"
@@ -43,12 +66,10 @@ RowLayout {
         enabled: root.controller !== null
         onClicked: root.controller.chooseFiles()
     }
-    Action {
+    FrameStepAction {
         objectName: "videoPreviousButton"
-        visible: root.mode === "playback"
         text: "上一帧"; iconName: "skip_previous"
-        enabled: root.ready && !root.controller.busy
-        onClicked: root.controller.step(-1)
+        direction: -1
     }
     Action {
         objectName: "videoPlayButton"
@@ -60,11 +81,10 @@ RowLayout {
         foregroundColor: _visualPalette.primary
         onClicked: root.controller.togglePlayback()
     }
-    Action {
+    FrameStepAction {
+        objectName: "videoNextButton"
         text: "下一帧"; iconName: "skip_next"
-        visible: root.mode === "playback"
-        enabled: root.ready && !root.controller.busy
-        onClicked: root.controller.step(1)
+        direction: 1
     }
     AppComboBox {
         id: rateBox
@@ -102,6 +122,63 @@ RowLayout {
         visible: root.mode === "timeline"
         enabled: root.ready
         onClicked: root.controller.zoom(1 / 1.6)
+    }
+    Slider {
+        id: zoomSlider
+        objectName: "videoTimelineZoomSlider"
+        visible: root.mode === "timeline"
+        enabled: root.ready
+        Layout.preferredWidth: 96
+        Layout.minimumWidth: 48
+        Layout.preferredHeight: 30
+        from: 0
+        to: 1
+        value: root.zoomLevel
+        Accessible.name: "时间轴缩放（双击复位）"
+        onMoved: root.zoomLevelEdited(value)
+        background: Rectangle {
+            x: zoomSlider.leftPadding
+            y: zoomSlider.topPadding + (zoomSlider.availableHeight - height) / 2
+            width: zoomSlider.availableWidth
+            height: 4
+            radius: 2
+            color: _visualPalette.outlineVariant
+            Rectangle {
+                width: zoomSlider.visualPosition * parent.width
+                height: parent.height
+                radius: parent.radius
+                color: _visualPalette.primary
+            }
+        }
+        handle: Rectangle {
+            x: zoomSlider.leftPadding + zoomSlider.visualPosition * (zoomSlider.availableWidth - width)
+            y: zoomSlider.topPadding + (zoomSlider.availableHeight - height) / 2
+            implicitWidth: 12
+            implicitHeight: 12
+            radius: 6
+            color: _visualPalette.primary
+            opacity: zoomSlider.enabled ? 1 : 0.5
+        }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            function updateValue(x) {
+                const span = Math.max(1, zoomSlider.availableWidth - zoomSlider.handle.width)
+                const position = Math.max(0, Math.min(1,
+                    (x - zoomSlider.leftPadding - zoomSlider.handle.width / 2) / span))
+                const next = zoomSlider.valueAt(zoomSlider.mirrored ? 1 - position : position)
+                if (next !== zoomSlider.value) {
+                    zoomSlider.value = next
+                    zoomSlider.moved()
+                }
+            }
+            onPressed: mouse => {
+                zoomSlider.forceActiveFocus()
+                updateValue(mouse.x)
+            }
+            onPositionChanged: mouse => { if (pressed) updateValue(mouse.x) }
+            onDoubleClicked: root.resetZoomRequested()
+        }
     }
     AppComboBox {
         id: resolutionBox

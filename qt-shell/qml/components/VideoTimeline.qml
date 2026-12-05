@@ -19,16 +19,29 @@ ColumnLayout {
     property real dragTime: -1
     property bool scrubPending: false
     property bool thumbnailReloadPending: false
+    property var cachedThumbnails: []
+    readonly property string fileName: controller ? controller.fileName : ""
+    readonly property bool editingTimecode: jumpInput.visible
+    readonly property real nominalFps: Math.max(1, controller ? controller.nominalFps : 30)
     readonly property real playheadTime: dragTime >= 0 ? dragTime : (controller ? controller.position : 0)
     property point previewPoint: Qt.point(0, 0)
     readonly property real duration: controller ? controller.duration : 0
     readonly property real minimumScale: Math.max(0.001, track.width / Math.max(1, duration))
     readonly property real maximumScale: Math.max(minimumScale, (controller ? controller.nominalFps : 30) * 200)
+    readonly property real zoomLevel: maximumScale > minimumScale
+        ? Math.max(0, Math.min(1, Math.log(pixelsPerSecond / minimumScale) / Math.log(maximumScale / minimumScale))) : 0
     readonly property real viewSpan: track.width / pixelsPerSecond
     readonly property real tickStep: {
         const steps = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
                        1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1800, 3600]
-        for (let step of steps) if (step * pixelsPerSecond >= 64) return step
+        for (let step of steps) {
+            if (step * pixelsPerSecond < 64) continue
+            // Frame labels must fall on actual frame boundaries, rather than
+            // rounding adjacent millisecond ticks to the same frame number.
+            if ((controller && controller.detailed) || step <= 1.2 / nominalFps)
+                return Math.max(1, Math.ceil(64 * nominalFps / pixelsPerSecond)) / nominalFps
+            return step
+        }
         return 3600
     }
     readonly property bool previewMatches: controller
@@ -43,6 +56,44 @@ ColumnLayout {
             + String(Math.floor(ms / 1000) % 60).padStart(2, "0") + "."
             + String(ms % 1000).padStart(3, "0")
     }
+    function frameIndex(seconds) {
+        return Math.max(0, Math.round(seconds * nominalFps))
+    }
+    function parseJumpTarget(text) {
+        const value = text.trim()
+        let match = /^(?:#(\d+)|(\d+)[fF])$/.exec(value)
+        if (match) {
+            const frame = Number(match[1] || match[2])
+            return isFinite(frame) ? frame / nominalFps : NaN
+        }
+        if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value))
+            return isFinite(Number(value)) ? Number(value) : NaN
+        match = /^(?:(\d+):)?(\d+):(\d{2}(?:\.\d+)?)$/.exec(value)
+        if (!match || Number(match[3]) >= 60 || (match[1] && Number(match[2]) >= 60))
+            return NaN
+        const seconds = Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3])
+        return isFinite(seconds) ? seconds : NaN
+    }
+    function cacheFilmstrip() {
+        if (!controller || duration <= 0) {
+            cachedThumbnails = []
+            return
+        }
+        const next = controller.thumbnails
+        if (!next || !next.length) return
+        // Busy/detail notifications can arrive without new images. Keep the
+        // existing delegates alive until the filmstrip actually changes.
+        if (next.length === cachedThumbnails.length && next.every((thumb, i) =>
+                thumb.source === cachedThumbnails[i].source
+                && thumb.start === cachedThumbnails[i].start && thumb.end === cachedThumbnails[i].end))
+            return
+        cachedThumbnails = next
+    }
+    onFileNameChanged: {
+        cachedThumbnails = []
+        jumpInput.visible = false
+    }
+    Component.onCompleted: cacheFilmstrip()
     function pan(start) {
         viewStart = Math.max(0, Math.min(Math.max(0, duration - viewSpan), start))
     }
@@ -51,6 +102,18 @@ ColumnLayout {
         pixelsPerSecond = Math.max(minimumScale, Math.min(maximumScale, pixelsPerSecond * factor))
         pan(time - anchor / pixelsPerSecond)
         reload.restart()
+    }
+    function zoomAtPlayhead(scale) {
+        const margin = Math.min(7, track.width / 2)
+        const anchor = Math.max(margin, Math.min(track.width - margin,
+            (playheadTime - viewStart) * pixelsPerSecond))
+        pixelsPerSecond = Math.max(minimumScale, Math.min(maximumScale, scale))
+        pan(playheadTime - anchor / pixelsPerSecond)
+        reload.restart()
+    }
+    function setZoomLevel(level) {
+        zoomAtPlayhead(minimumScale * Math.pow(maximumScale / minimumScale,
+            Math.max(0, Math.min(1, level))))
     }
     function fit() { pixelsPerSecond = minimumScale; viewStart = 0; reload.restart() }
     function locatePlayhead() {
@@ -74,6 +137,17 @@ ColumnLayout {
             dragTime = hoverTime
             queueScrub()
         } else if (hovering) updateHover(hoverX)
+    }
+    function edgeScrollSpeed(x) {
+        if (x < 36 && viewStart > 0)
+            return -viewSpan * (0.15 + 0.85 * Math.min(1, (36 - x) / 36))
+        if (x > track.width - 36 && viewStart + viewSpan < duration)
+            return viewSpan * (0.15 + 0.85 * Math.min(1, (x - track.width + 36) / 36))
+        return 0
+    }
+    function edgeScrollStep(x) {
+        // pan() refreshes the active scrub target through onViewStartChanged.
+        pan(viewStart + edgeScrollSpeed(x) * edgeScrollTimer.interval / 1000)
     }
     function queueScrub() {
         scrubPending = true
@@ -108,12 +182,17 @@ ColumnLayout {
     onVisibleChanged: {
         if (visible) reload.restart()
         else {
+            jumpInput.visible = false
             finishScrub(playheadTime)
             reload.stop()
             endHover()
         }
     }
     onDurationChanged: {
+        if (duration <= 0) {
+            cachedThumbnails = []
+            jumpInput.visible = false
+        }
         if (duration > 0 && pointer.pressed && dragTime >= 0) {
             refreshPointerTarget()
             return
@@ -124,6 +203,15 @@ ColumnLayout {
         endHover()
     }
 
+    Timer {
+        id: edgeScrollTimer
+        objectName: "videoTimelineEdgeScrollTimer"
+        interval: 16
+        repeat: true
+        running: root.visible && pointer.pressed && (pointer.pressedButtons & Qt.LeftButton)
+            && root.dragTime >= 0 && root.edgeScrollSpeed(pointer.mouseX) !== 0
+        onTriggered: root.edgeScrollStep(pointer.mouseX)
+    }
     Timer {
         id: reload
         interval: 120
@@ -149,14 +237,24 @@ ColumnLayout {
         property bool wasPlaying: false
         function onFitRequested() { root.fit() }
         function onZoomRequested(factor) {
-            root.zoomAt(factor, Math.max(0, Math.min(track.width,
-                (root.controller.position - root.viewStart) * root.pixelsPerSecond)))
+            root.zoomAtPlayhead(root.pixelsPerSecond * factor)
         }
+        function onThumbnailsChanged() { root.cacheFilmstrip() }
         function onPositionChanged() {
-            if (!root.controller.playing || !root.followPlayback) return
+            if (root.dragTime >= 0 || pointer.pressed || root.duration <= 0 || root.viewSpan <= 0)
+                return
             const t = root.controller.position
-            if (t < root.viewStart || t > root.viewStart + root.viewSpan)
+            if (root.controller.playing) {
+                if (root.followPlayback && (t < root.viewStart || t > root.viewStart + root.viewSpan))
+                    root.pan(t - root.viewSpan * 0.15)
+                return
+            }
+            // Paused stepping keeps the playhead handle in view even after manual zooming.
+            const margin = Math.min(root.viewSpan * 0.05, 10 / Math.max(1, root.pixelsPerSecond))
+            if (t > root.viewStart + root.viewSpan - margin && root.viewStart + root.viewSpan < root.duration)
                 root.pan(t - root.viewSpan * 0.15)
+            else if (t < root.viewStart + margin && root.viewStart > 0)
+                root.pan(t - root.viewSpan * 0.85)
         }
         function onChanged() {
             if (root.controller.playing && !wasPlaying) root.followPlayback = true
@@ -171,11 +269,42 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Text {
+            id: timecode
             objectName: "videoTimelineTimecode"
-            text: root.controller ? root.timeText(root.playheadTime) + " / " + root.timeText(root.duration) : ""
+            visible: !jumpInput.visible
+            text: root.controller ? root.timeText(root.playheadTime) + " · 第 "
+                + root.frameIndex(root.playheadTime) + " 帧 / " + root.timeText(root.duration) : ""
             color: _visualPalette.textPrimary
             font.pixelSize: Theme.fontSupporting
             font.family: "Consolas"
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.duration > 0
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    jumpInput.text = root.timeText(root.playheadTime)
+                    jumpInput.visible = true
+                    jumpInput.forceActiveFocus()
+                    jumpInput.selectAll()
+                }
+            }
+        }
+        AppTextField {
+            id: jumpInput
+            objectName: "videoTimecodeJumpInput"
+            visible: false
+            Layout.preferredWidth: timecode.implicitWidth
+            Layout.preferredHeight: 30
+            font.pixelSize: Theme.fontSupporting
+            placeholderText: "秒 / 00:12.5 / 90f"
+            onAccepted: {
+                const target = root.parseJumpTarget(text)
+                if (isNaN(target)) return
+                root.controller.seek(Math.max(0, Math.min(root.duration, target)))
+                visible = false
+            }
+            Keys.onEscapePressed: visible = false
+            onActiveFocusChanged: if (!activeFocus) visible = false
         }
         Item { Layout.fillWidth: true }
         Text {
@@ -187,6 +316,9 @@ ColumnLayout {
         VideoToolbar {
             controller: root.controller
             mode: "timeline"
+            zoomLevel: root.zoomLevel
+            onZoomLevelEdited: level => root.setZoomLevel(level)
+            onResetZoomRequested: root.fit()
             onLocateRequested: root.locatePlayhead()
         }
     }
@@ -204,7 +336,7 @@ ColumnLayout {
         }
         Rectangle {
             y: 34; width: parent.width; height: 66
-            radius: 4
+            radius: Theme.radiusTiny
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerHigh
             GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainerHigh; z: -0.5 }
         }
@@ -213,27 +345,51 @@ ColumnLayout {
             y: 34
             width: root.duration * root.pixelsPerSecond
             height: 66
-            radius: 4
+            radius: Theme.radiusTiny
             color: _visualPalette.primary
             opacity: 0.16
         }
+        // Extend the last known filmstrip into newly exposed time ranges until
+        // the next request arrives. These are visual placeholders, not frames
+        // used for seeking; the ruler/playhead always use the real time scale.
         Repeater {
-            model: root.controller ? root.controller.thumbnails : []
+            model: root.cachedThumbnails.length ? [
+                root.cachedThumbnails[0], root.cachedThumbnails[root.cachedThumbnails.length - 1]
+            ] : []
+            Image {
+                required property var modelData
+                required property int index
+                readonly property real boundary: ((index === 0 ? modelData.start : modelData.end)
+                    - root.viewStart) * root.pixelsPerSecond
+                x: index === 0 ? 0 : Math.max(0, Math.min(track.width, boundary))
+                y: 53
+                height: 44
+                width: index === 0 ? Math.max(0, Math.min(track.width, boundary,
+                        (root.duration - root.viewStart) * root.pixelsPerSecond))
+                    : Math.max(0, Math.min(track.width, (root.duration - root.viewStart) * root.pixelsPerSecond) - x)
+                visible: width > 0
+                source: modelData.source
+                fillMode: Image.TileHorizontally
+                opacity: 0.65
+            }
+        }
+        Repeater {
+            model: root.cachedThumbnails
             Rectangle {
                 required property var modelData
                 objectName: "videoTimelineThumbnail"
                 x: (modelData.start - root.viewStart) * root.pixelsPerSecond
                 y: 53; height: 44
                 width: Math.max(1, (modelData.end - modelData.start) * root.pixelsPerSecond)
-                color: "#101217"
+                color: _visualPalette.videoSurface
                 clip: true
                 Image {
                     objectName: "videoTimelineThumbnailPicture"
                     anchors.fill: parent
                     anchors.rightMargin: 1
                     source: modelData.source
-                    fillMode: Image.PreserveAspectFit
-                    cache: false
+                    fillMode: Image.PreserveAspectCrop
+                    cache: true
                 }
                 Rectangle { width: 1; height: parent.height; color: _visualPalette.outline; opacity: 0.5 }
             }
@@ -265,7 +421,9 @@ ColumnLayout {
                 width: 80; height: 48
                 visible: time <= root.duration
                 Text {
-                    text: root.tickStep < 1 ? time.toFixed(root.tickStep < 0.01 ? 3 : root.tickStep < 0.1 ? 2 : 1) + "s"
+                    text: (root.controller && root.controller.detailed) || root.tickStep <= 1.2 / root.nominalFps
+                        ? root.frameIndex(time) + "f"
+                        : root.tickStep < 1 ? time.toFixed(root.tickStep < 0.01 ? 3 : root.tickStep < 0.1 ? 2 : 1) + "s"
                         : root.timeText(time).split(".")[0]
                     color: _visualPalette.textSecondary
                     font.pixelSize: Theme.fontMicro
@@ -379,7 +537,7 @@ ColumnLayout {
     }
     Text {
         Layout.fillWidth: true
-        text: "点击或拖动定位 · 悬停预览 · Ctrl + 滚轮缩放 · ← / → 逐帧"
+        text: "点击时间码跳转 · Shift + ←/→ 步进 5 帧 · Ctrl + 滚轮缩放"
         color: _visualPalette.textSecondary
         font.pixelSize: Theme.fontMicro
         elide: Text.ElideRight
@@ -408,7 +566,7 @@ ColumnLayout {
             spacing: 5
             Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true
-                color: "#101217"
+                color: _visualPalette.videoSurface
                 Image {
                     objectName: "videoHoverPicture"
                     anchors.fill: parent
