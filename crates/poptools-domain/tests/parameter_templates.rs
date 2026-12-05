@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use poptools_domain::{
-    render_template, synchronize_parameters, update_parameter_default, validate_parameter_value,
-    DomainError, ParameterChoice, ParameterDefinition, ParameterKind, ParameterOption,
+    render_template, rewrite_parameter_defaults, synchronize_parameters, update_parameter_default,
+    validate_parameter_value, DomainError, ParameterChoice, ParameterDefinition, ParameterKind,
+    ParameterOption,
 };
 use serde_json::{json, Value};
 
@@ -26,12 +27,6 @@ fn all_control_types_and_legacy_placeholders() -> Result<(), DomainError> {
         ("mode@radio:A=1|B=2", Radio, json!("1")),
         ("file@file:C:\\目录\\a.txt", File, json!("C:\\目录\\a.txt")),
         ("folder@dir:./out", Directory, json!("./out")),
-        ("folder@directory", Directory, json!("")),
-        (
-            "phone@android_device:emulator-5554",
-            AndroidDevice,
-            json!("emulator-5554"),
-        ),
         ("token@secret:A=1|B=2", Secret, json!("A=1|B=2")),
     ];
     for (definition, kind, default) in cases {
@@ -88,10 +83,10 @@ fn validation_preserves_spelling_and_multiline_content() -> Result<(), DomainErr
         assert!(validate_parameter_value(&p, &invalid).is_err());
     }
     p.kind = ParameterKind::Number;
-    for text in [".25", "3.", "-1.34E+567", "+1e-4"] {
+    for text in [".25", "3.", "-1.34E+307", "+1e-4"] {
         assert_eq!(validate_parameter_value(&p, &json!(text))?, json!(text));
     }
-    for text in ["inf", "NaN", "1.0 ", "1e", "1_000"] {
+    for text in ["inf", "NaN", "1.0 ", "1e", "1_000", "1e309", "-1.34E+567"] {
         assert!(validate_parameter_value(&p, &json!(text)).is_err());
     }
     p.kind = ParameterKind::Boolean;
@@ -138,6 +133,9 @@ fn rejects_invalid_types_names_choices_and_conflicts() {
         "${bad-name}",
         "${___}",
         "${name@bogus}",
+        "${folder@directory}",
+        "${phone@android_device}",
+        "${n@number:1e309}",
         "${x@choice}",
         "${x@radio:a}",
         "${x@choice:label=}",
@@ -232,5 +230,49 @@ fn typed_alias_uses_its_name_and_the_declared_control_kind() -> Result<(), Domai
     assert_eq!(edited, template.replace("integer:2", "integer:03"));
     assert_eq!(render_template(&edited, &HashMap::new())?, "echo 03");
     assert!(synchronize_parameters(&["Var key@unknown = ${Label}"], &[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn rewrites_boolean_and_choice_defaults_across_parts() -> Result<(), DomainError> {
+    let parts = [
+        "Var flag = ${Enabled@boolean:false}\r\nVar mode = ${Mode@radio:A=1|B=2|C=3}\n",
+        "${flag} ${mode} ${choice:A=1|B=2|C=3}",
+    ];
+    let revised = rewrite_parameter_defaults(
+        &parts,
+        &BTreeMap::from([
+            ("flag".into(), "true".into()),
+            ("mode".into(), "3".into()),
+            ("choice".into(), "2".into()),
+        ]),
+    )?;
+    assert_eq!(
+        revised,
+        [
+            "Var flag = ${Enabled@boolean:true}\r\nVar mode = ${Mode@radio:C=3|A=1|B=2}\n",
+            "${flag} ${mode} ${choice:B=2|A=1|C=3}",
+        ]
+    );
+    assert_eq!(
+        update_parameter_default("${flag@boolean:true}", "flag", "false")?,
+        "${flag@boolean:false}"
+    );
+    assert_eq!(
+        update_parameter_default("${on=1|off=0}", "on", "0")?,
+        "${on:off=0|on=1}"
+    );
+    assert_eq!(
+        update_parameter_default("${x@choice:A=1|B=2}", "x", "2")?,
+        "${x@choice:B=2|A=1}"
+    );
+    for (template, value) in [
+        ("${x@boolean}", ""),
+        ("${x@boolean}", "yes"),
+        ("${x@radio:A=1}", "2"),
+        ("${x@choice:A=1}", ""),
+    ] {
+        assert!(update_parameter_default(template, "x", value).is_err());
+    }
     Ok(())
 }

@@ -6,8 +6,8 @@ use crate::{
 use parking_lot::Mutex;
 use poptools_domain::{
     AndroidDeviceMode, AppPaths, CapacityDecision, ConcurrencyPolicy, ConfigRepository,
-    ExecutorDefinition, ExecutorKind, PluginKind, PresentationDefinition, ResourceGuard,
-    ResourceKind, ToolDefinition, ToolOrigin, ToolSection,
+    ExecutorDefinition, ExecutorKind, ParameterKind, PluginKind, PresentationDefinition,
+    ResourceGuard, ResourceKind, ToolDefinition, ToolOrigin, ToolSection,
 };
 use poptools_infra::{
     runtime::{
@@ -153,6 +153,96 @@ impl StreamEncodingDecoder {
             Self::CodePage { page, pending } => decode_code_page(*page, &std::mem::take(pending)),
         }
     }
+}
+
+// Keep escape parsing and partial secret matches across reads. Only an
+// incomplete secret prefix is retained; even newline-free output stays bounded.
+#[derive(Default)]
+enum EscapeState {
+    #[default]
+    Text,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
+}
+
+#[derive(Default)]
+struct OutputCleaner {
+    escape: EscapeState,
+    pending: String,
+}
+
+impl OutputCleaner {
+    fn push(&mut self, text: &str, secrets: &[String], finish: bool) -> String {
+        use EscapeState::*;
+        for c in text.chars() {
+            self.escape = match self.escape {
+                Text if c == '\x1b' => Escape,
+                Text => {
+                    self.pending.push(c);
+                    Text
+                }
+                Escape if c == '[' => Csi,
+                Escape if c == ']' => Osc,
+                Escape => Text,
+                Csi if ('@'..='~').contains(&c) => Text,
+                Csi => Csi,
+                Osc | OscEscape if c == '\x07' => Text,
+                OscEscape if c == '\\' => Text,
+                Osc | OscEscape if c == '\x1b' => OscEscape,
+                Osc | OscEscape => Osc,
+            };
+        }
+        let mut result = String::new();
+        let mut offset = 0;
+        while offset < self.pending.len() {
+            let rest = &self.pending[offset..];
+            if !finish
+                && secrets
+                    .iter()
+                    .any(|secret| secret.len() > rest.len() && secret.starts_with(rest))
+            {
+                break;
+            }
+            if let Some(secret) = secrets
+                .iter()
+                .find(|secret| rest.starts_with(secret.as_str()))
+            {
+                result.push_str("***");
+                offset += secret.len();
+            } else if let Some(c) = rest.chars().next() {
+                result.push(c);
+                offset += c.len_utf8();
+            }
+        }
+        self.pending.drain(..offset);
+        result
+    }
+}
+
+fn secret_values(tool: &ToolDefinition, values: &Values) -> Vec<String> {
+    let mut secrets: Vec<_> = tool
+        .parameters
+        .iter()
+        .filter(|p| p.kind == ParameterKind::Secret)
+        .filter_map(|p| {
+            let value = values.get(&p.id).unwrap_or(&p.default);
+            if value.is_null() || value.as_str() == Some("") {
+                None
+            } else {
+                Some(match value {
+                    Value::String(s) => s.clone(),
+                    Value::Bool(true) => "True".into(),
+                    Value::Bool(false) => "False".into(),
+                    _ => value.to_string(),
+                })
+            }
+        })
+        .collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    secrets.dedup();
+    secrets
 }
 
 #[cfg(windows)]
@@ -431,6 +521,7 @@ impl ExecutionCoordinator {
         values: Values,
         intent: StartIntent,
     ) -> AppResult<CapacityDecision> {
+        let mut values = values;
         let config = self.config.load()?;
         let policy = ConcurrencyPolicy::new(config.execution.custom_script_concurrency);
         let decision = {
@@ -445,6 +536,27 @@ impl ExecutionCoordinator {
                 Some(_) => return Ok(CapacityDecision::AlreadyRunning),
                 None => state.decide(&policy, &tool),
             };
+            if matches!(
+                decision,
+                CapacityDecision::Start
+                    | CapacityDecision::StartScrcpy
+                    | CapacityDecision::Replace { .. }
+            ) {
+                if let Err(error) = command::resolve_values(&tool, &mut values) {
+                    let message = match &error {
+                        AppError::Invalid(message) => message.clone(),
+                        _ => error.to_string(),
+                    };
+                    let message = OutputCleaner::default().push(
+                        &message,
+                        &secret_values(&tool, &values),
+                        true,
+                    );
+                    self.console
+                        .append_chunk(&tool.id, "stderr", &format!("{message}\n"));
+                    return Err(error);
+                }
+            }
             match &decision {
                 CapacityDecision::Replace { victim_id } if !matches!(&intent, StartIntent::ConfirmReplacement(id) if id == victim_id) =>
                 {
@@ -475,7 +587,7 @@ impl ExecutionCoordinator {
         let (mut cmd, projection) = occupation.admit(&resources, || {
             let cmd = command::build(
                 &tool,
-                values.clone(),
+                &values,
                 &self.runtime,
                 &config,
                 &self.paths,
@@ -508,6 +620,7 @@ impl ExecutionCoordinator {
         };
         let (stop, cancel) = oneshot::channel();
         let (finished, done) = watch::channel(false);
+        let secrets = secret_values(&tool, &values);
         let id = tool.id;
         let timeout = Duration::from_secs(u64::from(tool.executor.timeout_seconds.unwrap_or(
             if scrcpy {
@@ -544,6 +657,10 @@ impl ExecutionCoordinator {
                 Mutex::new(StreamEncodingDecoder::new(&encoding)),
                 Mutex::new(StreamEncodingDecoder::new(&encoding)),
             ];
+            let cleaners = [
+                Mutex::new(OutputCleaner::default()),
+                Mutex::new(OutputCleaner::default()),
+            ];
             let result = child
                 .wait_until(
                     timeout,
@@ -552,7 +669,9 @@ impl ExecutionCoordinator {
                             OutputStream::Stdout => (0, "stdout"),
                             OutputStream::Stderr => (1, "stderr"),
                         };
-                        console.append_chunk(&id, name, &decoders[i].lock().push(chunk));
+                        let text = decoders[i].lock().push(chunk);
+                        let clean = cleaners[i].lock().push(&text, &secrets, false);
+                        console.append_chunk(&id, name, &clean);
                     },
                     async {
                         let _ = cancel.await;
@@ -560,7 +679,9 @@ impl ExecutionCoordinator {
                 )
                 .await;
             for (i, name) in ["stdout", "stderr"].iter().enumerate() {
-                console.append_chunk(&id, name, &decoders[i].lock().finish());
+                let text = decoders[i].lock().finish();
+                let clean = cleaners[i].lock().push(&text, &secrets, true);
+                console.append_chunk(&id, name, &clean);
                 console.flush(&id, name);
             }
             let (code, status) = match result {
@@ -715,7 +836,20 @@ fn scrcpy_preset_definition() -> ToolDefinition {
 
 #[cfg(test)]
 mod tests {
-    use super::StreamEncodingDecoder;
+    use super::{OutputCleaner, StreamEncodingDecoder};
+
+    #[test]
+    fn cleans_split_escapes_and_secret_matches_before_publishing() {
+        let secrets = vec!["secret-key".to_owned(), "secret".to_owned()];
+        let mut cleaner = OutputCleaner::default();
+        let mut output = cleaner.push("before \x1b[3", &secrets, false);
+        output.push_str(&cleaner.push("1msec", &secrets, false));
+        output.push_str(&cleaner.push("ret\x1b[0m-key \x1b]title", &secrets, false));
+        output.push_str(&cleaner.push("\x1b", &secrets, false));
+        output.push_str(&cleaner.push("\\after secret", &secrets, false));
+        output.push_str(&cleaner.push("", &secrets, true));
+        assert_eq!(output, "before *** after ***");
+    }
 
     #[test]
     fn decode_utf8_and_utf16_across_reads() {

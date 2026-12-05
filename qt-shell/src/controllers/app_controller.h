@@ -85,6 +85,7 @@ public:
         const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
     Q_INVOKABLE bool setParameterDefault(const QString &id, const QString &value) { return updateDefault(m_selected,id,value); }
     Q_INVOKABLE bool saveParameterDefaults(const QVariantMap &values) { return saveDefaults(m_selected,values); }
+    Q_INVOKABLE QVariantMap previewCommandTemplate(const QString &command) const;
     Q_INVOKABLE QString localPathFromUrl(const QString &url) const;
     Q_INVOKABLE QString chooseParameterFile(const QString &path) const;
     Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const;

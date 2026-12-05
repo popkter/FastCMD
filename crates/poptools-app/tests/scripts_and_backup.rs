@@ -247,7 +247,7 @@ fn draft_analysis_and_template_preview_use_live_inputs() -> AppResult<()> {
         &[],
         AndroidDeviceMode::Auto,
     );
-    assert!(draft.uses_adb && draft.needs_device);
+    assert!(!draft.uses_adb && !draft.needs_device);
     let preview = analysis.render_parameter_template(
         "Var enabled = ${启用@boolean:true}\necho ${name:world}",
         &["${enabled}".into(), "${name}".into()],
@@ -259,6 +259,14 @@ fn draft_analysis_and_template_preview_use_live_inputs() -> AppResult<()> {
     let invalid =
         analysis.render_parameter_template("echo ${n@integer:bad}", &[], &BTreeMap::new());
     assert!(invalid.error.is_some());
+    assert!(invalid.parameters.is_empty());
+    let transient = analysis.render_parameter_template(
+        "echo ${n@integer:1}",
+        &["${mode@choice:A=1|B=2}".into()],
+        &BTreeMap::from([("n".into(), "-".into())]),
+    );
+    assert!(transient.error.is_some());
+    assert_eq!(transient.parameters.len(), 2);
     Ok(())
 }
 
@@ -332,5 +340,93 @@ async fn gbk_configured_subprocess_reaches_console_exactly() -> AppResult<()> {
         );
     }
     app.lifecycle.shutdown_all().await;
+    Ok(())
+}
+
+#[test]
+fn saves_all_user_control_defaults_and_builtin_overrides() -> AppResult<()> {
+    use poptools_domain::ToolOrigin;
+    let tmp = tempdir()?;
+    let w = workspace(tmp.path())?;
+    let mut draft = tool("  ", "echo ${b@boolean:false} ${c@choice:A=1|B=2|C=3} ${r@radio:A=1|B=2} ${n@number:1} ${f@file} ${s@secret}")?;
+    draft.tags = vec!["独特标签".into(), "UniqueTag".into()];
+    let saved = w.scripts.create(draft)?;
+    assert_eq!(saved.title, "未命名命令");
+    for q in ["独特标签", "dutebiaoqian", "dtbq", "uniquetag"] {
+        assert_eq!(w.scripts.search(q, None)?[0].id, saved.id);
+    }
+    let values = BTreeMap::from([
+        ("b".into(), "true".into()),
+        ("c".into(), "3".into()),
+        ("r".into(), "2".into()),
+        ("n".into(), "2.25".into()),
+        ("f".into(), "C:/file".into()),
+        ("s".into(), "secret-value".into()),
+    ]);
+    let updated = w.scripts.save_parameter_defaults(&saved.id, &values)?;
+    assert_eq!(updated.executor.command, "echo ${b@boolean:true} ${c@choice:C=3|A=1|B=2} ${r@radio:B=2|A=1} ${n@number:2.25} ${f@file:C:/file} ${s@secret:secret-value}");
+    assert_eq!(updated.parameters[0].default, json!("true"));
+    assert_eq!(updated.parameters[1].options[0].value(), "3");
+    for (id, value) in [("b", "yes"), ("c", ""), ("r", "missing"), ("n", "1e309")] {
+        assert!(w
+            .scripts
+            .save_parameter_defaults(&saved.id, &BTreeMap::from([(id.into(), value.into())]))
+            .is_err());
+    }
+    let builtin = w.scripts.resolve("preset.android.scrcpy")?;
+    let override_tool = w.scripts.save_parameter_defaults(
+        &builtin.id,
+        &BTreeMap::from([("displayId".into(), "2".into())]),
+    )?;
+    assert_eq!(override_tool.origin, ToolOrigin::Override);
+    assert_eq!(override_tool.executor, builtin.executor);
+    assert_eq!(override_tool.parameters[0].default, json!("2"));
+    let again = w.scripts.save_parameter_defaults(
+        &builtin.id,
+        &BTreeMap::from([("displayId".into(), "3".into())]),
+    )?;
+    assert_eq!(again.revision, override_tool.revision + 1);
+    let reopened = workspace(tmp.path())?;
+    assert_eq!(reopened.scripts.resolve(&builtin.id)?, again);
+    assert_eq!(reopened.scripts.resolve(&saved.id)?, updated);
+    Ok(())
+}
+
+#[test]
+fn defaults_respect_override_editability_and_reject_android_device() -> AppResult<()> {
+    use poptools_domain::{ParameterDefinition, ParameterKind, ToolOrigin, ToolRepository};
+    use poptools_infra::storage::json_tool_repository::JsonToolRepository;
+    let tmp = tempdir()?;
+    let w = workspace(tmp.path())?;
+    let mut preset = w.scripts.resolve("preset.android.scrcpy")?;
+    preset.origin = ToolOrigin::Override;
+    preset.executor.command = "scrcpy ${displayId@integer:0}".into();
+    let mut device = ParameterDefinition::new("device", "Android device");
+    device.kind = ParameterKind::AndroidDevice;
+    preset.parameters.push(device);
+    let repo = JsonToolRepository::new(w.paths.clone());
+    repo.save_tool(&preset)?;
+    let values = BTreeMap::from([("displayId".into(), "5".into())]);
+    let noneditable = w.scripts.save_parameter_defaults(&preset.id, &values)?;
+    assert_eq!(noneditable.executor.command, preset.executor.command);
+    assert_eq!(noneditable.parameters[0].default, json!("5"));
+    assert!(w
+        .scripts
+        .save_parameter_defaults(
+            &preset.id,
+            &BTreeMap::from([("device".into(), "fake-device".into())])
+        )
+        .is_err());
+    let mut editable = noneditable;
+    editable.editable = true;
+    repo.save_tool(&editable)?;
+    let updated = w.scripts.save_parameter_defaults(
+        &preset.id,
+        &BTreeMap::from([("displayId".into(), "6".into())]),
+    )?;
+    assert_eq!(updated.executor.command, "scrcpy ${displayId@integer:6}");
+    assert_eq!(updated.origin, ToolOrigin::Override);
+    assert_eq!(updated.parameters[1].kind, ParameterKind::AndroidDevice);
+    assert_eq!(workspace(tmp.path())?.scripts.resolve(&preset.id)?, updated);
     Ok(())
 }

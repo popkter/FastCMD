@@ -1,7 +1,7 @@
 use crate::{features::scripts::script_path, AppError, AppResult};
 use poptools_domain::{
-    render_template, validate_parameter_value, AppConfigSchema, AppPaths, ExecutorKind,
-    ToolDefinition,
+    render_template_with_parameters, validate_parameter_value, AppConfigSchema, AppPaths,
+    ExecutorKind, ToolDefinition,
 };
 use poptools_infra::{
     android::{
@@ -47,9 +47,70 @@ fn words(line: &str) -> AppResult<Vec<String>> {
     }
     Ok(result)
 }
+pub(super) fn resolve_values(
+    tool: &ToolDefinition,
+    values: &mut HashMap<String, Value>,
+) -> AppResult<()> {
+    for p in &tool.parameters {
+        let value = validate_parameter_value(p, values.get(&p.id).unwrap_or(&p.default))?;
+        values.insert(p.id.clone(), value);
+    }
+    let missing: Vec<_> = tool
+        .parameters
+        .iter()
+        .filter(|p| {
+            p.required
+                && values
+                    .get(&p.id)
+                    .map_or(true, |v| v.is_null() || v.as_str() == Some(""))
+        })
+        .map(|p| p.label.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(AppError::Invalid(format!(
+            "缺少必填参数：{}",
+            missing.join("、")
+        )));
+    }
+    Ok(())
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::String(value) => !value.is_empty(),
+        Value::Number(value) => value.as_f64().is_some_and(|n| n != 0.0),
+        Value::Array(value) => !value.is_empty(),
+        Value::Object(value) => !value.is_empty(),
+    }
+}
+
+fn render_arg(
+    template: &str,
+    tool: &ToolDefinition,
+    values: &HashMap<String, Value>,
+) -> AppResult<Option<String>> {
+    let template = if let Some((parameter, payload)) =
+        template.strip_prefix('?').and_then(|s| s.split_once(':'))
+    {
+        if !values.get(parameter).is_some_and(truthy) {
+            return Ok(None);
+        }
+        payload
+    } else {
+        template
+    };
+    Ok(Some(render_template_with_parameters(
+        template,
+        values,
+        &tool.parameters,
+    )?))
+}
+
 pub(super) fn build(
     tool: &ToolDefinition,
-    mut values: HashMap<String, Value>,
+    values: &HashMap<String, Value>,
     runtime: &RuntimeEnvironment,
     config: &AppConfigSchema,
     paths: &AppPaths,
@@ -59,11 +120,7 @@ pub(super) fn build(
     if !tool.enabled {
         return Err(AppError::Invalid("tool is disabled".into()));
     }
-    for p in &tool.parameters {
-        let value = validate_parameter_value(p, values.get(&p.id).unwrap_or(&p.default))?;
-        values.insert(p.id.clone(), value);
-    }
-    let render = |s: &str| render_template(s, &values);
+    let render = |s: &str| render_template_with_parameters(s, values, &tool.parameters);
     let exec = &tool.executor;
     let source = render(&exec.command)?;
     if source.trim().is_empty() {
@@ -72,8 +129,11 @@ pub(super) fn build(
     let args = exec
         .args
         .iter()
-        .map(|s| render(s))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|s| render_arg(s, tool, values))
+        .collect::<AppResult<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     let device = values
         .get("__android_device__")
         .and_then(Value::as_str)
@@ -117,14 +177,27 @@ pub(super) fn build(
         }
         ExecutorKind::Process => {
             let parts = if source_file.is_file() {
-                vec![exec.command.clone()]
+                Vec::new()
             } else {
-                words(&exec.command)?
+                // Remove declaration-only lines before splitting the command;
+                // render each word afterwards so values containing spaces stay
+                // a single argument, just as separately supplied args do.
+                let mut body = String::new();
+                for line in exec.command.split_inclusive('\n') {
+                    if !render(line)?.is_empty() {
+                        body.push_str(line);
+                    }
+                }
+                words(&body)?
             };
-            let (first, rest) = parts
-                .split_first()
-                .ok_or_else(|| AppError::Invalid("missing program".into()))?;
-            let first = render(first)?.trim_matches('"').to_owned();
+            let (first, rest) = if source_file.is_file() {
+                (source.trim_matches('"').to_owned(), &[][..])
+            } else {
+                let (first, rest) = parts
+                    .split_first()
+                    .ok_or_else(|| AppError::Invalid("missing program".into()))?;
+                (render(first)?.trim_matches('"').to_owned(), rest)
+            };
             let file = script_path(paths, &first);
             let program = if first.eq_ignore_ascii_case("adb") {
                 runtime.resolve(Executable::Adb, config)?
@@ -135,7 +208,9 @@ pub(super) fn build(
             };
             let mut cmd = Command::new(program);
             for arg in rest {
-                cmd.arg(render(arg)?);
+                if let Some(arg) = render_arg(arg, tool, values)? {
+                    cmd.arg(arg);
+                }
             }
             cmd.args(args);
             cmd
@@ -148,7 +223,7 @@ pub(super) fn build(
             };
             let mut cmd = Command::new(runtime.resolve(executable, config)?);
             if executable == Executable::Powershell {
-                cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
+                cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass"]);
             }
             let parts = if source.contains(['\n', '\r']) {
                 Vec::new()
@@ -169,13 +244,20 @@ pub(super) fn build(
                     cmd.arg(file).args(parts.iter().skip(1));
                 }
             } else {
-                cmd.arg(if executable == Executable::Powershell {
-                    "-Command"
-                } else {
-                    "-c"
-                })
-                .arg(source);
-                if executable == Executable::Bash {
+                match executable {
+                    Executable::Powershell => {
+                        cmd.arg("-Command").arg(format!(
+                            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {source}"
+                        ));
+                    }
+                    Executable::Bash => {
+                        cmd.arg("-lc").arg(source);
+                    }
+                    _ => {
+                        cmd.arg("-c").arg(source);
+                    }
+                }
+                if executable == Executable::Bash && !args.is_empty() {
                     cmd.arg("--");
                 }
             }
@@ -191,11 +273,20 @@ pub(super) fn build(
             } else {
                 fs::create_dir_all(&output)?;
                 let file = output.join("command.bat");
-                fs::write(&file, source.replace("\r\n", "\n").replace('\n', "\r\n"))?;
+                fs::write(
+                    &file,
+                    source
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n")
+                        .replace('\n', "\r\n"),
+                )?;
                 file
             };
             let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/d", "/q", "/c"]).arg(file).args(args);
+            cmd.args(["/d", "/q", "/c"])
+                .arg(file)
+                .args(args)
+                .stdin(std::process::Stdio::null());
             cmd
         }
         ExecutorKind::Url => {
@@ -251,10 +342,50 @@ pub(super) fn build(
         .unwrap_or_else(|| output.clone());
     cmd.current_dir(cwd)
         .env("POPTOOLS_OUTPUT_DIR", output)
+        .env("PYTHONUTF8", "1")
+        .env("NO_COLOR", "1")
+        .env("TERM", "dumb")
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUNBUFFERED", "1");
     for (k, v) in &exec.env {
         cmd.env(k, render(v)?);
     }
     Ok((cmd, projection))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poptools_domain::RuntimeSourceKind;
+    use poptools_platform::create_platform_integration;
+    use serde_json::json;
+
+    #[test]
+    fn inline_shell_flags_match_v1() -> AppResult<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path());
+        paths.ensure()?;
+        let runtime = RuntimeEnvironment::new(
+            paths.clone(),
+            create_platform_integration().process_terminator(),
+        );
+        let executable = std::env::current_exe()?.to_string_lossy().into_owned();
+        let mut config = AppConfigSchema::default();
+        config.powershell.provider = RuntimeSourceKind::Custom;
+        config.powershell.custom_executable = Some(executable.clone());
+        config.bash.provider = RuntimeSourceKind::Custom;
+        config.bash.custom_executable = Some(executable);
+        for (kind, expected) in [
+            ("powershell", vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; echo hello"]),
+            ("bash", vec!["-lc", "echo hello"]),
+        ] {
+            let tool = ToolDefinition::from_json_value(json!({
+                "id": "draft", "section": "custom", "title": "shell", "executor": {"kind": kind, "command": "echo hello"},
+            }))?;
+            let (command, _) = build(&tool, &HashMap::new(), &runtime, &config, &paths, false)?;
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), expected);
+        }
+        Ok(())
+    }
 }

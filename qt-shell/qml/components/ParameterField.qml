@@ -13,16 +13,40 @@ Loader {
     required property var parameterValues
     readonly property var initialValue: root.parameterValues[root.parameter.id] !== undefined
         ? root.parameterValues[root.parameter.id] : root.parameter.default
+    readonly property var savedDefaultValue: root.parameter.default
+    readonly property bool dirty: item !== null
+        && normalizedValue(item.valueForDefault) !== normalizedValue(savedDefaultValue)
     property bool framed: false
     property bool submitOnEnter: false
     property bool decadeCardLayout: false
     readonly property real contentLeftPadding: 13
     signal submitRequested()
+    signal valueEdited(string parameterId)
+    signal defaultSaveStarted()
+    signal defaultSaved(string parameterId, bool ok)
+
+    function normalizedValue(value) {
+        if (parameter.kind === "boolean")
+            return value === true || String(value).toLowerCase() === "true"
+        return String(value ?? "")
+    }
+
+    function storeValue(value) {
+        const previous = parameterValues[parameter.id] !== undefined
+            ? parameterValues[parameter.id] : savedDefaultValue
+        const changed = normalizedValue(previous) !== normalizedValue(value)
+        parameterValues[parameter.id] = value
+        if (changed && item !== null)
+            valueEdited(parameter.id)
+    }
 
     function saveDefault(value) {
         const values = {}
         values[root.parameter.id] = value
-        root.controller.saveParameterDefaults(values)
+        const parameterId = root.parameter.id
+        root.defaultSaveStarted()
+        const ok = root.controller.saveParameterDefaults(values)
+        root.defaultSaved(parameterId, ok)
     }
 
     function handleEnter(event, editor) {
@@ -46,6 +70,7 @@ Loader {
         border.color: root.item && root.item.activeFocus ? _visualPalette.primary : _visualPalette.outline
     }
     component ParameterDefaultButton: PrimaryButton {
+        objectName: "parameterDefaultButton"
         showHoverTips: !root.decadeCardLayout
         enabled: !root.controller.running
         width: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 30
@@ -55,13 +80,14 @@ Loader {
         iconName: "save"
         glyphSize: 19
         tonal: true
-        foregroundColor: _visualPalette.primaryText
+        foregroundColor: root.dirty ? _visualPalette.primary : _visualPalette.textSecondary
         border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
         border.color: LauncherStyle.decadeCardActionBorder
-        radius: Theme.radiusControl
+        radius: Theme.radiusSmall
         // Keep the button above the text edit menu's input overlay.
         z: 201
-        color: hovered ? _visualPalette.primaryContainerHover : _visualPalette.runtimeBadge
+        color: root.dirty ? _visualPalette.primaryContainer : _visualPalette.runtimeBadge
+        opacity: root.dirty || hovered ? 1.0 : 0.72
     }
 
     sourceComponent: root.parameter.kind === "choice"
@@ -74,6 +100,7 @@ Loader {
         id: textField
         AppTextField {
             id: parameterTextField
+            readonly property var valueForDefault: text
             Accessible.name: root.parameter.label
             readonly property bool pathPickerVisible:
                 root.parameter.kind === "file"
@@ -102,7 +129,7 @@ Loader {
             echoMode: root.parameter.kind === "secret"
                 ? TextInput.Password : TextInput.Normal
             background: null
-            onTextChanged: root.parameterValues[root.parameter.id] = text
+            onTextChanged: root.storeValue(text)
             Keys.onReturnPressed: event => root.handleEnter(event, parameterTextField)
             Keys.onEnterPressed: event => root.handleEnter(event, parameterTextField)
             FilePathDropArea {
@@ -159,6 +186,7 @@ Loader {
         id: multilineField
         TextArea {
             id: parameterTextArea
+            readonly property var valueForDefault: text
             Accessible.name: root.parameter.label
             text: String(root.initialValue ?? "")
             placeholderText: root.parameter.placeholder || ""
@@ -168,10 +196,10 @@ Loader {
             color: _visualPalette.textPrimary
             font.pixelSize: Theme.fontBody
             leftPadding: root.contentLeftPadding
-            rightPadding: 45
+            rightPadding: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize + 12 : 45
             wrapMode: TextEdit.Wrap
             background: null
-            onTextChanged: root.parameterValues[root.parameter.id] = text
+            onTextChanged: root.storeValue(text)
             Keys.onReturnPressed: event => root.handleEnter(event, parameterTextArea)
             Keys.onEnterPressed: event => root.handleEnter(event, parameterTextArea)
             FilePathDropArea {
@@ -193,6 +221,7 @@ Loader {
         id: choiceField
         AppComboBox {
             id: choiceControl
+            readonly property var valueForDefault: optionValue(currentIndex)
             Accessible.name: root.parameter.label
             background: null
             readonly property var choiceOptions: root.parameter.options || []
@@ -213,22 +242,48 @@ Loader {
             }
             textRole: choiceOptions.length > 0 && typeof choiceOptions[0] === "object" ? "label" : ""
             leftPadding: root.contentLeftPadding
+            rightPadding: choiceSaveButton.width + Theme.space40 + Theme.space8
             font.pixelSize: Theme.fontBody
             onCurrentIndexChanged: {
                 if (currentIndex >= 0)
-                    root.parameterValues[root.parameter.id] = optionValue(currentIndex)
+                    root.storeValue(optionValue(currentIndex))
+            }
+            ParameterDefaultButton {
+                id: choiceSaveButton
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space40
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: root.saveDefault(choiceControl.valueForDefault)
             }
         }
     }
 
     Component {
         id: radioField
-        ParameterRadioGroup {
-            leftPadding: root.contentLeftPadding
-            options: root.parameter.options || []
-            currentValue: String(root.initialValue ?? "")
-            onValueChanged: function(value) {
-                root.parameterValues[root.parameter.id] = value
+        FocusScope {
+            readonly property var valueForDefault: radioGroup.currentValue
+            property alias currentValue: radioGroup.currentValue
+            implicitHeight: Math.max(radioGroup.implicitHeight, radioSaveButton.height + 12)
+            ParameterRadioGroup {
+                id: radioGroup
+                anchors.left: parent.left
+                anchors.right: radioSaveButton.left
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                height: implicitHeight
+                focus: true
+                leftPadding: root.contentLeftPadding
+                options: root.parameter.options || []
+                currentValue: String(root.initialValue ?? "")
+                onValueChanged: value => root.storeValue(value)
+            }
+            ParameterDefaultButton {
+                id: radioSaveButton
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.top: parent.top
+                anchors.topMargin: 6
+                onClicked: root.saveDefault(radioGroup.currentValue)
             }
         }
     }
@@ -236,13 +291,23 @@ Loader {
     Component {
         id: booleanField
         AppCheckBox {
+            id: booleanControl
+            readonly property var valueForDefault: checked
             leftPadding: root.contentLeftPadding
+            rightPadding: booleanSaveButton.width + 12
             text: root.framed || root.decadeCardLayout ? (checked ? "已启用" : "未启用") : ""
             Accessible.name: root.parameter.label
             checked: root.initialValue === true
                 || String(root.initialValue).toLowerCase() === "true"
-            onToggled: root.parameterValues[root.parameter.id] = checked
-            Component.onCompleted: root.parameterValues[root.parameter.id] = checked
+            onToggled: root.storeValue(checked)
+            Component.onCompleted: root.storeValue(checked)
+            ParameterDefaultButton {
+                id: booleanSaveButton
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: root.saveDefault(booleanControl.checked)
+            }
         }
     }
 }

@@ -13,6 +13,28 @@ AppDialog {
     property string selectedIcon: "terminal"
     property string androidDetectionText: ""
     property string saveError: ""
+    property var templatePreviewParameters: []
+    property string templatePreviewResult: ""
+    property string templatePreviewError: ""
+    property bool templatePreviewExpanded: false
+    readonly property var parameterSnippets: [
+        {label: "文本", snippet: "${参数名:默认值}", name: "参数名"},
+        {label: "多行文本", snippet: "${内容@multiline:默认内容}", name: "内容"},
+        {label: "整数", snippet: "${数量@integer:1}", name: "数量"},
+        {label: "数字", snippet: "${数值@number:1.0}", name: "数值"},
+        {label: "开关", snippet: "${启用@boolean:true}", name: "启用"},
+        {label: "下拉选择", snippet: "${模式@choice:选项A=a|选项B=b}", name: "模式"},
+        {label: "单选按钮", snippet: "${环境@radio:开发=dev|生产=prod}", name: "环境"},
+        {label: "选择文件", snippet: "${文件路径@file}", name: "文件路径"},
+        {label: "选择文件夹", snippet: "${目录路径@dir}", name: "目录路径"},
+        {label: "密码", snippet: "${密钥@secret}", name: "密钥"},
+        {label: "Var 复用变量", snippet: "Var item = ${显示名:默认值}\n${item}", name: "显示名"}
+    ]
+    readonly property var parameterTypeLabels: ({
+        text: "文本", multiline: "多行文本", integer: "整数", number: "数字",
+        boolean: "开关", choice: "下拉选择", radio: "单选按钮", file: "文件",
+        directory: "文件夹", secret: "密码", android_device: "Android 设备"
+    })
     readonly property var androidModes: [
         { "label": "自动检测", "value": "auto" },
         { "label": "使用", "value": "use" },
@@ -164,6 +186,34 @@ AppDialog {
         return 0
     }
 
+    function refreshTemplatePreview() {
+        templatePreviewTimer.stop()
+        if (!root.controller || typeof root.controller.previewCommandTemplate !== "function")
+            return
+        const preview = root.controller.previewCommandTemplate(commandArea.text)
+        templatePreviewParameters = preview.parameters || []
+        templatePreviewResult = preview.result || ""
+        templatePreviewError = preview.error || ""
+    }
+
+    function parameterChipText(parameter) {
+        let text = (parameterTypeLabels[parameter.kind] || parameter.kind) + " · " + parameter.label
+        if (parameter.options && parameter.options.length > 0)
+            text += " (" + parameter.options.length + "项)"
+        else if (parameter.default !== undefined && parameter.default !== null && String(parameter.default).length > 0)
+            text += " [" + (parameter.kind === "secret" ? "••••" : String(parameter.default)) + "]"
+        return text
+    }
+
+    function insertParameterSnippet(entry) {
+        const pos = commandArea.cursorPosition
+        commandArea.insert(pos, entry.snippet)
+        insertParamPopup.close()
+        commandArea.forceActiveFocus()
+        const start = pos + entry.snippet.indexOf("${") + 2
+        commandArea.select(start, start + entry.name.length)
+    }
+
     function openForCreate(command, kind) {
         saveError = ""
         editMode = false
@@ -171,6 +221,8 @@ AppDialog {
         descriptionField.text = ""
         kindBox.currentIndex = kindIndex(kind || "powershell")
         commandArea.text = command || ""
+        templatePreviewExpanded = false
+        refreshTemplatePreview()
         selectedIcon = "terminal"
         androidModeBox.currentIndex = 0
         open()
@@ -197,6 +249,8 @@ AppDialog {
                 scriptParts.push(executor.args[index])
         }
         commandArea.text = scriptParts.join(" ")
+        templatePreviewExpanded = false
+        refreshTemplatePreview()
         open()
         commandArea.forceActiveFocus()
     }
@@ -227,6 +281,11 @@ AppDialog {
         function onCommandSaveFailed(message) { root.saveError = message }
     }
 
+    Timer {
+        id: templatePreviewTimer
+        interval: 300
+        onTriggered: root.refreshTemplatePreview()
+    }
     Timer {
         id: detectionTimer
         interval: 350
@@ -533,14 +592,68 @@ AppDialog {
                                 font.pixelSize: Theme.fontSupporting
                                 font.weight: Font.DemiBold
                             }
-                            Item { Layout.fillWidth: true }
                             Text {
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignRight
                                 elide: Text.ElideRight
-                                text: "参数格式：${名称@类型:默认值}；支持文本、多行、数字、复选框、下拉、单选、路径和密码"
+                                text: "参数格式：${名称@类型:默认值}"
                                 color: _visualPalette.textSecondary
                                 font.pixelSize: Theme.fontMicro
+                            }
+                            PrimaryButton {
+                                id: insertParamButton
+                                objectName: "commandEditorInsertParamButton"
+                                Layout.preferredHeight: 30
+                                text: "插入参数"
+                                iconName: "add_circle"
+                                tonal: true
+                                glyphSize: 17
+                                labelFontSize: Theme.fontCaption
+                                onClicked: insertParamPopup.open()
+
+                                Popup {
+                                    id: insertParamPopup
+                                    objectName: "commandEditorInsertParamPopup"
+                                    x: insertParamButton.width - width
+                                    y: insertParamButton.height + 4
+                                    width: Math.min(350, root.width - 48)
+                                    height: Math.min(11 * 36 + 12, 300)
+                                    padding: 6
+                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                    background: AppPopupSurface {}
+                                    contentItem: ListView {
+                                        clip: true
+                                        model: root.parameterSnippets
+                                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                        delegate: ItemDelegate {
+                                            required property var modelData
+                                            required property int index
+                                            objectName: "commandEditorSnippet_" + index
+                                            width: ListView.view.width
+                                            height: 36
+                                            onClicked: root.insertParameterSnippet(modelData)
+                                            contentItem: RowLayout {
+                                                Text {
+                                                    text: modelData.label
+                                                    font.pixelSize: Theme.fontCaption
+                                                    color: _visualPalette.textPrimary
+                                                }
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.snippet.replace(/\n/g, " ")
+                                                    font.family: "Cascadia Mono"
+                                                    font.pixelSize: Theme.fontSmall
+                                                    color: _visualPalette.textSecondary
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                            background: Rectangle {
+                                                radius: Theme.radiusSmall
+                                                color: parent.hovered ? _visualPalette.primaryContainer : "transparent"
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -581,31 +694,104 @@ AppDialog {
                                 wrapMode: TextEdit.NoWrap
                                 selectByMouse: true
                                 background: null
+                                onTextChanged: templatePreviewTimer.restart()
                             }
                         }
                     }
                 }
                 Rectangle {
+                    objectName: "commandEditorTemplatePreview"
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space24
                     Layout.rightMargin: Theme.space24
-                    Layout.preferredHeight: helperText.implicitHeight + 22
+                    Layout.preferredHeight: previewContent.implicitHeight + 20
                     radius: Theme.radiusMedium
                     color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                     GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
-                    RowLayout {
+                    ColumnLayout {
+                        id: previewContent
                         anchors.fill: parent
-                        anchors.leftMargin: 13
-                        anchors.rightMargin: 13
+                        anchors.margins: 10
                         spacing: 9
-                        MaterialIcon { icon: "info"; iconSize: 20; color: _visualPalette.textSecondary }
-                        Text {
-                            id: helperText
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: "例如 ${次数@integer:3}、${启用@boolean:true}、${模式@choice:开启=1|关闭=0}、${环境@radio:开发=dev|生产=prod}。省略类型默认文本；旧版写法继续兼容。重复参数可用 Var 声明；@secret 隐藏输入，也支持声明和保存默认值。"
-                            color: _visualPalette.textSecondary
-                            font.pixelSize: Theme.fontCaption
-                            wrapMode: Text.WordWrap
+                            visible: root.templatePreviewError.length > 0 || root.templatePreviewParameters.length === 0
+                            MaterialIcon {
+                                icon: root.templatePreviewError.length > 0 ? "error" : "info"
+                                iconSize: 18
+                                color: root.templatePreviewError.length > 0 ? _visualPalette.errorColor : _visualPalette.textSecondary
+                            }
+                            Text {
+                                objectName: "commandEditorPreviewMessage"
+                                Layout.fillWidth: true
+                                text: root.templatePreviewError || "未检测到参数占位符"
+                                color: root.templatePreviewError.length > 0 ? _visualPalette.errorColor : _visualPalette.textSecondary
+                                font.pixelSize: Theme.fontCaption
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        Flow {
+                            id: parameterChips
+                            objectName: "commandEditorParameterChips"
+                            Layout.fillWidth: true
+                            visible: root.templatePreviewParameters.length > 0
+                            spacing: Theme.space4
+                            Repeater {
+                                model: root.templatePreviewParameters
+                                Rectangle {
+                                    required property var modelData
+                                    objectName: "commandEditorParameterChip"
+                                    width: Math.min(parameterChips.width, chipLabel.implicitWidth + 16)
+                                    height: 25
+                                    radius: Theme.radiusSmall
+                                    color: _visualPalette.primaryContainer
+                                    Text {
+                                        id: chipLabel
+                                        anchors.fill: parent
+                                        anchors.margins: 4
+                                        verticalAlignment: Text.AlignVCenter
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: root.parameterChipText(modelData)
+                                        color: _visualPalette.primaryText
+                                        font.pixelSize: Theme.fontCaption
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                        PrimaryButton {
+                            objectName: "commandEditorPreviewResultToggle"
+                            visible: parameterChips.visible
+                            Layout.preferredHeight: 28
+                            text: "预览替换结果"
+                            iconName: root.templatePreviewExpanded ? "expand_less" : "expand_more"
+                            tonal: true
+                            glyphSize: 17
+                            labelFontSize: Theme.fontCaption
+                            onClicked: root.templatePreviewExpanded = !root.templatePreviewExpanded
+                        }
+                        DesktopScrollView {
+                            id: resultScroll
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(120, Math.max(36, renderedCommand.implicitHeight))
+                            visible: parameterChips.visible && root.templatePreviewExpanded
+                            clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                            TextArea {
+                                id: renderedCommand
+                                objectName: "commandEditorRenderedResult"
+                                width: resultScroll.availableWidth
+                                text: root.templatePreviewResult
+                                readOnly: true
+                                selectByMouse: true
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.WrapAnywhere
+                                color: _visualPalette.textPrimary
+                                font.family: "Cascadia Mono"
+                                font.pixelSize: Theme.fontCaption
+                                background: null
+                            }
                         }
                     }
                 }

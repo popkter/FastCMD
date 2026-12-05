@@ -484,11 +484,25 @@ bool AppController::saveSelected(const QString &title,const QString &description
 bool AppController::updateDefault(const QString &toolId,const QString &parameterId,const QString &value) {
     return saveDefaults(toolId,{{parameterId,value}});
 }
+QVariantMap AppController::previewCommandTemplate(const QString &command) const {
+    const auto r=m_bridge->invoke(QStringLiteral("render_parameter_template"),{
+        {QStringLiteral("command"),command},{QStringLiteral("args"),QJsonArray{}},
+        {QStringLiteral("values"),QJsonObject{}}});
+    const auto preview=r.object();
+    return {{QStringLiteral("parameters"),preview.value(QStringLiteral("parameters")).toArray().toVariantList()},
+        {QStringLiteral("result"),preview.value(QStringLiteral("result")).toString()},
+        {QStringLiteral("error"),r.ok ? preview.value(QStringLiteral("error")).toString() : r.errorMessage}};
+}
 bool AppController::saveDefaults(const QString &toolId,const QVariantMap &values) {
-    if (!m_raw.contains(toolId) || runningFor(toolId)) return false;
+    if (!m_raw.contains(toolId) || runningFor(toolId)) {
+        setToolStatus(toolId,QStringLiteral("默认值保存失败：当前脚本不存在或正在运行"));
+        return false;
+    }
     QJsonObject inputs;
     for (auto it=values.cbegin();it!=values.cend();++it)
-        inputs.insert(it.key(),it.value().toString());
+        inputs.insert(it.key(),it.value().typeId()==QMetaType::Bool
+            ? (it.value().toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+            : it.value().toString());
     const auto r=m_bridge->invoke(QStringLiteral("save_parameter_defaults"),{
         {QStringLiteral("tool_id"),toolId},{QStringLiteral("values"),inputs}});
     QString message;

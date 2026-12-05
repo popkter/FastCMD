@@ -15,6 +15,14 @@ Item {
         id: backend
         property bool running: false
         property var savedDefaults: ({})
+        property bool saveDefaultsOk: true
+        property var refreshSavedDefaults: null
+        property int previewCalls: 0
+        property int runCalls: 0
+        property string statusText: "就绪"
+        property string consoleText: ""
+        property var selectedTool: ({})
+        signal stateChanged()
         property int guideCalls: 0
         property string pythonEnvironmentDirectory: "test-python"
         property bool pythonDependencyInstalling: false
@@ -62,7 +70,24 @@ Item {
         property var processes: [{label: "fixture · PID 123"}]
         property int refreshCalls: 0
 
-        function saveParameterDefaults(values) { savedDefaults = values; return true }
+        function saveParameterDefaults(values) {
+            savedDefaults = values
+            if (saveDefaultsOk && refreshSavedDefaults)
+                refreshSavedDefaults(values)
+            return saveDefaultsOk
+        }
+        function previewAndroidDetection(kind, command, mode) { return "无需 Android 设备" }
+        function previewCommandTemplate(command) {
+            ++previewCalls
+            if (command === "invalid")
+                return {parameters: [], result: "", error: "invalid parameter type"}
+            if (command.includes("${Name:old}"))
+                return {parameters: [{id: "Name", label: "Name", kind: "text", default: "old"}],
+                        result: command.replace("${Name:old}", "old"), error: ""}
+            return {parameters: [], result: command, error: ""}
+        }
+        function runSelected(values) { ++runCalls; return true }
+        function clearConsole() {}
         function previewGuideTemplate(text, values) {
             ++guideCalls
             return {parameters: [{id: "name", label: "Name", kind: "text", default: "old"}],
@@ -105,6 +130,14 @@ Item {
     Component {
         id: parameterComponent
         ParameterField { width: 400; height: 44 }
+    }
+    Component {
+        id: commandEditorComponent
+        CommandEditorDialog {}
+    }
+    Component {
+        id: detailPanelComponent
+        CustomToolDetailPanel { width: 800; height: 620 }
     }
     Component {
         id: guideComponent
@@ -197,6 +230,10 @@ Item {
         }
         function init() {
             backend.savedDefaults = ({})
+            backend.saveDefaultsOk = true
+            backend.refreshSavedDefaults = null
+            backend.previewCalls = 0
+            backend.runCalls = 0
             backend.guideCalls = 0
             backend.installedPackages = ""
             backend.cancelCalls = 0
@@ -229,6 +266,144 @@ Item {
             click(byText(field.item, "设为默认值"))
             compare(backend.savedDefaults.message, "saved from form")
             compare(field.parameterValues.message, "saved from form")
+        }
+        function test_commandEditorTemplatePreview() {
+            const editor = createTemporaryObject(commandEditorComponent, harness, {controller: backend})
+            verify(editor)
+            editor.openForCreate("echo ${Name:old}", "powershell")
+            tryVerify(() => editor.opened)
+            compare(backend.previewCalls, 1)
+            const chip = findChild(editor.contentItem, "commandEditorParameterChip")
+            verify(chip)
+            compare(chip.children[0].text, "文本 · Name [old]")
+            const result = findChild(editor.contentItem, "commandEditorRenderedResult")
+            verify(result.readOnly)
+            verify(!result.visible)
+            const toggle = findChild(editor.contentItem, "commandEditorPreviewResultToggle")
+            verify(toggle, "preview toggle")
+            click(toggle)
+            tryVerify(() => result.visible)
+            compare(result.text, "echo old")
+            click(toggle)
+            tryVerify(() => !result.visible)
+
+            const script = findChild(editor.contentItem, "commandEditorScriptText")
+            script.text = "invalid"
+            compare(backend.previewCalls, 1)
+            tryCompare(editor, "templatePreviewError", "invalid parameter type")
+            const message = findChild(editor.contentItem, "commandEditorPreviewMessage")
+            verify(message.visible)
+            compare(message.text, "invalid parameter type")
+
+            script.text = "echo tail"
+            script.forceActiveFocus()
+            script.cursorPosition = 5
+            const insertButton = findChild(editor.contentItem, "commandEditorInsertParamButton")
+            verify(insertButton, "snippet picker button")
+            click(insertButton)
+            const popup = findChild(editor.contentItem, "commandEditorInsertParamPopup")
+            tryVerify(() => popup.opened)
+            compare(popup.contentItem.count, 11)
+            tryVerify(() => popup.contentItem.itemAtIndex(0) !== null, 2000, "snippet delegate")
+            click(popup.contentItem.itemAtIndex(0))
+            tryCompare(script, "text", "echo ${参数名:默认值}tail")
+            compare(script.selectedText, "参数名")
+            verify(script.activeFocus)
+            editor.close()
+        }
+        function test_parameterDefaultKinds_data() {
+            return [
+                {tag: "text", kind: "text", old: "old", value: "new"},
+                {tag: "multiline", kind: "multiline", old: "old", value: "new\nline"},
+                {tag: "integer", kind: "integer", old: "1", value: "2"},
+                {tag: "number", kind: "number", old: "1.2", value: "2.5"},
+                {tag: "file", kind: "file", old: "old.txt", value: "new.txt"},
+                {tag: "directory", kind: "directory", old: "old", value: "new"},
+                {tag: "secret", kind: "secret", old: "old", value: "new"},
+                {tag: "boolean_true", kind: "boolean", old: "false", value: true},
+                {tag: "boolean_false", kind: "boolean", old: true, value: false},
+                {tag: "choice", kind: "choice", old: "a", value: "b"},
+                {tag: "radio", kind: "radio", old: "a", value: "b"}
+            ]
+        }
+        function test_parameterDefaultKinds(data) {
+            const parameter = {id: "value", label: "Value", kind: data.kind, default: data.old,
+                               options: [{label: "First", value: "a"}, {label: "Second", value: "b"}]}
+            const field = createTemporaryObject(parameterComponent, harness, {
+                controller: backend, parameter: parameter, parameterValues: ({})
+            })
+            verify(field)
+            tryVerify(() => field.item !== null)
+            verify(!field.dirty)
+            const saved = createTemporaryObject(signalSpyComponent, harness, {target: field, signalName: "defaultSaved"})
+            const edited = createTemporaryObject(signalSpyComponent, harness, {target: field, signalName: "valueEdited"})
+            waitForRendering(field)
+            if (data.kind === "boolean")
+                mouseClick(field.item, 22, field.item.height / 2)
+            else if (data.kind === "choice")
+                field.item.currentIndex = 1
+            else if (data.kind === "radio")
+                click(byText(field.item, "Second"))
+            else
+                field.item.text = data.value
+            tryVerify(() => field.dirty)
+            compare(edited.count, 1)
+            compare(edited.signalArguments[0][0], "value")
+            click(byText(field.item, "设为默认值"))
+            compare(backend.savedDefaults.value, data.value)
+            compare(saved.count, 1)
+            compare(Array.from(saved.signalArguments[0]), ["value", true])
+            field.parameter = Object.assign({}, parameter, {default: data.value})
+            tryVerify(() => !field.dirty)
+            backend.saveDefaultsOk = false
+            click(byText(field.item, "设为默认值"))
+            compare(Array.from(saved.signalArguments[1]), ["value", false])
+        }
+        function test_requiredParameterValidation() {
+            const panel = createTemporaryObject(detailPanelComponent, harness, {
+                controller: backend, androidBackend: backend, parentWindow: harness.Window.window,
+                displayedTool: {id: "custom.fixture", title: "Fixture", executor: {kind: "powershell"},
+                    parameters: [{id: "name", label: "名称", kind: "text", required: true, default: ""},
+                                 {id: "enabled", label: "启用", kind: "boolean", required: true, default: false}]},
+                parameterValues: ({})
+            })
+            verify(panel)
+            const toast = createTemporaryObject(signalSpyComponent, harness, {target: panel, signalName: "toastRequested"})
+            const row = findChild(panel, "customParameterRow_name")
+            const input = findChild(panel, "customParameterInput_name")
+            const hint = findChild(panel, "customParameterMissingHint_name")
+            verify(row && input && hint)
+            waitForRendering(panel)
+            click(findChild(panel, "customRunButton"))
+            compare(panel.missingParameterIds, ["name"])
+            compare(backend.runCalls, 0)
+            verify(row.isMissing)
+            compare(row.border.width, 2)
+            verify(hint.visible)
+            tryVerify(() => input.item.activeFocus)
+            compare(Array.from(toast.signalArguments[0]), ["请先填写必填参数：名称", true])
+            keyClick(Qt.Key_F)
+            compare(panel.missingParameterIds.length, 0)
+            verify(!row.isMissing)
+            verify(!hint.visible)
+            backend.refreshSavedDefaults = values => {
+                const parameters = panel.displayedTool.parameters.map(parameter =>
+                    values[parameter.id] === undefined ? parameter
+                        : Object.assign({}, parameter, {default: values[parameter.id]}))
+                panel.displayedTool = Object.assign({}, panel.displayedTool, {parameters: parameters})
+            }
+            click(byText(input.item, "设为默认值"))
+            compare(Array.from(toast.signalArguments[1]), ["已设为默认值", false])
+            const refreshedInput = findChild(panel, "customParameterInput_name")
+            tryVerify(() => refreshedInput.item && !refreshedInput.dirty)
+            backend.saveDefaultsOk = false
+            click(byText(refreshedInput.item, "设为默认值"))
+            compare(Array.from(toast.signalArguments[2]), ["保存默认值失败", true])
+            compare(panel.parameterValues.name, refreshedInput.item.text)
+            verify(panel.parameterValues.name.length > 0)
+            waitForRendering(panel)
+            panel.runSelectedTool()
+            compare(backend.runCalls, 1)
         }
         function test_themeStyleSelection() {
             settingsBackend.themeStyle = "material3"

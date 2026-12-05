@@ -147,8 +147,17 @@ impl ToolAnalysisService {
         let templates: Vec<_> = std::iter::once(command)
             .chain(args.iter().map(String::as_str))
             .collect();
+        let parameters = match synchronize_parameters(&templates, &[]) {
+            Ok(parameters) => parameters,
+            Err(error) => {
+                return TemplatePreviewResult {
+                    parameters: Vec::new(),
+                    result: String::new(),
+                    error: Some(error.to_string()),
+                }
+            }
+        };
         let preview = || -> AppResult<_> {
-            let parameters = synchronize_parameters(&templates, &[])?;
             let resolved = parameters
                 .iter()
                 .map(|p| {
@@ -163,16 +172,16 @@ impl ToolAnalysisService {
                 .iter()
                 .map(|template| render_template_with_parameters(template, &resolved, &parameters))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok((parameters, rendered.join(" ")))
+            Ok(rendered.join(" "))
         };
         match preview() {
-            Ok((parameters, result)) => TemplatePreviewResult {
+            Ok(result) => TemplatePreviewResult {
                 parameters,
                 result,
                 error: None,
             },
             Err(error) => TemplatePreviewResult {
-                parameters: Vec::new(),
+                parameters,
                 result: String::new(),
                 error: Some(error.to_string()),
             },
@@ -234,7 +243,10 @@ impl ScriptCatalogService {
     pub fn create(&self, mut tool: ToolDefinition) -> AppResult<ToolDefinition> {
         tool.id = format!("custom.{}", Uuid::new_v4());
         tool.revision = 1;
-        self.save(tool, false, None)
+        if tool.title.trim().is_empty() {
+            tool.title = "未命名命令".into();
+        }
+        self.save(tool, false)
     }
     pub fn resolve(&self, id: &str) -> AppResult<ToolDefinition> {
         self.catalog
@@ -248,71 +260,102 @@ impl ScriptCatalogService {
             .ok_or_else(|| AppError::NotFound(id.into()))
     }
     pub fn update(&self, tool: ToolDefinition) -> AppResult<ToolDefinition> {
-        self.save(tool, true, None)
+        self.save(tool, true)
     }
     pub fn save_parameter_defaults(
         &self,
         tool_id: &str,
         values: &BTreeMap<String, String>,
     ) -> AppResult<ToolDefinition> {
-        let mut tool = self.resolve(tool_id)?;
-        if tool.section != ToolSection::Custom
-            || tool.origin != ToolOrigin::Custom
-            || !tool.editable
-        {
-            return Err(AppError::Invalid(
-                "tool is not an editable custom script".into(),
-            ));
+        let mut registry = self.catalog.registry.write();
+        let _workspace = self.catalog.lock_workspace()?;
+        *registry = self.catalog.reload()?;
+        let mut tool = registry
+            .get(tool_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound(tool_id.into()))?;
+        if values.is_empty() {
+            return Ok(tool);
         }
         for (id, value) in values {
             let parameter = tool
                 .parameters
-                .iter()
+                .iter_mut()
                 .find(|p| p.id == *id)
                 .ok_or_else(|| AppError::Invalid(format!("unknown parameter {id}")))?;
-            if matches!(
-                parameter.kind,
-                ParameterKind::Choice
-                    | ParameterKind::Radio
-                    | ParameterKind::Boolean
-                    | ParameterKind::AndroidDevice
-            ) {
+            if parameter.kind == ParameterKind::AndroidDevice {
                 return Err(AppError::Invalid(format!(
-                    "parameter {id} is not a text input"
+                    "parameter {id} is not a user control"
                 )));
             }
-            validate_parameter_value(parameter, &Value::from(value.as_str()))?;
-        }
-        if values.is_empty() {
-            return Ok(tool);
-        }
-        let exec = &mut tool.executor;
-        let mut env: Vec<_> = exec.env.iter_mut().collect();
-        env.sort_by_key(|(k, _)| *k);
-        let mut templates: Vec<_> = std::iter::once(&mut exec.command)
-            .chain(&mut exec.args)
-            .chain(exec.cwd.iter_mut())
-            .chain(env.into_iter().map(|(_, v)| v))
-            .collect();
-        for (id, value) in values {
-            let parts: Vec<_> = templates.iter().map(|s| s.as_str()).collect();
-            // V1 also stores literal defaults that cannot be encoded in placeholder syntax.
-            if let Ok(rewritten) =
-                rewrite_parameter_defaults(&parts, &BTreeMap::from([(id.clone(), value.clone())]))
+            if (parameter.kind == ParameterKind::Boolean && value.is_empty())
+                || (matches!(parameter.kind, ParameterKind::Choice | ParameterKind::Radio)
+                    && !parameter
+                        .options
+                        .iter()
+                        .any(|option| option.value() == value))
             {
-                for (template, replacement) in templates.iter_mut().zip(rewritten) {
-                    **template = replacement;
+                return Err(AppError::Invalid(format!(
+                    "invalid default for parameter {id}"
+                )));
+            }
+            // V1 stores the user's literal default; validation normalizes
+            // booleans when resolving inputs for execution.
+            let default = Value::from(value.as_str());
+            validate_parameter_value(parameter, &default)?;
+            parameter.default = default;
+        }
+        if tool.editable {
+            let exec = &mut tool.executor;
+            let mut env: Vec<_> = exec.env.iter_mut().collect();
+            env.sort_by_key(|(k, _)| *k);
+            let mut templates: Vec<_> = std::iter::once(&mut exec.command)
+                .chain(&mut exec.args)
+                .chain(exec.cwd.iter_mut())
+                .chain(env.into_iter().map(|(_, v)| v))
+                .collect();
+            for (id, value) in values {
+                let parts: Vec<_> = templates.iter().map(|s| s.as_str()).collect();
+                // Metadata can represent literals that placeholder syntax cannot.
+                if let Ok(rewritten) = rewrite_parameter_defaults(
+                    &parts,
+                    &BTreeMap::from([(id.clone(), value.clone())]),
+                ) {
+                    for (template, replacement) in templates.iter_mut().zip(rewritten) {
+                        **template = replacement;
+                    }
+                }
+            }
+            // Keep option ordering synchronized with rewritten definitions, but
+            // retain metadata defaults (including values not representable in syntax).
+            let parts: Vec<_> = templates.iter().map(|s| s.as_str()).collect();
+            if let Ok(parsed) = synchronize_parameters(&parts, &tool.parameters) {
+                for parameter in &mut tool.parameters {
+                    if values.contains_key(&parameter.id) {
+                        if let Some(definition) = parsed.iter().find(|p| {
+                            p.id == parameter.id
+                                && p.kind == parameter.kind
+                                && !p.options.is_empty()
+                        }) {
+                            parameter.options.clone_from(&definition.options);
+                        }
+                    }
                 }
             }
         }
-        self.save(tool, true, Some(values))
+        tool.revision = tool
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| AppError::Invalid("revision overflow".into()))?;
+        if tool.origin != ToolOrigin::Custom {
+            tool.origin = ToolOrigin::Override;
+        }
+        self.catalog.repo.save_tool(&tool)?;
+        *registry = self.catalog.reload()?;
+        self.analysis.invalidate(tool_id);
+        Ok(tool)
     }
-    fn save(
-        &self,
-        mut tool: ToolDefinition,
-        update: bool,
-        defaults: Option<&BTreeMap<String, String>>,
-    ) -> AppResult<ToolDefinition> {
+    fn save(&self, mut tool: ToolDefinition, update: bool) -> AppResult<ToolDefinition> {
         let mut registry = self.catalog.registry.write();
         let _workspace = self.catalog.lock_workspace()?;
         *registry = self.catalog.reload()?;
@@ -351,23 +394,7 @@ impl ScriptCatalogService {
             .chain(env.into_iter().map(|(_, v)| v))
             .map(String::as_str)
             .collect::<Vec<_>>();
-        let mut parameters = synchronize_parameters(&templates, &tool.parameters)?;
-        if let Some(defaults) = defaults {
-            // Retain saved metadata, including legacy parameters outside the template.
-            for old in &tool.parameters {
-                if !parameters.iter().any(|p| p.id == old.id) {
-                    parameters.push(old.clone());
-                }
-            }
-            for parameter in &mut parameters {
-                if let Some(value) = defaults.get(&parameter.id) {
-                    parameter.default = Value::from(value.as_str());
-                } else if let Some(old) = tool.parameters.iter().find(|p| p.id == parameter.id) {
-                    parameter.default = old.default.clone();
-                }
-            }
-        }
-        tool.parameters = parameters;
+        tool.parameters = synchronize_parameters(&templates, &tool.parameters)?;
         self.catalog.repo.save_tool(&tool)?;
         *registry = self.catalog.reload()?;
         if !update {
@@ -415,7 +442,7 @@ impl ScriptCatalogService {
         Ok(encode_custom_tool(&self.get(id)?)?)
     }
     pub fn import(&self, text: &str) -> AppResult<ToolDefinition> {
-        self.save(decode_custom_tool(text)?, false, None)
+        self.save(decode_custom_tool(text)?, false)
     }
     pub fn record_tool_use(&self, id: &str) -> AppResult<()> {
         let registry = self.catalog.registry.read();
@@ -519,8 +546,11 @@ fn matches_search(tool: &ToolDefinition, query: &str) -> bool {
         return true;
     }
     let text = format!(
-        "{} {} {:?}",
-        tool.title, tool.description, tool.executor.kind
+        "{} {} {:?} {}",
+        tool.title,
+        tool.description,
+        tool.executor.kind,
+        tool.tags.join(" ")
     )
     .to_lowercase();
     if text.contains(query) {

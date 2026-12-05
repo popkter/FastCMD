@@ -513,3 +513,185 @@ fn cancellation_and_local_update_dispatch() {
     assert_eq!(config["update"]["pending_update"]["version"], "99.0.0");
     assert_eq!(handle.ok("update_cancel_download", json!({})), false);
 }
+
+#[test]
+fn runner_output_fixture() {
+    use std::io::Write;
+    if std::env::var_os("POPTOOLS_FFI_RUNNER_FIXTURE").is_none() {
+        return;
+    }
+    for (key, expected) in [
+        ("PYTHONUTF8", "1"),
+        ("PYTHONIOENCODING", "utf-8"),
+        ("PYTHONUNBUFFERED", "1"),
+        ("NO_COLOR", "1"),
+        ("TERM", "dumb"),
+        ("POPTOOLS_FLAG", "true"),
+    ] {
+        assert_eq!(std::env::var(key).unwrap(), expected);
+    }
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(cwd.file_name().unwrap(), "fixture cwd");
+    let secret = std::env::var("POPTOOLS_SECRET").unwrap();
+    let mut stdout = std::io::stdout().lock();
+    write!(stdout, "\n\x1b[31m测试\x1b[0m {}", &secret[..4]).unwrap();
+    stdout.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(40));
+    writeln!(stdout, "{}", &secret[4..]).unwrap();
+    stdout.flush().unwrap();
+    let mut stderr = std::io::stderr().lock();
+    write!(stderr, "\x1b]title\x07stderr {secret}\x1b[0m").unwrap();
+    stderr.flush().unwrap();
+}
+
+#[test]
+fn runner_validates_and_renders_all_parts_with_clean_console() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let cwd = data.path().join("fixture cwd");
+    std::fs::create_dir(&cwd).unwrap();
+    let secret = "fixture-private-value";
+    let command = format!(
+        "Var flag = ${{Flag@boolean:true}}\nVar dir = ${{Folder@dir:{}}}\nVar token = ${{Token@secret:{secret}}}\nVar fixture = ${{Fixture:runner_output_fixture}}\nVar program = ${{Program@file:{}}}\n${{program}}",
+        cwd.display(),
+        std::env::current_exe().unwrap().display(),
+    );
+    let tool = handle.ok("create_custom_tool", json!({"tool": {
+        "id": "draft", "section": "custom", "title": "Runner parity",
+        "executor": {
+            "kind": "process", "command": command,
+            "args": ["?flag:--exact", "?flag:${fixture}", "?flag:--nocapture",
+                     "?missing:--bad", "?off:--bad", "?nil:--bad", "?empty:--bad", "?zero:--bad"],
+            "cwd": "${dir}",
+            "env": {"POPTOOLS_FFI_RUNNER_FIXTURE": "1", "POPTOOLS_FLAG": "${flag}", "POPTOOLS_SECRET": "${token}"}
+        }
+    }}));
+    let id = tool["id"].as_str().unwrap();
+    let invalid = handle.invoke(
+        "run_tool",
+        json!({"tool_id": id, "values": {"dir": null, "token": ""}}),
+    );
+    assert_eq!(invalid["error"]["code"], "invalid");
+    assert!(invalid["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("缺少必填参数：Folder、Token"));
+    let lines = handle.ok("get_console_snapshot", json!({"tool_id": id}));
+    assert_eq!(lines.as_array().unwrap().len(), 1);
+    assert_eq!(lines[0]["text"], "缺少必填参数：Folder、Token");
+    assert_eq!(handle.ok("running_tools", json!({})), json!([]));
+    assert_eq!(
+        handle.ok(
+            "run_tool",
+            json!({"tool_id": id, "values": {"off": false, "nil": null, "empty": "", "zero": 0}})
+        )["decision"],
+        "start"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while handle.ok("running_tools", json!({})) != json!([]) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let lines = handle.ok("get_console_snapshot", json!({"tool_id": id}));
+    let lines = lines.as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["stream"] == "stdout" && line["text"] == "测试 ***"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["stream"] == "stderr" && line["text"] == "stderr ***"),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line["text"].as_str().unwrap().contains(secret)),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn parameter_controls_and_overrides_through_ffi() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let tool = handle.ok("create_custom_tool", json!({"tool": {
+        "id": "draft", "section": "custom", "title": " ", "tags": ["独特标签"],
+        "executor": {"kind": "process", "command": "echo ${b@boolean:false} ${c@choice:A=1|B=2} ${r@radio:A=1|B=2}"}
+    }}));
+    let id = tool["id"].as_str().unwrap();
+    assert_eq!(tool["title"], "未命名命令");
+    assert_eq!(
+        handle.ok("list_tools", json!({"query": "dutebiaoqian"}))[0]["id"],
+        id
+    );
+    let updated = handle.ok(
+        "save_parameter_defaults",
+        json!({"tool_id": id, "values": {"b": "true", "c": "2", "r": "2"}}),
+    );
+    assert_eq!(
+        updated["executor"]["command"],
+        "echo ${b@boolean:true} ${c@choice:B=2|A=1} ${r@radio:B=2|A=1}"
+    );
+    assert_eq!(updated["parameters"][0]["default"], "true");
+    for command in ["${x@directory}", "${x@android_device}", "${x@number:1e309}"] {
+        assert!(handle
+            .invoke("parse_parameter_templates", json!({"command": command}))
+            .get("error")
+            .is_some());
+    }
+    let preview = handle.ok(
+        "render_parameter_template",
+        json!({"command": "echo ${n@number:1}", "values": {"n": "1e309"}}),
+    );
+    assert_eq!(preview["parameters"].as_array().unwrap().len(), 1);
+    assert!(preview["error"].is_string());
+    let preset = handle.ok("get_tool", json!({"tool_id": "preset.android.scrcpy"}));
+    let overridden = handle.ok(
+        "save_parameter_defaults",
+        json!({"tool_id": "preset.android.scrcpy", "values": {"displayId": "8"}}),
+    );
+    assert_eq!(overridden["origin"], "override");
+    assert_eq!(overridden["executor"], preset["executor"]);
+    assert_eq!(overridden["parameters"][0]["default"], "8");
+    drop(handle);
+    let reopened = open_workspace(data.path());
+    assert_eq!(
+        reopened.ok("get_tool", json!({"tool_id": "preset.android.scrcpy"})),
+        overridden
+    );
+    assert_eq!(reopened.ok("get_tool", json!({"tool_id": id})), updated);
+}
+
+#[cfg(windows)]
+#[test]
+fn batch_runner_does_not_wait_for_stdin() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let tool = handle.ok("create_custom_tool", json!({"tool": {
+        "id": "draft", "section": "custom", "title": "Batch stdin",
+        "executor": {"kind": "batch", "command": "@echo off\nset /p answer=\necho batch-finished", "timeout_seconds": 5}
+    }}));
+    let id = tool["id"].as_str().unwrap();
+    assert_eq!(
+        handle.ok("run_tool", json!({"tool_id": id, "values": {}}))["decision"],
+        "start"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while handle.ok("running_tools", json!({})) != json!([]) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let lines = handle.ok("get_console_snapshot", json!({"tool_id": id}));
+    assert!(
+        lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["text"] == "batch-finished"),
+        "{lines:?}"
+    );
+}

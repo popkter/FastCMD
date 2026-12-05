@@ -17,6 +17,8 @@ Rectangle {
     required property var parentWindow
     required property var parameterValues
     required property var displayedTool
+    property var missingParameterIds: []
+    onDisplayedToolChanged: missingParameterIds = []
     property bool splitConsole: false
     property bool consoleExpanded: decadeCardLayout ? controller.running : !splitConsole || controller.running
     property real consoleReveal: consoleExpanded ? 1 : 0
@@ -93,11 +95,38 @@ Rectangle {
     }
 
     function runSelectedTool() {
-        if (root.splitConsole && root.displayedTool.id && !root.controller.running)
-            root.consoleExpanded = true
         if (root.externalRun) {
+            if (root.splitConsole && root.displayedTool.id && !root.controller.running)
+                root.consoleExpanded = true
             root.runRequested()
             return
+        }
+        if (!root.controller.running) {
+            const missingIds = []
+            const missingLabels = []
+            for (const param of root.displayedTool.parameters || []) {
+                if (!param.required || param.kind === "boolean")
+                    continue
+                const value = root.parameterValues[param.id] !== undefined
+                    ? root.parameterValues[param.id] : param.default
+                if (value === undefined || value === null || String(value).length === 0) {
+                    missingIds.push(param.id)
+                    missingLabels.push(param.label)
+                }
+            }
+            root.missingParameterIds = missingIds
+            if (missingIds.length > 0) {
+                const field = parameterForm.focusParameter(missingIds[0])
+                if (field) {
+                    const top = field.mapToItem(parameterColumn, 0, 0).y
+                    if (top < parameterArea.contentY || top + field.height > parameterArea.contentY + parameterArea.height)
+                        parameterArea.contentY = Math.max(0, Math.min(top, parameterArea.contentHeight - parameterArea.height))
+                }
+                root.toastRequested("请先填写必填参数：" + missingLabels.join("、"), true)
+                return
+            }
+            if (root.splitConsole && root.displayedTool.id)
+                root.consoleExpanded = true
         }
         if (root.controller.running) {
             root.controller.stopExecution()
@@ -229,6 +258,8 @@ Rectangle {
                 spacing: Theme.space8
 
                 ParameterForm {
+                    id: parameterForm
+                    objectName: "customParameterForm"
                     width: parent.width
                     parameters: root.displayedTool.parameters || []
                     controller: root.controller
@@ -237,6 +268,13 @@ Rectangle {
                     decadeCardLayout: root.decadeCardLayout
                     cardTypography: root.cardTypography
                     submitOnEnter: root.submitParametersOnEnter
+                    missingParameterIds: root.missingParameterIds
+                    onParameterEdited: parameterId => {
+                        root.parameterValues[parameterId] = parameterForm.parameterValues[parameterId]
+                        root.missingParameterIds = root.missingParameterIds.filter(id => id !== parameterId)
+                    }
+                    onDefaultSaved: (parameterId, ok) => root.toastRequested(
+                        ok ? "已设为默认值" : "保存默认值失败", !ok)
                     onSubmitRequested: {
                         if (root.displayedTool.id && !root.controller.running)
                             root.runSelectedTool()

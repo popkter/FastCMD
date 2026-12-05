@@ -16,21 +16,45 @@ Column {
     property bool cardTypography: decadeCardLayout
     property bool inlineLabels: true
     property bool submitOnEnter: false
+    property var missingParameterIds: []
+    property bool savingDefault: false
+    property var displayedParameters: []
+    onParametersChanged: if (!savingDefault) displayedParameters = parameters
+    Component.onCompleted: displayedParameters = parameters
     signal submitRequested()
+    signal parameterEdited(string parameterId)
+    signal defaultSaved(string parameterId, bool ok)
+
+    function focusParameter(parameterId) {
+        for (let i = 0; i < parameterRepeater.count; ++i) {
+            const delegate = parameterRepeater.itemAt(i)
+            if (delegate && delegate.modelData.id === parameterId) {
+                delegate.focusInput()
+                return delegate
+            }
+        }
+        return null
+    }
+
     spacing: inlineLabels ? Theme.space8 : 13
     Repeater {
-        model: root.parameters
+        id: parameterRepeater
+        model: root.displayedParameters
         delegate: Column {
             id: parameterItem
             required property var modelData
             width: root.width
             spacing: 6
+            function focusInput() {
+                if (parameterInput.item)
+                    parameterInput.item.forceActiveFocus()
+            }
 
             Text {
                 visible: !root.inlineLabels
                 width: parent.width
                 text: parameterItem.modelData.label + (parameterItem.modelData.required ? " *" : "")
-                color: _visualPalette.textPrimary
+                color: parameterRow.isMissing ? _visualPalette.errorColor : _visualPalette.textPrimary
                 font.pixelSize: Theme.fontLabel
             }
             Rectangle {
@@ -46,8 +70,10 @@ Column {
                 GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
                 readonly property bool inputFocused: parameterInput.item
                     ? parameterInput.item.activeFocus : false
-                border.color: inputFocused ? _visualPalette.primary : _visualPalette.inputBorder
-                border.width: inputFocused ? 2 : 1
+                readonly property bool isMissing: root.missingParameterIds.indexOf(parameterItem.modelData.id) >= 0
+                border.color: isMissing ? _visualPalette.errorColor
+                    : inputFocused ? _visualPalette.primary : _visualPalette.inputBorder
+                border.width: isMissing || inputFocused ? 2 : 1
 
                 Item {
                     id: parameterLabelCell
@@ -96,7 +122,7 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !!parameterItem.modelData.required && !root.decadeCardLayout
                         text: visible ? "必填" : ""
-                        color: _visualPalette.textSecondary
+                        color: parameterRow.isMissing ? _visualPalette.errorColor : _visualPalette.textSecondary
                         font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTextSize : Theme.fontCaption
                     }
                 }
@@ -125,8 +151,31 @@ Column {
                     submitOnEnter: root.submitOnEnter
                     decadeCardLayout: root.decadeCardLayout
                     onSubmitRequested: root.submitRequested()
+                    onValueEdited: parameterId => {
+                        root.parameterValues[parameterId] = parameterInput.parameterValues[parameterId]
+                        root.parameterEdited(parameterId)
+                    }
+                    onDefaultSaveStarted: root.savingDefault = true
+                    onDefaultSaved: (parameterId, ok) => {
+                        // The controller can refresh the model synchronously during a save.
+                        // Deliver feedback before replacing the delegate that initiated it.
+                        root.defaultSaved(parameterId, ok)
+                        root.savingDefault = false
+                        root.displayedParameters = root.parameters
+                    }
                 }
 
+            }
+
+            Text {
+                objectName: "customParameterMissingHint_" + parameterItem.modelData.id
+                x: parameterInput.x + parameterInput.contentLeftPadding
+                width: Math.max(0, parameterInput.width - parameterInput.contentLeftPadding)
+                visible: parameterRow.isMissing
+                text: "请填写此必填项"
+                color: _visualPalette.errorColor
+                font.pixelSize: Theme.fontSmall
+                wrapMode: Text.Wrap
             }
 
             Text {

@@ -51,11 +51,21 @@ fn check_id(id: &str) -> Result<(), DomainError> {
 }
 
 fn parse_kind(kind: &str) -> Result<ParameterKind, DomainError> {
-    if kind == "dir" {
-        return Ok(ParameterKind::Directory);
+    match kind {
+        "text" => Ok(ParameterKind::Text),
+        "multiline" => Ok(ParameterKind::Multiline),
+        "integer" => Ok(ParameterKind::Integer),
+        "number" => Ok(ParameterKind::Number),
+        "boolean" => Ok(ParameterKind::Boolean),
+        "choice" => Ok(ParameterKind::Choice),
+        "radio" => Ok(ParameterKind::Radio),
+        "file" => Ok(ParameterKind::File),
+        "dir" => Ok(ParameterKind::Directory),
+        "secret" => Ok(ParameterKind::Secret),
+        _ => Err(DomainError::Template(format!(
+            "unknown parameter kind {kind:?}"
+        ))),
     }
-    serde_json::from_value(Value::from(kind))
-        .map_err(|_| DomainError::Template(format!("unknown parameter kind {kind:?}")))
 }
 
 fn parse_options(text: &str, required: bool) -> Result<Vec<ParameterChoice>, DomainError> {
@@ -232,9 +242,12 @@ fn check_value(
             let digits = number.strip_prefix(['+', '-']).unwrap_or(&number);
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
         }
-        // Validate decimal syntax without converting to f64: the spelling and
-        // precision of numbers passed to the script belong to the caller.
-        ParameterKind::Number => pattern(&NUMBER_PATTERN)?.is_match(&legacy_string(value)),
+        // Preserve the spelling, but reject overflow as well as invalid syntax.
+        ParameterKind::Number => {
+            let number = legacy_string(value);
+            pattern(&NUMBER_PATTERN)?.is_match(&number)
+                && number.parse::<f64>().is_ok_and(f64::is_finite)
+        }
         ParameterKind::Choice | ParameterKind::Radio => {
             let text = legacy_string(value);
             options.iter().any(|o| o.value() == text)
@@ -450,21 +463,7 @@ pub fn rewrite_parameter_defaults(
                 {
                     continue;
                 }
-                if !token.definition.options.is_empty() || value.contains(['{', '}', '\r', '\n']) {
-                    return Err(DomainError::Template(
-                        "default cannot be represented in the template".into(),
-                    ));
-                }
-                let mut replacement = token.definition.name.to_owned();
-                if !value.is_empty() {
-                    replacement.push(':');
-                    replacement.push_str(value);
-                    if !parse_placeholder(&replacement)?.options.is_empty() {
-                        return Err(DomainError::Template(
-                            "this default would define choices".into(),
-                        ));
-                    }
-                }
+                let replacement = replacement_default(&token.definition, value)?;
                 output.push_str(&template[start..token.content.start]);
                 output.push_str(&replacement);
                 start = token.content.end;
@@ -491,51 +490,79 @@ pub fn strip_parameter_defaults(template: &str) -> Result<String, DomainError> {
     Ok(output)
 }
 
+fn replacement_default(definition: &Placeholder<'_>, value: &str) -> Result<String, DomainError> {
+    if value.contains(['{', '}', '\r', '\n']) {
+        return Err(DomainError::Template(
+            "default cannot be represented in the template".into(),
+        ));
+    }
+    let mut replacement = definition.name.to_owned();
+    if !definition.options.is_empty() {
+        let index = definition
+            .options
+            .iter()
+            .position(|option| option.value() == value)
+            .ok_or_else(|| {
+                DomainError::Validation(format!("invalid choice default for {:?}", definition.id))
+            })?;
+        // Use colon syntax even for legacy ${First=1|Second=2}; otherwise
+        // moving the first option would also change the parameter ID.
+        replacement.push(':');
+        for (i, option) in std::iter::once(&definition.options[index])
+            .chain(
+                definition
+                    .options
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, o)| (i != index).then_some(o)),
+            )
+            .enumerate()
+        {
+            if i != 0 {
+                replacement.push('|');
+            }
+            if let ParameterChoice::Option(option) = option {
+                replacement.push_str(&option.label);
+                replacement.push('=');
+                replacement.push_str(&option.value);
+            }
+        }
+    } else if definition.kind == ParameterKind::Boolean {
+        if !value.eq_ignore_ascii_case("true") && !value.eq_ignore_ascii_case("false") {
+            return Err(DomainError::Validation(format!(
+                "{} must be true or false",
+                definition.id
+            )));
+        }
+        replacement.push(':');
+        replacement.push_str(&value.to_ascii_lowercase());
+    } else if !value.is_empty() {
+        replacement.push(':');
+        replacement.push_str(value);
+        if !parse_placeholder(&replacement)?.options.is_empty() {
+            return Err(DomainError::Template(
+                "this default would define choices".into(),
+            ));
+        }
+    }
+    Ok(replacement)
+}
+
 pub fn update_parameter_default(
     template: &str,
     param_id: &str,
     new_default: &str,
 ) -> Result<String, DomainError> {
     check_id(param_id)?;
-    if new_default.contains(['{', '}', '\r', '\n']) {
-        return Err(DomainError::Template(
-            "a default cannot contain braces or newlines".into(),
-        ));
-    }
     let tokens = tokenize(pattern(&TOKEN_PATTERN)?, template)?;
-    let matches: Vec<_> = tokens.iter().filter(|t| t.id() == param_id).collect();
-    if matches.is_empty() {
+    if !tokens.iter().any(|token| token.id() == param_id) {
         return Err(DomainError::Template(format!(
             "no placeholder for {param_id:?}"
         )));
     }
-    let declared = matches.iter().any(|t| t.alias.is_some());
-    let defined = matches.iter().any(|t| !t.definition.bare());
-    let mut output = String::with_capacity(template.len());
-    let mut start = 0;
-    for token in matches {
-        if declared && token.alias.is_none() || !declared && defined && token.definition.bare() {
-            continue;
-        }
-        if !token.definition.options.is_empty() {
-            return Err(DomainError::Template(
-                "cannot edit a choice default as text".into(),
-            ));
-        }
-        let mut replacement = token.definition.name.to_owned();
-        if !new_default.is_empty() {
-            replacement.push(':');
-            replacement.push_str(new_default);
-            if !parse_placeholder(&replacement)?.options.is_empty() {
-                return Err(DomainError::Template(
-                    "this default would define choices".into(),
-                ));
-            }
-        }
-        output.push_str(&template[start..token.content.start]);
-        output.push_str(&replacement);
-        start = token.content.end;
-    }
-    output.push_str(&template[start..]);
-    Ok(output)
+    Ok(rewrite_parameter_defaults(
+        &[template],
+        &BTreeMap::from([(param_id.to_owned(), new_default.to_owned())]),
+    )?
+    .remove(0))
 }
