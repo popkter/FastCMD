@@ -221,6 +221,7 @@ try {
     $exe = Join-Path $stage "FastCmd.exe"
     Copy-Item -LiteralPath (Join-Path $qtBuild "fastcmd.exe") -Destination $exe
     Copy-Item -LiteralPath (Join-Path $root "target\release\fastcmd_ffi.dll") -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $root "LICENSE"), (Join-Path $root "THIRD_PARTY_NOTICES.md") -Destination $stage
     Invoke-Checked (Join-Path $resolvedQtDir "bin\windeployqt.exe") @(
         "--release", "--qmldir", (Join-Path $root "qt-shell\qml"), "--no-translations", "--compiler-runtime", $exe
     )

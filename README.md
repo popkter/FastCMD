@@ -216,3 +216,9 @@ Windows: %LOCALAPPDATA%\FastCmd
 - **脚本环境变量与分享双兼容**：脚本运行时同时注入 `FASTCMD_*` 与旧 `POPTOOLS_*` 环境变量；剪贴板导入同时支持新格式 `fastcmd.custom-script` 与旧格式 `poptools.custom-script`。
 - **目录覆盖与容错**：可通过环境变量 `FASTCMD_DATA_DIR`（兼容 `POPTOOLS_DATA_DIR`）指定隔离数据目录；损坏的配置或单条非法脚本文件会自动隔离备份。
 - 关闭主窗口默认最小化至系统托盘，完全退出请通过托盘菜单选择「退出」。
+
+---
+
+## 七、开源许可证
+
+FastCmd 的项目代码采用 [MIT 许可证](LICENSE)。随项目分发的第三方组件适用各自的许可证，详见 [第三方许可声明](THIRD_PARTY_NOTICES.md)。
