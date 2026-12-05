@@ -5,6 +5,8 @@ Item {
     id: root
 
     required property var target
+    property bool showExtractParameter: false
+    signal extractParameterRequested()
 
     anchors.fill: parent
     z: 200
@@ -21,21 +23,6 @@ Item {
         if (!root.hasSelection() || !root.isEditable())
             return
         root.target.remove(root.target.selectionStart, root.target.selectionEnd)
-    }
-
-    // The menu is a full-size overlay above the editor, so primary-button
-    // events must be forwarded explicitly to preserve normal focus/cursor
-    // behavior for the covered TextField/TextArea.
-    TapHandler {
-        acceptedButtons: Qt.LeftButton
-        gesturePolicy: TapHandler.WithinBounds
-        onTapped: function(eventPoint) {
-            root.target.forceActiveFocus()
-            if (root.target.positionAt) {
-                root.target.cursorPosition = root.target.positionAt(
-                    eventPoint.position.x, eventPoint.position.y)
-            }
-        }
     }
 
     // Keep context-menu handling independent of the primary-button focus path,
@@ -96,6 +83,17 @@ Item {
             text: "全选"
             enabled: root.target && root.target.length > 0
             onTriggered: root.target.selectAll()
+        }
+        AppMenuSeparator {
+            visible: root.showExtractParameter
+            height: visible ? implicitHeight : 0
+        }
+        AppMenuItem {
+            visible: root.showExtractParameter
+            height: visible ? implicitHeight : 0
+            text: "提取选中内容为参数"
+            enabled: root.isEditable() && root.hasSelection()
+            onTriggered: root.extractParameterRequested()
         }
     }
 }

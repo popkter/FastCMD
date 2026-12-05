@@ -84,6 +84,9 @@ Item {
             if (command.includes("${Name:old}"))
                 return {parameters: [{id: "Name", label: "Name", kind: "text", default: "old"}],
                         result: command.replace("${Name:old}", "old"), error: ""}
+            if (command.includes("${参数名:VIN123}"))
+                return {parameters: [{id: "参数名", label: "参数名", kind: "text", default: "VIN123"}],
+                        result: command.replace("${参数名:VIN123}", "VIN123"), error: ""}
             return {parameters: [], result: command, error: ""}
         }
         function runSelected(values) { ++runCalls; return true }
@@ -127,6 +130,38 @@ Item {
         function refreshProcesses(serial) { processSerial = serial }
     }
 
+    Component {
+        id: scriptEditorComponent
+        ScriptCodeEditor { width: 600; height: 400 }
+    }
+    Component {
+        id: mockEditorComponent
+        QtObject {
+            property bool externalEditActive: false
+            property string externalEditPath: ""
+            property string externalEditStatus: "已在外部编辑器打开，保存后自动同步"
+            property string openedContent: ""
+            property int attachCalls: 0
+            property int updateCalls: 0
+            property int stopCalls: 0
+            signal externalContentUpdated(string content)
+            signal externalEditStateChanged()
+            function attachHighlighter(document, language, dark) { ++attachCalls }
+            function updateHighlighter(document, language, dark) { ++updateCalls }
+            function detachHighlighter(document) {}
+            function openInExternalEditor(content, language, titleHint) {
+                openedContent = content
+                externalEditActive = true
+                externalEditStateChanged()
+                return true
+            }
+            function stopExternalEdit() {
+                ++stopCalls
+                externalEditActive = false
+                externalEditStateChanged()
+            }
+        }
+    }
     Component {
         id: parameterComponent
         ParameterField { width: 400; height: 44 }
@@ -311,6 +346,270 @@ Item {
             verify(script.activeFocus)
             editor.close()
         }
+        function dragText(editor, rectA, rectB) {
+            const a = Qt.point(Math.round(rectA.x), Math.round(rectA.y + rectA.height / 2))
+            const b = Qt.point(Math.round(rectB.x), Math.round(rectB.y + rectB.height / 2))
+            mousePress(editor, a.x, a.y, Qt.LeftButton)
+            for (let step = 1; step <= 5; ++step)
+                mouseMove(editor, a.x + (b.x - a.x) * step / 5,
+                          a.y + (b.y - a.y) * step / 5, 30, Qt.LeftButton)
+            mouseRelease(editor, b.x, b.y, Qt.LeftButton)
+        }
+
+        function test_scriptEditorMouseDragSelection() {
+            const editor = createTemporaryObject(scriptEditorComponent, harness)
+            verify(editor)
+            const script = editor.textArea
+            for (const value of ["abcdefghijklmno", Array(36).fill("abcdefghijklmno").join("\n")]) {
+                editor.text = value
+                script.cursorPosition = 0
+                waitForRendering(editor)
+                const a = script.positionToRectangle(2)
+                const b = script.positionToRectangle(value.includes("\n") ? 38 : 12)
+                dragText(script, a, b)
+                compare(script.selectedText, value.substring(2, value.includes("\n") ? 38 : 12))
+                mouseClick(script, a.x, a.y + a.height / 2, Qt.RightButton)
+                const menu = findChild(script, "appTextEditMenu")
+                tryVerify(() => menu.opened)
+                compare(script.selectedText, value.substring(2, value.includes("\n") ? 38 : 12))
+                menu.close()
+                tryCompare(menu, "opened", false)
+            }
+            const viewport = findChild(editor, "scriptEditorViewport")
+            verify(viewport.contentHeight > viewport.height)
+            mouseWheel(viewport, viewport.width / 2, viewport.height / 2, 0, -120)
+            tryVerify(() => viewport.contentY > 0)
+            viewport.contentY = 0
+            script.cursorPosition = 0
+            const start = script.positionToRectangle(2)
+            mousePress(script, start.x, start.y + start.height / 2)
+            mouseMove(viewport, viewport.width / 2, viewport.height + 5, 50, Qt.LeftButton)
+            const beforeScroll = viewport.contentY
+            tryVerify(() => viewport.contentY > beforeScroll)
+            mouseRelease(viewport, viewport.width / 2, viewport.height + 5, Qt.LeftButton)
+            verify(script.selectedText.startsWith("cdefghijklmno"))
+            verify(!findChild(editor, "scriptEditorEdgeTimer").running)
+
+            editor.text = "abcdefghijklmnopqrstuvwxyz".repeat(20)
+            script.cursorPosition = 0
+            waitForRendering(editor)
+            verify(viewport.contentWidth > viewport.width)
+            const horizontalStart = script.positionToRectangle(2)
+            mousePress(script, horizontalStart.x, horizontalStart.y + horizontalStart.height / 2)
+            mouseMove(viewport, viewport.width + 5, horizontalStart.y + horizontalStart.height / 2, 50, Qt.LeftButton)
+            const beforeHorizontalScroll = viewport.contentX
+            tryVerify(() => viewport.contentX > beforeHorizontalScroll)
+            mouseRelease(viewport, viewport.width + 5, horizontalStart.y + horizontalStart.height / 2, Qt.LeftButton)
+            verify(script.selectedText.startsWith("cdefghijklmnopqrstuvwxyz"))
+            editor.visible = false
+            const field = createTemporaryObject(parameterComponent, harness, {
+                controller: backend, parameter: {id: "message", label: "Message", kind: "text", default: "abcdefghijklmno"},
+                parameterValues: ({})
+            })
+            verify(field)
+            tryVerify(() => field.item !== null)
+            waitForRendering(field)
+            const input = field.item
+            function inputRect(position) {
+                const rect = input.positionToRectangle(position)
+                for (let x = Math.max(0, Math.floor(rect.x - 20)); x < rect.x + 30; ++x) {
+                    if (input.positionAt(x, rect.y + rect.height / 2) === position)
+                        return Qt.rect(x + 2, rect.y, rect.width, rect.height)
+                }
+                return rect
+            }
+            dragText(input, inputRect(2), inputRect(12))
+            compare(input.selectedText, "cdefghijkl")
+            const outside = inputRect(1)
+            mouseClick(input, outside.x, outside.y + outside.height / 2, Qt.RightButton)
+            const fieldMenu = findChild(input, "appTextEditMenu")
+            tryVerify(() => fieldMenu.opened)
+            compare(input.selectedText, "cdefghijkl")
+            fieldMenu.close()
+        }
+
+        function test_scriptEditorKeyboardAndFindReplace() {
+            const mock = createTemporaryObject(mockEditorComponent, harness)
+            const editor = createTemporaryObject(scriptEditorComponent, harness, {editorController: mock})
+            verify(editor)
+            const script = editor.textArea
+            compare(mock.attachCalls, 1)
+            waitForRendering(editor)
+            script.forceActiveFocus()
+            script.text = "abc"
+            script.cursorPosition = 1
+            keyClick(Qt.Key_Tab)
+            compare(script.text, "a    bc")
+            script.text = "one\ntwo"
+            script.selectAll()
+            keyClick(Qt.Key_Tab)
+            compare(script.text, "    one\n    two")
+            compare(script.selectedText, script.text)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(script.text, "one\ntwo")
+            script.text = "  if {"
+            script.cursorPosition = script.length
+            keyClick(Qt.Key_Return)
+            compare(script.text, "  if {\n      ")
+            script.text = "  one\ntwo"
+            script.selectAll()
+            keyClick(Qt.Key_Slash, Qt.ControlModifier)
+            compare(script.text, "  # one\n# two")
+            keyClick(Qt.Key_Slash, Qt.ControlModifier)
+            compare(script.text, "  one\ntwo")
+            editor.language = "batch"
+            verify(mock.updateCalls > 0)
+            keyClick(Qt.Key_Slash, Qt.ControlModifier)
+            compare(script.text, "  REM one\nREM two")
+            keyClick(Qt.Key_Slash, Qt.ControlModifier)
+            compare(script.text, "  one\ntwo")
+            script.cursorPosition = 3
+            keyClick(Qt.Key_D, Qt.ControlModifier)
+            compare(script.text, "  one\n  one\ntwo")
+            script.text = "foo FOO foo"
+            script.select(0, 3)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            const findInput = findChild(editor, "scriptEditorFindInput")
+            const count = findChild(editor, "scriptEditorFindCount")
+            verify(findInput.activeFocus)
+            compare(findInput.text, "foo")
+            compare(count.text, "1 / 3")
+            keyClick(Qt.Key_Return)
+            compare(script.selectedText, "FOO")
+            tryCompare(count, "text", "2 / 3")
+            keyClick(Qt.Key_Return, Qt.ShiftModifier)
+            compare(count.text, "1 / 3")
+            const caseToggle = findChild(editor, "scriptEditorCaseToggle")
+            waitForRendering(editor)
+            click(caseToggle)
+            tryCompare(count, "text", "1 / 2")
+            keyClick(Qt.Key_Escape)
+            verify(!editor.findBarOpen)
+            keyClick(Qt.Key_H, Qt.ControlModifier)
+            verify(editor.replaceExpanded)
+            const replacement = findChild(editor, "scriptEditorReplaceInput")
+            replacement.text = "bar"
+            waitForRendering(editor)
+            click(findChild(editor, "scriptEditorReplaceOneButton"))
+            compare(script.text, "bar FOO foo")
+            click(findChild(editor, "scriptEditorReplaceAllButton"))
+            compare(script.text, "bar FOO bar")
+            compare(count.text, "0 / 0")
+            editor.closeFind()
+            const initialSize = editor.editorFontSize
+            keyClick(Qt.Key_Equal, Qt.ControlModifier)
+            compare(editor.editorFontSize, initialSize + 1)
+            keyClick(Qt.Key_Minus, Qt.ControlModifier)
+            compare(editor.editorFontSize, initialSize)
+            keyClick(Qt.Key_Plus, Qt.ControlModifier)
+            keyClick(Qt.Key_0, Qt.ControlModifier)
+            compare(editor.editorFontSize, initialSize)
+            const viewport = findChild(editor, "scriptEditorViewport")
+            mouseWheel(viewport, viewport.width / 2, viewport.height / 2, 0, 120, Qt.NoButton, Qt.ControlModifier)
+            compare(editor.editorFontSize, initialSize + 1)
+            keyClick(Qt.Key_0, Qt.ControlModifier)
+            const saveSpy = createTemporaryObject(signalSpyComponent, harness, {target: editor, signalName: "saveRequested"})
+            keyClick(Qt.Key_S, Qt.ControlModifier)
+            compare(saveSpy.count, 1)
+            script.text = "left right"
+            script.select(5, 10)
+            const drop = findChild(editor, "scriptEditorFileDropArea")
+            drop.insertUrls(["file:///C:/fixture.txt"])
+            compare(script.text, "left " + drop.localPath("file:///C:/fixture.txt"))
+            verify(script.canUndo)
+            compare(script.cursorPosition, script.length)
+            script.text = "abcdefghij".repeat(30) + "\nsecond logical line"
+            click(findChild(editor, "scriptEditorWrapToggle"))
+            compare(script.wrapMode, TextEdit.Wrap)
+            waitForRendering(editor)
+            const second = findChild(editor, "scriptEditorLineNumber_2")
+            tryCompare(second, "y", script.positionToRectangle(301).y - viewport.contentY)
+            click(findChild(editor, "scriptEditorWrapToggle"))
+            compare(script.wrapMode, TextEdit.NoWrap)
+            waitForRendering(editor)
+            tryCompare(second, "y", script.positionToRectangle(301).y - viewport.contentY)
+        }
+
+        function test_scriptEditorExtractJumpExpandGuardExternal() {
+            const mock = createTemporaryObject(mockEditorComponent, harness)
+            const dialog = createTemporaryObject(commandEditorComponent, harness, {controller: backend, editorController: mock})
+            verify(dialog)
+            dialog.openForCreate("VIN123", "powershell")
+            tryVerify(() => dialog.opened)
+            const script = findChild(dialog.contentItem, "commandEditorScriptText")
+            const title = findChild(dialog.contentItem, "commandEditorTitleField")
+            verify(!dialog.hasUnsavedChanges)
+            verify(mock.attachCalls > 0)
+            script.selectAll()
+            const selectionRect = script.positionToRectangle(2)
+            mouseClick(script, selectionRect.x, selectionRect.y + selectionRect.height / 2, Qt.RightButton)
+            const contextMenu = findChild(script, "appTextEditMenu")
+            tryVerify(() => contextMenu.opened)
+            compare(script.selectedText, "VIN123")
+            const extractAction = contextMenu.itemAt(contextMenu.count - 1)
+            verify(extractAction.enabled)
+            waitForRendering(contextMenu.contentItem)
+            click(extractAction)
+            tryCompare(contextMenu, "opened", false)
+            compare(script.text, "${参数名:VIN123}")
+            compare(script.selectedText, "参数名")
+            tryVerify(() => dialog.templatePreviewParameters.length === 1)
+            const chip = findChild(dialog.contentItem, "commandEditorParameterChip")
+            waitForRendering(dialog.contentItem)
+            const scroll = findChild(dialog.contentItem, "commandEditorFormScroll")
+            mouseWheel(scroll, scroll.width / 2, scroll.height - 10, 0, -120)
+            tryVerify(() => scroll.contentItem.contentY > 0)
+            scroll.contentItem.contentY = Math.max(0, scroll.contentItem.contentHeight - scroll.contentItem.height)
+            waitForRendering(dialog.contentItem)
+            click(chip)
+            compare(script.selectedText, "${参数名:VIN123}")
+            scroll.contentItem.contentY = 0
+            script.text = "VIN123"
+            script.selectAll()
+            click(findChild(dialog.contentItem, "commandEditorInsertParamButton"))
+            const popup = findChild(dialog.contentItem, "commandEditorInsertParamPopup")
+            tryVerify(() => popup.opened)
+            tryVerify(() => popup.contentItem.itemAtIndex(0) !== null)
+            click(popup.contentItem.itemAtIndex(0))
+            compare(script.text, "${参数名:VIN123}")
+            compare(script.selectedText, "参数名")
+            const normalWidth = dialog.width
+            click(findChild(dialog.contentItem, "commandEditorExpandButton"))
+            verify(dialog.expandedEditor)
+            verify(dialog.width > normalWidth)
+            verify(!title.visible)
+            click(findChild(dialog.contentItem, "commandEditorExpandButton"))
+            verify(!dialog.expandedEditor)
+            verify(title.visible)
+            click(findChild(dialog.contentItem, "commandEditorExpandButton"))
+            verify(dialog.expandedEditor)
+            waitForRendering(dialog.contentItem)
+            click(findChild(dialog.contentItem, "commandEditorExternalEditButton"))
+            verify(mock.externalEditActive)
+            compare(mock.openedContent, script.text)
+            verify(findChild(dialog.contentItem, "commandEditorExternalBanner").visible)
+            mock.externalContentUpdated("echo ${Name:old}")
+            compare(script.text, "echo ${Name:old}")
+            compare(dialog.templatePreviewResult, "echo old")
+            click(findChild(dialog.contentItem, "commandEditorStopExternalButton"))
+            verify(!mock.externalEditActive)
+            click(findChild(dialog.contentItem, "commandEditorExternalEditButton"))
+            verify(mock.externalEditActive)
+            script.forceActiveFocus()
+            keyClick(Qt.Key_Escape)
+            const confirm = findChild(dialog, "commandEditorDiscardConfirm")
+            tryVerify(() => confirm.opened)
+            click(findChild(confirm.contentItem, "commandEditorKeepEditingButton"))
+            tryCompare(confirm, "opened", false)
+            verify(dialog.opened)
+            dialog.requestClose()
+            tryVerify(() => confirm.opened)
+            click(findChild(confirm.contentItem, "commandEditorConfirmDiscardButton"))
+            tryCompare(dialog, "opened", false)
+            tryCompare(mock, "externalEditActive", false)
+            compare(mock.stopCalls, 2)
+        }
+
         function test_parameterDefaultKinds_data() {
             return [
                 {tag: "text", kind: "text", old: "old", value: "new"},

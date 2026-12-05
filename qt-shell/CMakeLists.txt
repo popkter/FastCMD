@@ -45,6 +45,7 @@ set(QOBJECT_HEADERS
     src/controllers/developer_console_controller.h
     src/controllers/android_controller.h
     src/controllers/scrcpy_display_controller.h
+    src/controllers/script_editor_controller.h
     src/controllers/preset_controller.h
     src/controllers/video_preview_controller.h
     src/controllers/floating_launcher_controller.h
@@ -68,6 +69,7 @@ set(POPTOOLS_CONTROLLER_SOURCES
     src/controllers/developer_console_controller.cpp
     src/controllers/android_controller.cpp
     src/controllers/scrcpy_display_controller.cpp
+    src/controllers/script_editor_controller.cpp
     src/controllers/preset_controller.cpp
     src/controllers/video_preview_controller.cpp
     src/controllers/floating_launcher_controller.cpp
@@ -148,6 +150,31 @@ if(WIN32)
 endif()
 
 include(CTest)
+if(WIN32 AND BUILD_TESTING)
+    set(POPTOOLS_SCRIPT_EDITOR_MOC ${POPTOOLS_MOC_SOURCES})
+    list(FILTER POPTOOLS_SCRIPT_EDITOR_MOC INCLUDE REGEX "moc_script_editor_controller\\.cpp$")
+    add_executable(script_editor_test
+        tests/script_editor_test.cpp
+        src/controllers/script_editor_controller.cpp
+        ${POPTOOLS_SCRIPT_EDITOR_MOC}
+    )
+    target_include_directories(script_editor_test PRIVATE src)
+    target_compile_definitions(script_editor_test PRIVATE UNICODE _UNICODE NOMINMAX)
+    if(MSVC)
+        target_compile_options(script_editor_test PRIVATE /utf-8)
+    endif()
+    target_link_libraries(script_editor_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
+    add_test(NAME script_editor_test COMMAND script_editor_test)
+    set_tests_properties(script_editor_test PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    if(CMAKE_VERSION VERSION_LESS 3.22)
+        string(REPLACE ";" "\\;" inherited_path "$ENV{PATH}")
+        set_property(TEST script_editor_test APPEND PROPERTY ENVIRONMENT
+            "PATH=$<TARGET_FILE_DIR:Qt6::Core>\\;${inherited_path}")
+    endif()
+endif()
+
 if(WIN32 AND BUILD_TESTING)
     add_executable(scrcpy_window_host_test
         tests/scrcpy_window_host_test.cpp

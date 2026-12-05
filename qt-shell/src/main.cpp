@@ -6,6 +6,7 @@
 #include "controllers/plugin_controller.h"
 #include "controllers/preset_controller.h"
 #include "controllers/scrcpy_display_controller.h"
+#include "controllers/script_editor_controller.h"
 #include "controllers/settings_controller.h"
 #include "controllers/update_controller.h"
 #include "controllers/video_preview_controller.h"
@@ -134,6 +135,7 @@ int main(int argc, char *argv[]) {
     DeveloperConsoleController developerConsoleController(&bridge, terminalCwd);
     UpdateController updateController(&bridge);
     VideoPreviewController videoPreviewController(&bridge);
+    ScriptEditorController scriptEditorController;
     SystemTrayController trayController(&app);
     FloatingLauncherController floatingController(&bridge, &appController, &settingsController);
     SystemBackdropController systemBackdropController;
@@ -149,6 +151,7 @@ int main(int argc, char *argv[]) {
     auto *context = engine.rootContext();
     context->setContextProperty(QStringLiteral("systemBackdropController"), &systemBackdropController);
     context->setContextProperty(QStringLiteral("videoPreviewController"), &videoPreviewController);
+    context->setContextProperty(QStringLiteral("scriptEditorController"), &scriptEditorController);
     context->setContextProperty(QStringLiteral("appController"), &appController);
     context->setContextProperty(QStringLiteral("settingsController"), &settingsController);
     context->setContextProperty(QStringLiteral("presetController"), &presetController);
@@ -165,6 +168,7 @@ int main(int argc, char *argv[]) {
         trayController.quitApplication();
         floatingController.shutdown();
         videoPreviewController.shutdown();
+        scriptEditorController.stopExternalEdit();
         developerConsoleController.shutdown();
         pluginController.shutdown();
         updateController.shutdown();

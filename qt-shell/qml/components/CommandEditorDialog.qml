@@ -10,6 +10,52 @@ AppDialog {
     id: root
     required property var controller
     property bool editMode: false
+    property var editorController: typeof scriptEditorController !== "undefined" ? scriptEditorController : null
+    property bool expandedEditor: false
+    readonly property alias commandArea: scriptEditor.textArea
+    property string initialTitle: ""
+    property string initialDescription: ""
+    property string initialKind: ""
+    property string initialAndroidMode: ""
+    property string initialIcon: ""
+    property string initialCommand: ""
+    readonly property bool hasUnsavedChanges: titleField.text !== initialTitle
+        || descriptionField.text !== initialDescription || kindBox.currentValue !== initialKind
+        || androidModeBox.currentValue !== initialAndroidMode || selectedIcon !== initialIcon
+        || commandArea.text !== initialCommand
+
+    function captureSnapshot() {
+        initialTitle = titleField.text
+        initialDescription = descriptionField.text
+        initialKind = kindBox.currentValue
+        initialAndroidMode = androidModeBox.currentValue
+        initialIcon = selectedIcon
+        initialCommand = commandArea.text
+    }
+
+    function requestClose() {
+        if (hasUnsavedChanges)
+            discardConfirm.open()
+        else
+            close()
+    }
+
+    onClosed: {
+        if (editorController && editorController.externalEditActive)
+            editorController.stopExternalEdit()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.opened && !discardConfirm.opened && !iconPopup.opened
+            && !insertParamPopup.opened
+        onActivated: {
+            if (scriptEditor.findBarOpen)
+                scriptEditor.closeFind()
+            else
+                root.requestClose()
+        }
+    }
+
     property string selectedIcon: "terminal"
     property string androidDetectionText: ""
     property string saveError: ""
@@ -170,12 +216,12 @@ AppDialog {
         { "label": "Batch 脚本", "value": "batch" },
         { "label": "Python", "value": "python" }
     ]
-    width: Math.min(760, Overlay.overlay.width - 24)
-    height: Math.min(720, Overlay.overlay.height - 24)
+    width: expandedEditor ? Math.min(1200, Overlay.overlay.width - 32) : Math.min(760, Overlay.overlay.width - 24)
+    height: expandedEditor ? Math.min(860, Overlay.overlay.height - 32) : Math.min(720, Overlay.overlay.height - 24)
     anchors.centerIn: Overlay.overlay
     modal: true
     padding: 0
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: Popup.NoAutoClose
 
     function kindIndex(value) {
         var choices = commandKinds
@@ -206,16 +252,35 @@ AppDialog {
     }
 
     function insertParameterSnippet(entry) {
-        const pos = commandArea.cursorPosition
-        commandArea.insert(pos, entry.snippet)
+        const pos = commandArea.selectionStart
+        const selection = commandArea.selectedText
+        let snippet = entry.snippet
+        if (selection.length && !/[{}\r\n]/.test(selection))
+            snippet = snippet.replace(/:(?:默认值|默认内容|1|1\.0|true)(?=})/, () => ":" + selection)
+        scriptEditor.replaceSelection(snippet)
         insertParamPopup.close()
         commandArea.forceActiveFocus()
-        const start = pos + entry.snippet.indexOf("${") + 2
+        const start = pos + snippet.indexOf("${") + 2
         commandArea.select(start, start + entry.name.length)
+    }
+
+    function extractSelectionToParameter() {
+        const selection = commandArea.selectedText
+        if (!selection.length)
+            return
+        const pos = commandArea.selectionStart
+        const safe = !/[{}]/.test(selection)
+        const snippet = safe ? "${参数名" + (/[\r\n]/.test(selection) ? "@multiline" : "")
+            + ":" + selection + "}" : "${参数名}"
+        scriptEditor.replaceSelection(snippet)
+        commandArea.forceActiveFocus()
+        commandArea.select(pos + 2, pos + 5)
     }
 
     function openForCreate(command, kind) {
         saveError = ""
+        expandedEditor = false
+        scriptEditor.findBarOpen = false
         editMode = false
         titleField.text = ""
         descriptionField.text = ""
@@ -225,12 +290,15 @@ AppDialog {
         refreshTemplatePreview()
         selectedIcon = "terminal"
         androidModeBox.currentIndex = 0
+        captureSnapshot()
         open()
         titleField.forceActiveFocus()
     }
 
     function openForEdit() {
         saveError = ""
+        expandedEditor = false
+        scriptEditor.findBarOpen = false
         var tool = controller.selectedTool
         editMode = true
         titleField.text = tool.title || ""
@@ -251,6 +319,7 @@ AppDialog {
         commandArea.text = scriptParts.join(" ")
         templatePreviewExpanded = false
         refreshTemplatePreview()
+        captureSnapshot()
         open()
         commandArea.forceActiveFocus()
     }
@@ -265,8 +334,10 @@ AppDialog {
                 : controller.createCommand(titleField.text, descriptionField.text,
                                            kindBox.currentValue, commandArea.text,
                                            selectedIcon, androidModeBox.currentValue)
-            if (saved)
+            if (saved) {
+                captureSnapshot()
                 close()
+            }
             else if (!saveError)
                 saveError = editMode ? "保存失败，请检查脚本内容后重试。"
                                      : "创建失败，请检查脚本内容后重试。"
@@ -306,12 +377,50 @@ AppDialog {
         function onCurrentValueChanged() { detectionTimer.restart() }
     }
 
+    AppDialog {
+        id: discardConfirm
+        objectName: "commandEditorDiscardConfirm"
+        width: Math.min(400, root.width - 32)
+        closePolicy: Popup.CloseOnEscape
+        contentItem: ColumnLayout {
+            spacing: 16
+            Text {
+                Layout.fillWidth: true
+                text: "当前脚本有未保存修改，确定放弃吗？"
+                wrapMode: Text.Wrap
+                color: _visualPalette.textPrimary
+                font.pixelSize: Theme.fontBody
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                DialogActionButton {
+                    objectName: "commandEditorKeepEditingButton"
+                    text: "继续编辑"
+                    tonal: true
+                    onClicked: {
+                        discardConfirm.close()
+                        commandArea.forceActiveFocus()
+                    }
+                }
+                DialogActionButton {
+                    objectName: "commandEditorConfirmDiscardButton"
+                    text: "放弃修改"
+                    primaryAction: true
+                    onClicked: {
+                        discardConfirm.close()
+                        root.close()
+                    }
+                }
+            }
+        }
+    }
+
     contentItem: ColumnLayout {
         spacing: 0
 
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 88
+            Layout.preferredHeight: root.expandedEditor ? 58 : 88
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.space24
@@ -335,13 +444,14 @@ AppDialog {
                     border.width: 0
                     radius: height / 2
                     color: hovered ? _visualPalette.surfaceContainerHigh : "transparent"
-                    onClicked: root.close()
+                    onClicked: root.requestClose()
                 }
             }
         }
 
         DesktopScrollView {
             id: formScroll
+            objectName: "commandEditorFormScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
@@ -356,6 +466,7 @@ AppDialog {
                 Item { Layout.preferredHeight: 4 }
 
                 GridLayout {
+                    visible: !root.expandedEditor
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space24
                     Layout.rightMargin: Theme.space24
@@ -497,6 +608,7 @@ AppDialog {
 
 
                 ColumnLayout {
+                    visible: !root.expandedEditor
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space24
                     Layout.rightMargin: Theme.space24
@@ -526,6 +638,7 @@ AppDialog {
                 }
 
                 RowLayout {
+                    visible: !root.expandedEditor
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space24
                     Layout.rightMargin: Theme.space24
@@ -565,7 +678,9 @@ AppDialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumHeight: 140
-                    Layout.preferredHeight: Math.max(140, Math.min(292, root.height - 428))
+                    Layout.preferredHeight: root.expandedEditor
+                        ? Math.max(220, formScroll.availableHeight - previewCard.height - 40)
+                        : Math.max(140, Math.min(292, root.height - 428)) + (scriptEditor.findBarOpen ? (scriptEditor.replaceExpanded ? 72 : 38) : 0)
                     Layout.leftMargin: Theme.space24
                     Layout.rightMargin: Theme.space24
                     radius: Theme.radiusMedium
@@ -599,6 +714,28 @@ AppDialog {
                                 text: "参数格式：${名称@类型:默认值}"
                                 color: _visualPalette.textSecondary
                                 font.pixelSize: Theme.fontMicro
+                            }
+                            PrimaryButton {
+                                objectName: "commandEditorExpandButton"
+                                Layout.preferredHeight: 30
+                                text: root.expandedEditor ? "退出全屏" : "全屏编辑"
+                                iconName: root.expandedEditor ? "fullscreen_exit" : "fullscreen"
+                                tonal: true
+                                glyphSize: 17
+                                labelFontSize: Theme.fontCaption
+                                onClicked: root.expandedEditor = !root.expandedEditor
+                            }
+                            PrimaryButton {
+                                objectName: "commandEditorExternalEditButton"
+                                Layout.preferredHeight: 30
+                                enabled: root.editorController !== null
+                                text: "外部编辑"
+                                iconName: "open_in_new"
+                                tonal: true
+                                glyphSize: 17
+                                labelFontSize: Theme.fontCaption
+                                onClicked: root.editorController.openInExternalEditor(commandArea.text,
+                                    kindBox.currentValue || "powershell", titleField.text)
                             }
                             PrimaryButton {
                                 id: insertParamButton
@@ -663,43 +800,50 @@ AppDialog {
                             color: _visualPalette.outlineVariant
                         }
 
-                        DesktopScrollView {
-                            id: commandScroll
+                        RowLayout {
+                            objectName: "commandEditorExternalBanner"
+                            visible: !!root.editorController && root.editorController.externalEditActive
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 10
+                            Layout.rightMargin: 10
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.editorController ? root.editorController.externalEditStatus : ""
+                                color: _visualPalette.textSecondary
+                                font.pixelSize: Theme.fontCaption
+                                elide: Text.ElideRight
+                            }
+                            PrimaryButton {
+                                objectName: "commandEditorStopExternalButton"
+                                text: "停止同步"
+                                tonal: true
+                                iconName: "stop"
+                                Layout.preferredHeight: 28
+                                labelFontSize: Theme.fontCaption
+                                onClicked: root.editorController.stopExternalEdit()
+                            }
+                        }
+
+                        ScriptCodeEditor {
+                            id: scriptEditor
+                            objectName: "commandEditorScriptEditor"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.margins: 10
-                            clip: true
-                            ScrollBar.horizontal.policy: ScrollBar.AsNeeded
-                            ScrollBar.vertical.policy: ScrollBar.AsNeeded
-
-                            TextArea {
-                                id: commandArea
-                                objectName: "commandEditorScriptText"
-                                FilePathDropArea { target: commandArea; append: true }
-                                AppTextEditMenu { target: commandArea }
-                                width: Math.max(commandScroll.availableWidth,
-                                                contentWidth + leftPadding + rightPadding)
-                                height: Math.max(commandScroll.availableHeight,
-                                                 contentHeight + topPadding + bottomPadding)
-                                leftPadding: 12
-                                rightPadding: 12
-                                topPadding: 10
-                                bottomPadding: 10
-                                placeholderText: "例如：Var vin = ${请输入 VIN:VIN123}\nadb shell setprop persist.sys.vin ${vin}"
-                                color: _visualPalette.textPrimary
-                                selectionColor: _visualPalette.primary
-                                selectedTextColor: "white"
-                                font.family: "Cascadia Mono"
-                                font.pixelSize: Theme.fontSupporting
-                                wrapMode: TextEdit.NoWrap
-                                selectByMouse: true
-                                background: null
-                                onTextChanged: templatePreviewTimer.restart()
+                            language: kindBox.currentValue || "powershell"
+                            editorController: root.editorController
+                            onSaveRequested: root.submit()
+                            onExtractParameterRequested: root.extractSelectionToParameter()
+                            onExternalContentReceived: {
+                                root.refreshTemplatePreview()
+                                detectionTimer.restart()
                             }
+                            onTextChanged: templatePreviewTimer.restart()
                         }
                     }
                 }
                 Rectangle {
+                    id: previewCard
                     objectName: "commandEditorTemplatePreview"
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.space24
@@ -744,7 +888,7 @@ AppDialog {
                                     width: Math.min(parameterChips.width, chipLabel.implicitWidth + 16)
                                     height: 25
                                     radius: Theme.radiusSmall
-                                    color: _visualPalette.primaryContainer
+                                    color: chipMouse.containsMouse ? _visualPalette.primaryContainerHover : _visualPalette.primaryContainer
                                     Text {
                                         id: chipLabel
                                         anchors.fill: parent
@@ -755,6 +899,13 @@ AppDialog {
                                         color: _visualPalette.primaryText
                                         font.pixelSize: Theme.fontCaption
                                         elide: Text.ElideRight
+                                    }
+                                    MouseArea {
+                                        id: chipMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: scriptEditor.jumpToParameter(modelData.id)
                                     }
                                 }
                             }
@@ -829,7 +980,7 @@ AppDialog {
                     text: "取消"
                     tonal: true
                     iconName: "close"
-                    onClicked: root.close()
+                    onClicked: root.requestClose()
                 }
                 DialogActionButton {
                     implicitWidth: 120

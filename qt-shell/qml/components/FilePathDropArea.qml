@@ -27,8 +27,17 @@ DropArea {
         for (var index = 0; index < urls.length; ++index)
             paths.push(root.localPath(urls[index]))
         var value = paths.join(" ")
-        root.target.text = root.append && root.target.text.length
-            ? root.target.text + " " + value : value
+        if (root.append && typeof root.target.insert === "function") {
+            const start = root.target.selectionStart
+            const end = root.target.selectionEnd
+            if (start !== end)
+                root.target.remove(start, end)
+            root.target.insert(start, value)
+            root.target.cursorPosition = start + value.length
+        } else {
+            root.target.text = root.append && root.target.text.length
+                ? root.target.text + " " + value : value
+        }
         root.target.forceActiveFocus()
     }
     onDropped: function(drop) {

@@ -8,6 +8,8 @@ ScrollView {
     id: root
 
     function disableMouseDragging() {
+        // Flickable exposes acceptedButtons since Qt 6.9. Leave interactive
+        // enabled so wheel scrolling, touch and scroll bars keep working.
         if (contentItem && "acceptedButtons" in contentItem)
             contentItem["acceptedButtons"] = Qt.NoButton
     }
