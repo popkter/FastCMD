@@ -22,6 +22,7 @@
 #include <cstring>
 #include <deque>
 #include <list>
+#include <map>
 #include <mutex>
 #include <utility>
 #include <array>
@@ -141,7 +142,8 @@ public:
             m_failed = failed;
         });
     }
-    void stop() {
+    void stop() { stopAndDrain(); }
+    std::deque<DecodedFrame> stopAndDrain() {
         if (m_worker.joinable()) {
             {
                 std::lock_guard lock(m_mutex);
@@ -151,8 +153,8 @@ public:
             m_worker.join();
         }
         std::lock_guard lock(m_mutex);
-        m_frames.clear();
         m_finished = m_failed = false;
+        return std::exchange(m_frames, {});
     }
     std::optional<DecodedFrame> take(double target) {
         std::lock_guard lock(m_mutex);
@@ -254,40 +256,180 @@ private:
 
 class ScrubCache {
 public:
-    std::optional<DecodedFrame> get(double position, QSize size, bool allowProxy) {
-        const auto key = timestamp(position);
-        auto it = m_index.find(key);
-        if (it == m_index.end() || it.value()->image.size() != size ||
-            (it.value()->approximate && !allowProxy)) return {};
-        m_frames.splice(m_frames.begin(), m_frames, it.value());
+    static constexpr qsizetype budget = 128 * 1024 * 1024;
+
+    std::optional<DecodedFrame> get(double position, QSize size, bool allowProxy, double tolerance) {
+        std::lock_guard lock(m_mutex);
+        auto it = nearest(position, size, allowProxy, tolerance);
+        if (it == m_index.end()) return {};
+        m_frames.splice(m_frames.begin(), m_frames, it->second);
         return m_frames.front();
     }
+    bool contains(double position, QSize size, bool allowProxy, double tolerance) const {
+        std::lock_guard lock(m_mutex);
+        return nearest(position, size, allowProxy, tolerance) != m_index.end();
+    }
+    bool hasDirectionalCoverage(double position, QSize size, double fps, int direction, int minFrames) const {
+        std::lock_guard lock(m_mutex);
+        for (int i = 1; i <= minFrames; ++i) {
+            const double target = position + (direction < 0 ? -i : i) / fps;
+            if (nearest(target, size, false, 0.45 / fps) == m_index.end()) return false;
+        }
+        return true;
+    }
     void put(const DecodedFrame &frame) {
+        if (frame.image.isNull() || frame.image.sizeInBytes() > budget) return;
+        std::lock_guard lock(m_mutex);
         const auto key = timestamp(frame.position);
         auto it = m_index.find(key);
         if (it != m_index.end()) {
-            if (frame.approximate && !it.value()->approximate && frame.image.size() == it.value()->image.size()) return;
-            m_bytes -= it.value()->image.sizeInBytes();
-            m_frames.erase(it.value());
+            if (frame.approximate && !it->second->approximate && frame.image.size() == it->second->image.size()) return;
+            m_bytes -= it->second->image.sizeInBytes();
+            m_frames.erase(it->second);
             m_index.erase(it);
         }
-        if (frame.image.sizeInBytes() > budget) return;
         m_frames.push_front(frame);
-        m_index.insert(key, m_frames.begin());
+        m_index.emplace(key, m_frames.begin());
         m_bytes += frame.image.sizeInBytes();
         while (m_bytes > budget) {
             m_bytes -= m_frames.back().image.sizeInBytes();
-            m_index.remove(timestamp(m_frames.back().position));
+            m_index.erase(timestamp(m_frames.back().position));
             m_frames.pop_back();
         }
     }
-    void clear() { m_index.clear(); m_frames.clear(); m_bytes = 0; }
+    void clear() {
+        std::lock_guard lock(m_mutex);
+        m_index.clear(); m_frames.clear(); m_bytes = 0;
+    }
 private:
+    using Index = std::map<qint64, std::list<DecodedFrame>::iterator>;
     static qint64 timestamp(double position) { return qRound64(position * 1000000); }
-    static constexpr qsizetype budget = 64 * 1024 * 1024;
+    Index::const_iterator nearest(double position, QSize size, bool allowProxy, double tolerance) const {
+        auto best = m_index.end();
+        double distance = tolerance;
+        auto consider = [&](Index::const_iterator it) {
+            const auto &frame = *it->second;
+            const double delta = std::abs(frame.position - position);
+            if (delta <= distance && frame.image.size() == size && (allowProxy || !frame.approximate)) {
+                best = it;
+                distance = delta;
+            }
+        };
+        const auto middle = m_index.lower_bound(timestamp(position));
+        for (auto it = middle; it != m_index.end() && it->second->position <= position + distance; ++it)
+            consider(it);
+        for (auto it = middle; it != m_index.begin();) {
+            --it;
+            if (it->second->position < position - distance) break;
+            consider(it);
+        }
+        return best;
+    }
+    mutable std::mutex m_mutex;
     std::list<DecodedFrame> m_frames;
-    QHash<qint64, std::list<DecodedFrame>::iterator> m_index;
+    Index m_index;
     qsizetype m_bytes = 0;
+};
+
+class ScrubCacheWarmer {
+public:
+    struct Request {
+        QString ffmpeg, path;
+        QSize size;
+        double anchor, duration, fps;
+        int direction;
+    };
+
+    explicit ScrubCacheWarmer(ScrubCache &cache)
+        : m_cache(cache), m_worker([this](std::stop_token stop) { run(stop); }) {}
+    ~ScrubCacheWarmer() {
+        {
+            std::lock_guard lock(m_mutex);
+            m_worker.request_stop();
+        }
+        m_ready.notify_all();
+        m_worker.join();
+    }
+    void request(Request job) {
+        std::lock_guard lock(m_mutex);
+        // Keep an in-flight pass useful during repeated steps within its neighborhood.
+        if (m_request && m_request->direction == job.direction && m_request->size == job.size &&
+            m_request->path == job.path) {
+            const double advance = (job.anchor - m_request->anchor) * job.direction;
+            const double span = std::min(1.6, double(std::max(0, frameLimit(job.size) - 1)) / job.fps);
+            if (advance >= 0 && advance <= span / 2) return;
+        }
+        ++m_sequence;
+        m_request = std::move(job);
+        m_ready.notify_one();
+    }
+    void cancel() {
+        std::lock_guard lock(m_mutex);
+        ++m_sequence;
+        m_request.reset();
+    }
+private:
+    static int frameLimit(QSize size) {
+        const qsizetype bytes = ((qsizetype(size.width()) * 3 + 3) & ~qsizetype(3)) * size.height();
+        return bytes > 0 ? int(ScrubCache::budget / 2 / bytes) : 0;
+    }
+    template<class Cancelled>
+    void warmPass(const Request &job, bool backward, double seconds, Cancelled cancelled) {
+        const int limit = frameLimit(job.size);
+        if (limit == 0 || cancelled()) return;
+        const double span = backward ? std::min(seconds, job.anchor) : std::min(seconds, job.duration - job.anchor);
+        const int intervals = int(std::min(double(limit - 1), std::floor(std::max(0.0, span) * job.fps + 1e-8)));
+        double start = backward ? std::max(0.0, job.anchor - intervals / job.fps) : job.anchor;
+        int count = intervals + 1;
+        const double tolerance = 0.45 / job.fps;
+        // Trim cached ends so rolling warming decodes only the remaining interval.
+        while (count > 0 && m_cache.contains(start, job.size, false, tolerance)) {
+            start += 1.0 / job.fps;
+            --count;
+        }
+        while (count > 0 && m_cache.contains(start + (count - 1) / job.fps, job.size, false, tolerance))
+            --count;
+        if (count == 0 || cancelled()) return;
+        auto args = rawArguments(job.path, start, job.size, job.fps, false);
+        args.insert(args.size() - 1, QStringLiteral("-frames:v"));
+        args.insert(args.size() - 1, QString::number(count));
+        QProcess process;
+        configureDecoder(process);
+        process.start(nativePath(job.ffmpeg), args, QIODevice::ReadOnly);
+        for (int i = 0; i < count && !cancelled(); ++i) {
+            auto image = readRawFrame(process, job.size, cancelled);
+            if (image.isNull()) break;
+            std::lock_guard lock(m_mutex);
+            if (cancelled()) break;
+            m_cache.put({start + i / job.fps, std::move(image)});
+        }
+        stopDecoder(process);
+    }
+    void run(std::stop_token stop) {
+        quint64 sequence = 0;
+        while (!stop.stop_requested()) {
+            Request job;
+            {
+                std::unique_lock lock(m_mutex);
+                m_ready.wait(lock, [&] { return stop.stop_requested() || (m_request && sequence != m_sequence.load()); });
+                if (stop.stop_requested()) return;
+                job = *m_request;
+                sequence = m_sequence.load();
+            }
+            auto cancelled = [&] { return stop.stop_requested() || sequence != m_sequence.load(); };
+            const bool backward = job.direction < 0;
+            warmPass(job, backward, 1.6, cancelled);
+            warmPass(job, !backward, backward ? 0.8 : 1.0, cancelled);
+            std::lock_guard lock(m_mutex);
+            if (!cancelled()) m_request.reset();
+        }
+    }
+    ScrubCache &m_cache;
+    std::mutex m_mutex;
+    std::condition_variable m_ready;
+    std::atomic<quint64> m_sequence{0};
+    std::optional<Request> m_request;
+    std::jthread m_worker;
 };
 
 // The decoder and WinMM buffers live on one worker thread. Blocking pipe reads
@@ -390,6 +532,7 @@ private:
         bool started = false;
         QElapsedTimer startup;
         startup.start();
+        QElapsedTimer lastProgressTimer;
         DWORD lastBytes = 0;
         quint64 playedBytes = 0;
         while (!stop.stop_requested()) {
@@ -397,6 +540,7 @@ private:
             if (!started && m_ready.load() && m_released.load()) {
                 if (waveOutRestart(output.device) != MMSYSERR_NOERROR) break;
                 started = true;
+                lastProgressTimer.start();
             }
             if (started) {
                 MMTIME time{};
@@ -407,12 +551,18 @@ private:
                     DWORD bytes = time.u.cb;
                     if (time.wType == TIME_SAMPLES) bytes = time.u.sample * 4;
                     else if (time.wType == TIME_MS) bytes = DWORD(quint64(time.u.ms) * 176400 / 1000);
-                    playedBytes += DWORD(bytes - lastBytes);
+                    const auto delta = DWORD(bytes - lastBytes);
                     lastBytes = bytes;
-                    m_elapsed.store(double(playedBytes) / (44100.0 * 4.0) * rate);
+                    if (delta > 0) {
+                        playedBytes += delta;
+                        lastProgressTimer.restart();
+                        m_elapsed.store(double(playedBytes) / (44100.0 * 4.0) * rate);
+                    }
                 } else {
                     m_elapsed.store(-1);
                 }
+                // A running device need not have a working hardware clock.
+                if (lastProgressTimer.elapsed() > 250) m_elapsed.store(-1);
             }
             bool queued = false;
             for (auto &buffer : output.buffers) {
@@ -538,7 +688,8 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, QObject *pare
       m_audio(std::make_unique<WinMmAudioPlayer>()),
       m_stream(std::make_unique<VideoStreamDecoder>()),
       m_seekDecoder(std::make_unique<VideoSeekDecoder>()),
-      m_cache(std::make_unique<ScrubCache>()) {
+      m_cache(std::make_unique<ScrubCache>()),
+      m_warmer(std::make_unique<ScrubCacheWarmer>(*m_cache)) {
     m_timer.setTimerType(Qt::PreciseTimer);
     m_timer.setInterval(8);
     m_proxyTimer.setSingleShot(true);
@@ -547,6 +698,9 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, QObject *pare
     m_refineTimer.setInterval(80);
     m_positionTimer.setSingleShot(true);
     m_positionTimer.setInterval(500);
+    m_warmTimer.setSingleShot(true);
+    m_warmTimer.setInterval(150);
+    connect(&m_warmTimer, &QTimer::timeout, this, [this] { warmNeighborhood(1); });
     connect(&m_proxyTimer, &QTimer::timeout, this, &VideoPreviewController::prepareProxy);
     connect(&m_refineTimer, &QTimer::timeout, this, [this] {
         if (m_scrubbing) requestFrame(m_position);
@@ -633,6 +787,7 @@ void VideoPreviewController::refreshState() {
 void VideoPreviewController::resetSelection() {
     ++m_generation;
     ++m_thumbnailGeneration;
+    cancelWarm();
     m_audio->stop();
     m_stream->stop();
     cancelFrame();
@@ -764,6 +919,21 @@ void VideoPreviewController::scheduleProxy() {
     if (!m_playing && m_loaded && !m_proxyReady && !m_proxyPending && !m_closed)
         m_proxyTimer.start();
 }
+void VideoPreviewController::scheduleWarm() {
+    cancelWarm();
+    if (m_loaded && !m_playing && !m_scrubbing && !m_closed && m_previewActive)
+        m_warmTimer.start();
+}
+void VideoPreviewController::cancelWarm() {
+    m_warmTimer.stop();
+    m_warmer->cancel();
+}
+void VideoPreviewController::warmNeighborhood(int direction) {
+    if (!m_loaded || m_playing || m_scrubbing || m_closed || !m_previewActive) return;
+    m_warmTimer.stop();
+    m_warmer->request({m_ffmpeg, m_selected, outputSize(), m_position, m_duration, m_fps,
+                       direction < 0 ? -1 : 1});
+}
 void VideoPreviewController::prepareProxy() {
     const int height = std::min({m_videoWidth, m_videoHeight, 720});
     if (height < 2 || m_proxyPending || m_proxyReady || m_closed || m_playing) return;
@@ -808,7 +978,6 @@ QSize VideoPreviewController::outputSize() const {
     return {std::max(2, int(m_videoWidth * scale) & ~1), std::max(2, int(m_videoHeight * scale) & ~1)};
 }
 void VideoPreviewController::presentFrame(double position, const QImage &image, bool approximate) {
-    m_cache->put({position, image, approximate});
     m_store->putLive(image);
     m_frameSource = sourcePrefix + QStringLiteral("live/%1").arg(++m_imageId);
     m_approximate = approximate;
@@ -827,7 +996,7 @@ void VideoPreviewController::requestFrame(double position, bool allowProxy) {
     m_seekDecoder->cancel();
     m_framePending = false;
     updatePosition(position);
-    if (auto cached = m_cache->get(position, outputSize(), allowProxy)) {
+    if (auto cached = m_cache->get(position, outputSize(), allowProxy, 0.45 / m_fps)) {
         presentFrame(position, cached->image, cached->approximate);
         emit changed();
         if (m_resumeAfterFrame) {
@@ -849,10 +1018,12 @@ void VideoPreviewController::seek(double position) {
     m_refineTimer.stop();
     requestFrame(position);
     persistPosition();
+    scheduleWarm();
 }
 void VideoPreviewController::scrub(double position) {
     if (!m_loaded || !std::isfinite(position)) return;
     if (m_playing) pause();
+    cancelWarm();
     requestFrame(position, m_scrubbing);
     if (m_scrubbing) m_refineTimer.start();
     else m_positionTimer.start();
@@ -861,6 +1032,7 @@ void VideoPreviewController::beginScrub() {
     if (m_scrubbing || !m_loaded) return;
     m_scrubResume = m_playing;
     pause();
+    cancelWarm();
     m_scrubbing = true;
     clearPreview();
 }
@@ -871,22 +1043,30 @@ void VideoPreviewController::endScrub(double position) {
     m_resumeAfterFrame = std::exchange(m_scrubResume, false);
     requestFrame(position);
     persistPosition();
+    if (!m_resumeAfterFrame && !m_playing) scheduleWarm();
 }
 void VideoPreviewController::step(int direction) {
-    if (!m_loaded || direction == 0) return;
+    if (!m_loaded || m_closed || direction == 0) return;
     pause();
     m_refineTimer.stop();
-    requestFrame(m_position + direction / m_fps);
+    const double nextPos = std::clamp(m_position + direction / m_fps, 0.0, m_duration);
+    requestFrame(nextPos);
+    m_warmTimer.stop();
+    if (!m_cache->hasDirectionalCoverage(nextPos, outputSize(), m_fps, direction, 12))
+        warmNeighborhood(direction);
     m_positionTimer.start();
 }
 void VideoPreviewController::startStream() {
+    cancelWarm();
     cancelFrame();
     m_proxyTimer.stop();
     m_refineTimer.stop();
     m_audio->stop();
     m_playOrigin = std::min(m_position, std::max(0.0, m_duration - 1.0 / m_fps));
     m_clockOffset = 0;
+    m_lastTarget = m_playOrigin;
     m_clock.invalidate();
+    m_streamStartup.start();
     m_stream->start(m_ffmpeg, m_selected, outputSize(), m_playOrigin, m_fps);
     startAudio();
     m_timer.start();
@@ -896,7 +1076,12 @@ void VideoPreviewController::tick() {
     if (!m_playing) {
         if (auto frame = m_seekDecoder->take()) {
             m_framePending = false;
-            if (!frame->image.isNull()) presentFrame(frame->position, frame->image, frame->approximate);
+            if (!frame->image.isNull()) {
+                const bool initial = m_frameSource.isEmpty();
+                m_cache->put(*frame);
+                presentFrame(frame->position, frame->image, frame->approximate);
+                if (initial) scheduleWarm();
+            }
             else m_message = QStringLiteral("无法读取视频帧");
             const bool resume = std::exchange(m_resumeAfterFrame, false);
             emit changed();
@@ -907,8 +1092,9 @@ void VideoPreviewController::tick() {
     }
     if (!m_loaded || !m_previewActive) return;
     if (!m_clock.isValid()) {
-        if (m_audio->isRunning() && !m_audio->isReady()) return;
+        if (m_audio->isRunning() && !m_audio->isReady() && m_streamStartup.elapsed() < 300) return;
         if (auto first = m_stream->take(m_playOrigin)) {
+            m_cache->put(*first);
             presentFrame(first->position, first->image);
             m_clock.start();
             m_audio->release();
@@ -919,14 +1105,21 @@ void VideoPreviewController::tick() {
         }
         return;
     }
-    // Re-anchor the wall clock to each hardware reading, so it can continue
-    // from the last audio position after the device drains or becomes unavailable.
-    if (auto elapsed = m_audio->elapsedSeconds();
-        elapsed && (m_audio->isRunning() || *elapsed > m_clockOffset)) {
+    // Only advanced hardware readings re-anchor the wall clock. Interpolate
+    // between DMA updates, or continue on wall time if the audio clock stalls.
+    const auto elapsed = m_audio->elapsedSeconds();
+    if (elapsed && *elapsed > m_clockOffset + 1e-6) {
         m_clockOffset = *elapsed;
         m_clock.restart();
     }
-    const double target = m_playOrigin + m_clockOffset + double(m_clock.elapsed()) * m_rate / 1000.0;
+    const auto sinceProgress = m_clock.elapsed();
+    double extrapolation = double(sinceProgress) * m_rate / 1000.0;
+    if (elapsed && m_audio->isRunning() && m_clockOffset > 0 && sinceProgress <= 300)
+        extrapolation = std::min(extrapolation, 0.1 * m_rate);
+    // A new audio reading may lag the previous extrapolation, but video must
+    // never move backward within a stream.
+    const double target = std::max(m_lastTarget, m_playOrigin + m_clockOffset + extrapolation);
+    m_lastTarget = target;
     std::optional<DecodedFrame> latest;
     while (auto frame = m_stream->take(target)) {
         m_cache->put(*frame);
@@ -962,11 +1155,12 @@ void VideoPreviewController::pause() {
     if (!m_playing) return;
     m_playing = false;
     m_timer.stop();
-    m_stream->stop();
+    for (const auto &frame : m_stream->stopAndDrain()) m_cache->put(frame);
     m_audio->stop();
     setting(QStringLiteral("playing"), false);
     persistPosition();
     scheduleProxy();
+    scheduleWarm();
     emit changed();
 }
 void VideoPreviewController::togglePlayback() { if (m_playing) pause(); else play(); }
@@ -990,6 +1184,7 @@ void VideoPreviewController::toggleMute() {
 }
 void VideoPreviewController::setResolution(int value) {
     if (value < 0 || !m_loaded || value == m_resolution) return;
+    cancelWarm();
     m_resolution = value;
     m_cache->clear();
     setting(QStringLiteral("resolution"), value == 0 ? QJsonValue(QJsonValue::Null) : QJsonValue(value));
@@ -1016,8 +1211,10 @@ bool VideoPreviewController::copyViewportImage(const QImage &image) {
 }
 bool VideoPreviewController::copyFrameToClipboard() { return copyViewportImage(m_store->get(m_frameSource.mid(sourcePrefix.size()))); }
 void VideoPreviewController::setPreviewViewport(double width, double height) {
+    const auto previousSize = outputSize();
     if (std::isfinite(width)) m_viewWidth = static_cast<int>(std::clamp(width, 80.0, 16384.0));
     if (std::isfinite(height)) m_viewHeight = static_cast<int>(std::clamp(height, 80.0, 4320.0));
+    if (m_loaded && outputSize() != previousSize) scheduleWarm();
 }
 void VideoPreviewController::setPreviewActive(bool active) {
     m_previewActive = active;
@@ -1107,6 +1304,7 @@ void VideoPreviewController::shutdown() {
     pause();
     if (m_positionTimer.isActive()) persistPosition();
     m_closed = true;
+    cancelWarm();
     m_timer.stop();
     m_proxyTimer.stop();
     m_refineTimer.stop();

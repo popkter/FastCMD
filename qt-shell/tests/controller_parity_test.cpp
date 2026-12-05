@@ -316,9 +316,10 @@ void video() {
     const auto ffmpegPath = QStandardPaths::findExecutable("ffmpeg");
     CHECK(!ffmpegPath.isEmpty());
     ffmpeg.start(ffmpegPath,
-        {"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=642x360:rate=24",
+        {"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=642x360:rate=30000/1001",
          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y", input});
+         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-y", input});
     CHECK_INFO(ffmpeg.waitForStarted(), ffmpeg.errorString());
     CHECK(ffmpeg.waitForFinished(30000));
     CHECK_INFO(ffmpeg.exitCode() == 0, QString::fromUtf8(ffmpeg.readAllStandardError()));
@@ -327,7 +328,9 @@ void video() {
     controller.addFiles({input});
     WAIT(controller.loaded() && !controller.busy());
     CHECK(std::abs(controller.duration() - 3.0) < .02);
-    CHECK(std::abs(controller.nominalFps() - 24.0) < .01);
+    CHECK(std::abs(controller.nominalFps() - 30000.0 / 1001) < .01);
+    const double framePeriod = 1.0 / controller.nominalFps();
+    const double duration = controller.duration();
     CHECK(controller.resolutionOptions().size() == 1);
     CHECK(controller.resolutionOptions().first().toMap().value("label").toString() == QStringLiteral("原生"));
     auto verifyFrame = [&](double position) {
@@ -341,13 +344,22 @@ void video() {
         CHECK(image.format() == QImage::Format_RGB888);
     };
     verifyFrame(0);
-    controller.step(1);
-    WAIT(!controller.busy());
-    verifyFrame(1.0 / 24);
-    controller.step(-1);
-    WAIT(!controller.busy());
-    verifyFrame(0);
-    for (const double position : {2.9791666667, 3.0, 2.85}) {
+    QElapsedTimer warmup;
+    warmup.start();
+    WAIT(warmup.elapsed() >= 1000);
+    QElapsedTimer steps;
+    steps.start();
+    auto stepCached = [&](int direction, double position) {
+        const auto prior = controller.frameSource();
+        controller.step(direction);
+        CHECK(!controller.busy());
+        CHECK(controller.frameSource() != prior);
+        verifyFrame(position);
+    };
+    for (int i = 1; i <= 20; ++i) stepCached(1, i * framePeriod);
+    for (int i = 19; i >= 5; --i) stepCached(-1, i * framePeriod);
+    CHECK_INFO(steps.elapsed() < 350, QString("35 steps took %1 ms").arg(steps.elapsed()));
+    for (const double position : {duration - framePeriod / 2, duration, 2.85}) {
         const auto prior = controller.frameSource();
         controller.scrub(position);
         WAIT(!controller.busy());
@@ -376,14 +388,33 @@ void video() {
     const auto thumbnailId = controller.thumbnails().first().toMap().value("source").toString().section('/', -1);
     const auto thumbnail = provider->requestImage(thumbnailId, nullptr, {});
     CHECK(!thumbnail.isNull());
+    // Evict previously warmed frames so the pause assertion requires stream lookahead.
+    controller.setResolution(240);
+    WAIT(!controller.busy());
+    controller.setResolution(0);
+    WAIT(!controller.busy());
     int liveFrames = 0;
+    const double startPosition = controller.position();
+    double lastPosition = startPosition;
+    bool monotonic = true;
+    auto lastSource = controller.frameSource();
     QObject::connect(&controller, &VideoPreviewController::frameChanged, &controller, [&] {
-        if (controller.frameSource().startsWith("image://video/live/")) ++liveFrames;
+        if (!controller.playing() || !controller.frameSource().startsWith("image://video/live/") ||
+            controller.frameSource() == lastSource) return;
+        lastSource = controller.frameSource();
+        const auto image = provider->requestImage(lastSource.mid(QStringLiteral("image://video/").size()), nullptr, {});
+        if (image.isNull()) return;
+        monotonic = monotonic && controller.position() >= lastPosition;
+        lastPosition = controller.position();
+        ++liveFrames;
     });
     controller.play();
     CHECK(controller.playing());
     WAIT(liveFrames >= 1);
-    CHECK_INFO(waitFor([&] { return liveFrames >= 8; }, 600),
+    QElapsedTimer playbackWindow;
+    playbackWindow.start();
+    WAIT(playbackWindow.elapsed() >= 700);
+    CHECK_INFO(liveFrames >= 12 && controller.position() >= startPosition + 11 * framePeriod - .002 && monotonic,
                QString("frames=%1 position=%2 playing=%3 message=%4")
                    .arg(liveFrames).arg(controller.position()).arg(controller.playing()).arg(controller.message()));
     CHECK(controller.playing());
@@ -394,22 +425,28 @@ void video() {
     CHECK(controller.playing() && controller.volume() == 0);
     controller.toggleMute();
     CHECK(controller.playing() && std::abs(controller.volume() - .2) < .001);
+    controller.pause();
+    CHECK(!controller.playing());
+    const double pausedPosition = controller.position();
+    stepCached(1, pausedPosition + framePeriod);
+    controller.play();
+    CHECK(controller.playing());
     controller.beginScrub();
     CHECK(!controller.playing());
     controller.scrub(1.5);
     controller.endScrub(1.5);
     WAIT(controller.playing());
     WAIT(!controller.playing() && !controller.busy());
-    verifyFrame(3);
+    verifyFrame(duration);
     controller.step(-1);
     WAIT(!controller.busy());
-    verifyFrame(3 - 1.0 / 24);
+    verifyFrame(duration - framePeriod);
     controller.step(-1);
     CHECK(!controller.busy()); // Previously streamed frame is available immediately.
-    verifyFrame(3 - 2.0 / 24);
+    verifyFrame(duration - 2 * framePeriod);
     controller.step(1);
     CHECK(!controller.busy());
-    verifyFrame(3 - 1.0 / 24);
+    verifyFrame(duration - framePeriod);
     CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
     controller.shutdown();
 }

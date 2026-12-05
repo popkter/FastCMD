@@ -17,6 +17,7 @@ class WinMmAudioPlayer;
 class VideoStreamDecoder;
 class VideoSeekDecoder;
 class ScrubCache;
+class ScrubCacheWarmer;
 class VideoPreviewController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList playlist READ playlist NOTIFY playlistChanged)
@@ -141,6 +142,9 @@ private:
     void startAudio();
     void prepareProxy();
     void scheduleProxy();
+    void scheduleWarm();
+    void cancelWarm();
+    void warmNeighborhood(int direction);
     void updatePosition(double position);
     void updateResolutions(int shortSide);
     static QStringList localVideos(const QStringList &values);
@@ -150,9 +154,10 @@ private:
     std::unique_ptr<VideoStreamDecoder> m_stream;
     std::unique_ptr<VideoSeekDecoder> m_seekDecoder;
     std::unique_ptr<ScrubCache> m_cache;
+    std::unique_ptr<ScrubCacheWarmer> m_warmer;
     QString m_ffmpeg, m_proxyPath;
-    QTimer m_timer, m_proxyTimer, m_refineTimer, m_positionTimer;
-    QElapsedTimer m_clock;
+    QTimer m_timer, m_proxyTimer, m_refineTimer, m_positionTimer, m_warmTimer;
+    QElapsedTimer m_clock, m_streamStartup;
     QQueue<QPair<QString, QJsonObject>> m_persistence;
     bool m_persisting = false;
     QVariantList m_playlist, m_thumbnails, m_resolutions;
@@ -160,7 +165,7 @@ private:
     double m_duration = 0, m_fps = 30, m_position = 0, m_rate = 1, m_volume = 1;
     double m_unmutedVolume = 1;
     double m_playOrigin = 0, m_previewTime = 0, m_previewTarget = -1, m_zoom = 1;
-    double m_clockOffset = 0;
+    double m_clockOffset = 0, m_lastTarget = 0;
     QPointF m_pan;
     int m_resolution = 0, m_viewWidth = 640, m_viewHeight = 360;
     int m_videoWidth = 0, m_videoHeight = 0;
