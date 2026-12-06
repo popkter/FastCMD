@@ -46,7 +46,7 @@ Item {
     implicitHeight: Theme.captionActionHeight
     readonly property real interactiveWidth: Math.min(width, root.vertical ? width
         : (root.showStripControls ? horizontalTrailingActions.x + root.captionActionOffset + horizontalTrailingActions.width
-            : (root.tabsOverflowing ? width : terminalTabs.implicitWidth)))
+            : (root.tabsOverflowing ? width : terminalTabs.stripWidth)))
     readonly property string activeTerminalDirectory: root.controller?.activeTerminalDirectory || ""
     readonly property var groupColors: Theme.terminalGroupPalette
     // Keep both sets of delegates ready while the terminal page is open.
@@ -84,16 +84,16 @@ Item {
         width - (showStripControls ? trailingControlsReservedWidth + terminalTabs.spacing : 0))
     // Decide overflow from minimum tab widths before reserving the bumpers,
     // so showing/hiding the buttons cannot cause a layout feedback loop.
-    readonly property bool tabsOverflowing: !vertical && root.tabs.length > 0
+    readonly property bool settledOverflow: !vertical && root.tabs.length > 0
         && (_heldTabWidth > 0 ? _heldOverflow
         : root.stripMetrics.count * terminalTabMinimumWidth + root.stripMetrics.extraWidth
             + Math.max(0, root.stripMetrics.count - 1) * terminalTabs.spacing
             > availableTabWidth + 0.5)
-    readonly property real responsiveTerminalTabWidth: {
+    readonly property real settledTabWidth: {
         if (_heldTabWidth > 0)
             return _heldTabWidth
         var tabCount = Math.max(1, root.stripMetrics.count)
-        var bumperWidth = root.tabsOverflowing ? 2 * root.scrollButtonWidth : 0
+        var bumperWidth = root.settledOverflow ? 2 * root.scrollButtonWidth : 0
         var totalSpacing = terminalTabs.spacing * (tabCount - 1)
         var fittedWidth = (root.availableTabWidth - bumperWidth - totalSpacing
             - root.stripMetrics.extraWidth) / tabCount
@@ -104,6 +104,17 @@ Item {
     property string lastPressedTabId: ""
     property real _heldTabWidth: 0
     property bool _heldOverflow: false
+    property var _groupTransition: null
+    property real _groupProgress: 1
+    readonly property real bumperReservation: root.groupTween(
+        _groupTransition?.startBumper, settledOverflow ? scrollButtonWidth : 0)
+    readonly property bool tabsOverflowing: bumperReservation > 0
+    readonly property real responsiveTerminalTabWidth: root.groupTween(
+        _groupTransition?.startWidth, settledTabWidth)
+    readonly property real groupTabStride: (vertical ? 34 : responsiveTerminalTabWidth) + terminalTabs.spacing
+    readonly property real groupRevealExtent: _groupTransition ? root.groupTween(
+        _groupTransition.startExtent, groupsById[_groupTransition.id]?.collapsed ? 0
+            : _groupTransition.count * ((vertical ? 34 : settledTabWidth) + terminalTabs.spacing)) : 0
     property real _transitionViewportRight: 0
     property rect _selectionOrigin
     property real _selectionProgress: 1
@@ -144,6 +155,66 @@ Item {
         var group = root.groupsById[info.groupId]
         return !group || !group.collapsed
     }
+    function groupTween(from, to) {
+        return _groupTransition ? from + (to - from) * _groupProgress : to
+    }
+    function finishGroupTransition() {
+        if (!_groupTransition)
+            return
+        groupReveal.stop()
+        _groupTransition = null
+        _groupProgress = 1
+        Qt.callLater(root.ensureActiveTerminalTabVisible)
+    }
+    function toggleGroup(groupId, pointer = false) {
+        const group = root.groupsById[groupId]
+        if (!group)
+            return
+        if (!pointer || Theme.reducedMotion || !root.visible || !root.enabled
+                || root.tabLayoutTransition?.switching) {
+            root.finishGroupTransition()
+            root.controller.toggleTerminalGroup(groupId)
+            return
+        }
+        const first = root.tabs.findIndex(info => info.groupId === groupId)
+        const count = root.groupTabCount(groupId)
+        if (!count)
+            return
+        if (root._groupTransition?.id !== groupId) {
+            root.finishGroupTransition()
+            root.stopTabTransitions()
+        }
+        const interrupted = !!root._groupTransition
+        const startExtent = interrupted ? root.groupRevealExtent
+            : group.collapsed ? 0 : count * root.groupTabStride
+        const startWidth = root.responsiveTerminalTabWidth
+        const startBumper = root.bumperReservation
+        const scrollX = terminalTabFlick.contentX
+        const scrollY = terminalTabFlick.contentY
+        groupReveal.stop()
+        terminalTabFlick.cancelFlick()
+        root._groupProgress = 0
+        root._groupTransition = {
+            id: groupId, first: first, count: count, startExtent: startExtent,
+            startWidth: startWidth, startBumper: startBumper,
+            scrollX: scrollX, scrollY: scrollY
+        }
+        root._heldTabWidth = 0
+        root.controller.toggleTerminalGroup(groupId)
+        const updated = root.groupsById[groupId]
+        if (!updated || updated.collapsed === group.collapsed) {
+            root.finishGroupTransition()
+            return
+        }
+        // Match the time left to travel after an interrupted toggle.
+        const destination = updated.collapsed ? 0
+            : count * ((root.vertical ? 34 : root.settledTabWidth) + terminalTabs.spacing)
+        const distance = Math.abs(startExtent - destination)
+        const openExtent = Math.max(count * root.groupTabStride, destination)
+        groupReveal.duration = interrupted ? Math.round(Theme.motionStandard
+            * Math.max(0.35, Math.min(1, distance / openExtent))) : Theme.motionStandard
+        groupReveal.start()
+    }
     function selectTab(tabId, modifiers) {
         var tabs = root.tabs
         if (modifiers & Qt.ShiftModifier) {
@@ -174,6 +245,7 @@ Item {
         }
     }
     function startDrag(tabId, groupId, item, point) {
+        root.finishGroupTransition()
         root.dragTabId = tabId
         root.dragGroupId = groupId
         root.updateDrag(item, point)
@@ -343,6 +415,7 @@ Item {
     }
 
     function changeTabs(action, pointer = false, holdWidth = false) {
+        root.finishGroupTransition()
         if (!pointer || !root.visible || Theme.reducedMotion) {
             root.stopTabTransitions()
             root._heldTabWidth = 0
@@ -457,7 +530,7 @@ Item {
         return -1
     }
     function ensureActiveTerminalTabVisible() {
-        if (!root.visible || root.dragTabId || root.dragGroupId)
+        if (!root.visible || root._groupTransition || root.dragTabId || root.dragGroupId)
             return
         var index = root.tabIndex(root.controller.activeTerminalTabId)
         var entry = tabRepeater.itemAt(index)
@@ -534,12 +607,17 @@ Item {
         Qt.callLater(root.ensureActiveTerminalTabVisible)
     }
     onHeightChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
-    onVerticalChanged: root._heldTabWidth = 0
+    onVerticalChanged: {
+        root._heldTabWidth = 0
+        root.finishGroupTransition()
+    }
+    onEnabledChanged: if (!enabled) root.finishGroupTransition()
     onVisibleChanged: {
         if (visible) {
             Qt.callLater(root.ensureActiveTerminalTabVisible)
         } else {
             root._heldTabWidth = 0
+            root.finishGroupTransition()
             root.stopTabTransitions()
             root.renamingTabId = ""
             root.selectedTabIds = []
@@ -551,6 +629,7 @@ Item {
         function onReducedMotionChanged() {
             if (Theme.reducedMotion) {
                 root._heldTabWidth = 0
+                root.finishGroupTransition()
                 root.stopTabTransitions()
             }
         }
@@ -570,6 +649,15 @@ Item {
         }
     }
 
+    NumberAnimation {
+        id: groupReveal
+        target: root
+        property: "_groupProgress"
+        from: 0
+        to: 1
+        easing.type: Easing.InOutCubic
+        onFinished: root.finishGroupTransition()
+    }
     NumberAnimation {
         id: selectionTransfer
         target: root
@@ -772,6 +860,7 @@ Item {
         id: scrollBackwardButton
         objectName: "terminalTabsScrollBackward"
         visible: root.tabsOverflowing && root.captionLayoutProgress === 0
+        opacity: root.bumperReservation / width * (enabled ? 1 : 0.35)
         x: 0
         text: "向左滚动标签"
         glyph: "chevron_left"
@@ -784,6 +873,7 @@ Item {
         id: scrollForwardButton
         objectName: "terminalTabsScrollForward"
         visible: root.tabsOverflowing && root.captionLayoutProgress === 0
+        opacity: root.bumperReservation / width * (enabled ? 1 : 0.35)
         x: root.showStripControls ? horizontalTrailingActions.x - terminalTabs.spacing - width
             : root.width - width
         text: "向右滚动标签"
@@ -892,17 +982,21 @@ Item {
         id: terminalTabFlick
         objectName: "terminalTabFlick"
         parent: root.inTitleBar && !root.vertical ? captionTabClip : root
-        x: root.vertical ? root.verticalContentX + 6 : root.tabsOverflowing ? scrollBackwardButton.width : 0
+        x: root.vertical ? root.verticalContentX + 6 : root.bumperReservation
         anchors.top: parent.top
         anchors.topMargin: root.vertical ? 6 : 0
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.vertical ? 34 : 0
         width: root.vertical ? Math.max(0, root.effectiveVerticalWidth - 12)
-            : Math.max(0, root._transitionViewportRight - x, (root.tabsOverflowing ? scrollForwardButton.x
-                : (root.showStripControls ? horizontalTrailingActions.x - terminalTabs.spacing : root.width)) - x)
+            : Math.max(0, root._transitionViewportRight - x,
+                (root.showStripControls ? horizontalTrailingActions.x - terminalTabs.spacing : root.width)
+                    - root.bumperReservation - x)
         opacity: root.captionTabOpacity
-        contentWidth: root.vertical ? width : terminalTabs.implicitWidth
-        contentHeight: root.vertical ? terminalTabs.implicitHeight : height
+        // Retain the current scroll range while the real content contracts.
+        contentWidth: root.vertical ? width : Math.max(terminalTabs.stripWidth,
+            root._groupTransition ? root._groupTransition.scrollX + width : 0)
+        contentHeight: root.vertical ? Math.max(terminalTabs.stripHeight,
+            root._groupTransition ? root._groupTransition.scrollY + height : 0) : height
         clip: true
         interactive: root.vertical ? contentHeight > height : contentWidth > width
         acceptedButtons: Qt.NoButton
@@ -935,7 +1029,7 @@ Item {
             z: -0.5
             currentItem: terminalTabs.children.find(entry => entry.showTab
                 && entry.tabInfo.tabId === root.controller.activeTerminalTabId)?.tabItem ?? null
-            targetRect: currentItem ? currentItem.visualStripRect : Qt.rect(0, 0, 0, 0)
+            targetRect: currentItem ? currentItem.selectionStripRect : Qt.rect(0, 0, 0, 0)
             _visualRect: {
                 if (!currentItem || root._selectionProgress >= 1)
                     return targetRect
@@ -966,6 +1060,19 @@ Item {
             anchors.bottom: root.vertical ? undefined : parent.bottom
             anchors.top: root.vertical ? parent.top : undefined
             spacing: Theme.space4
+            rowSpacing: 0
+            columnSpacing: 0
+            // Each entry owns its trailing gap so a partially revealed entry can
+            // advance through the gap without the positioner inserting it in one frame.
+            readonly property real trailingGap: {
+                for (let i = children.length - 1; i >= 0; --i) {
+                    if (children[i].visible && children[i].trailingGap !== undefined)
+                        return children[i].trailingGap
+                }
+                return 0
+            }
+            readonly property real stripWidth: Math.max(0, implicitWidth - (root.vertical ? 0 : trailingGap))
+            readonly property real stripHeight: Math.max(0, implicitHeight - (root.vertical ? trailingGap : 0))
             Repeater {
                 id: tabRepeater
                 model: root.tabs.length
@@ -978,19 +1085,25 @@ Item {
                         || root.tabs[index - 1]?.groupId !== tabInfo.groupId)
                     readonly property bool lastInGroup: !!group
                         && root.tabs[index + 1]?.groupId !== tabInfo.groupId
-                    readonly property bool showTab: root.tabIsVisible(tabInfo)
+                    readonly property var groupTransition: group && root._groupTransition?.id === tabInfo.groupId
+                        ? root._groupTransition : null
+                    readonly property real tabSpan: groupTransition
+                        ? Math.max(0, Math.min(root.groupTabStride,
+                            root.groupRevealExtent - (index - groupTransition.first) * root.groupTabStride))
+                        : root.tabIsVisible(tabInfo) ? root.groupTabStride : 0
+                    readonly property bool showTab: tabSpan > 0
                     readonly property bool showHeader: firstInGroup
+                    readonly property real headerSpan: !showHeader ? 0
+                        : (root.vertical ? groupHeader.height : groupHeader.width) + terminalTabs.spacing
+                    readonly property real trailingGap: showTab
+                        ? Math.max(0, tabSpan - (root.groupTabStride - terminalTabs.spacing)) : terminalTabs.spacing
                     readonly property int verticalGroupInset: root.vertical && group ? Theme.space8 : 0
                     readonly property color accent: root.groupColor(group?.color)
                     readonly property alias headerItem: groupHeader
                     readonly property alias tabItem: tab
                     visible: showTab || showHeader
-                    width: root.vertical ? terminalTabFlick.width
-                        : (firstInGroup ? groupHeader.width : 0) + (showTab ? tab.width : 0)
-                            + (firstInGroup && showTab ? terminalTabs.spacing : 0)
-                    height: root.vertical && showHeader && showTab
-                        ? groupHeader.height + terminalTabs.spacing + tab.height
-                        : root.vertical ? (showTab ? 34 : 32) : root.height
+                    width: root.vertical ? terminalTabFlick.width : headerSpan + tabSpan
+                    height: root.vertical ? headerSpan + tabSpan : root.height
 
                     Control {
                         id: groupHeader
@@ -1007,15 +1120,14 @@ Item {
                         padding: 0
                         hoverEnabled: true
                         activeFocusOnTab: true
-                        readonly property bool collapsedActive: !!entry.group?.collapsed && !!entry.group?.active
+                        readonly property bool collapsedActive: !!entry.group?.active && (entry.groupTransition
+                            ? !activeTabBackground.currentItem?.visible : !!entry.group.collapsed)
                         readonly property string text: entry.group?.title || "未命名分组"
                         Accessible.role: Accessible.Button
                         Accessible.name: text + (collapsedActive ? "，当前终端所在分组" : "")
                         Accessible.description: entry.group?.collapsed ? "已折叠" : "已展开"
                         Accessible.onPressAction: toggleGroup()
-                        function toggleGroup() {
-                            root.controller.toggleTerminalGroup(entry.group.groupId)
-                        }
+                        function toggleGroup() { root.toggleGroup(entry.group.groupId) }
                         Keys.onReturnPressed: toggleGroup()
                         Keys.onSpacePressed: toggleGroup()
                         Keys.onPressed: function(event) {
@@ -1037,8 +1149,11 @@ Item {
                                 Layout.leftMargin: 6
                                 visible: root.vertical
                                 icon: "expand_more"
-                                rotation: entry.group?.collapsed ? -90 : 0
-                                Behavior on rotation { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
+                                rotation: {
+                                    const motion = entry.groupTransition
+                                    return motion ? -90 * (1 - root.groupRevealExtent / (motion.count * root.groupTabStride))
+                                        : entry.group?.collapsed ? -90 : 0
+                                }
                                 iconSize: 14
                                 color: entry.accent
                             }
@@ -1100,7 +1215,7 @@ Item {
                                         eventPoint.position.x, eventPoint.position.y, true)
                                 } else if (!groupAdd.contains(groupAdd.mapFromItem(groupHeader, eventPoint.position))) {
                                     groupHeader.forceActiveFocus(Qt.MouseFocusReason)
-                                    groupHeader.toggleGroup()
+                                    root.toggleGroup(entry.group.groupId, true)
                                 }
                             }
                         }
@@ -1112,7 +1227,17 @@ Item {
                         DropMark { item: groupHeader }
                     }
 
+                    Item {
+                        id: tabClip
+                        x: root.vertical ? 0 : entry.headerSpan
+                        y: root.vertical ? entry.headerSpan : 0
+                        width: root.vertical ? entry.width : entry.tabSpan
+                        height: root.vertical ? entry.tabSpan : entry.height
+                        clip: !!entry.groupTransition && entry.tabSpan < root.groupTabStride
+                    }
+
                     Rectangle {
+                        parent: tabClip
                         objectName: "terminalGroupIndicator_" + entry.tabInfo.tabId
                         z: 2
                         visible: !!entry.group && entry.showTab
@@ -1131,6 +1256,7 @@ Item {
 
                     Item {
                         id: tab
+                        parent: tabClip
                         property alias radius: tabBackground.radius
                         property alias color: tabBackground.color
                         property alias transition: tabMotion
@@ -1139,11 +1265,15 @@ Item {
                         readonly property bool selected: tabInfo.active === true
                         readonly property bool multiSelected: root.selectedTabIds.includes(tabInfo.tabId)
                         readonly property bool selectionInHoverTip: selected && tabTip.inOverlay
-                        readonly property rect stripRect: Qt.rect(terminalTabs.x + entry.x + x,
-                            terminalTabs.y + entry.y + y, width, height)
+                        readonly property rect stripRect: Qt.rect(terminalTabs.x + entry.x + tabClip.x + x,
+                            terminalTabs.y + entry.y + tabClip.y + y, width, height)
                         readonly property rect visualStripRect: Qt.rect(stripRect.x + (root.vertical ? 0 : tabMotion.offset),
                             stripRect.y + (root.vertical ? tabMotion.offset : 0), width, height)
-                        readonly property bool activeForeground: activeTabBackground.visible
+                        readonly property rect selectionStripRect: !entry.groupTransition ? visualStripRect
+                            : Qt.rect(visualStripRect.x, visualStripRect.y,
+                                root.vertical ? width : Math.min(width, entry.tabSpan),
+                                root.vertical ? Math.min(height, entry.tabSpan) : height)
+                        readonly property bool activeForeground: entry.groupTransition ? selected : activeTabBackground.visible
                             ? activeTabBackground.coversRect(visualStripRect) : selected
                         opacity: tabMotion.reveal
                         transform: Translate {
@@ -1168,9 +1298,8 @@ Item {
                             }
                         }
                         visible: entry.showTab
-                        x: root.vertical ? entry.verticalGroupInset
-                            : entry.firstInGroup ? groupHeader.width + terminalTabs.spacing : 0
-                        y: root.vertical && entry.firstInGroup ? groupHeader.height + terminalTabs.spacing : 0
+                        enabled: !entry.groupTransition || entry.tabSpan >= root.groupTabStride
+                        x: entry.verticalGroupInset
                         width: root.vertical ? Math.max(0, entry.width - x) : root.responsiveTerminalTabWidth
                         height: root.vertical ? 34 : root.height
                         objectName: "terminalTab_" + tabInfo.tabId
@@ -1423,9 +1552,10 @@ Item {
         z: 4
         spacing: 4
         anchors.verticalCenter: parent.verticalCenter
-        x: root.tabs.length === 0 ? 0 : (root.tabsOverflowing
+        x: root.tabs.length === 0 ? 0 : (root.tabsOverflowing && !root._groupTransition
             ? Math.max(0, root.width - width)
-            : Math.max(0, Math.min(terminalTabs.implicitWidth + terminalTabs.spacing, root.width - width)))
+            : Math.max(0, Math.min(terminalTabs.stripWidth + terminalTabs.spacing
+                + 2 * root.bumperReservation, root.width - width)))
 
         AddTabButton {
             id: terminalTabAddButton
@@ -1599,9 +1729,9 @@ Item {
             text: "在组内新建终端"
             onTriggered: root.createTabInGroup(groupMenu.groupId, fromPointer)
         }
-        AppMenuItem {
+        PointerMenuItem {
             text: groupMenu.group?.collapsed ? "展开分组" : "折叠分组"
-            onTriggered: root.controller.toggleTerminalGroup(groupMenu.groupId)
+            onTriggered: root.toggleGroup(groupMenu.groupId, fromPointer)
         }
         AppMenuSeparator {}
         AppMenuItem {

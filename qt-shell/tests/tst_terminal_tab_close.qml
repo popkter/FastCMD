@@ -65,7 +65,11 @@ Item {
             return true
         }
         function createTerminalTabInGroup(groupId) { createdInGroup = groupId; return true }
-        function toggleTerminalGroup(groupId) { toggledGroup = groupId }
+        function toggleTerminalGroup(groupId) {
+            toggledGroup = groupId
+            terminalTabGroups = terminalTabGroups.map(group => group.groupId === groupId
+                ? Object.assign({}, group, { collapsed: !group.collapsed }) : group)
+        }
         signal terminalGroupCreatedByDrop(string groupId)
         function closeTerminalTab(tabId) {
             closedTabId = tabId
@@ -238,6 +242,97 @@ Item {
 
             controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: true }]
             tryCompare(marker, "visible", false)
+        }
+
+        function test_groupReveal_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_groupReveal(data) {
+            const bar = harness.bar
+            bar.vertical = data.vertical
+            controller.activeTerminalTabId = "second"
+            controller.terminalTabGroups = [
+                { groupId: "work", title: "Work", color: "blue", active: true, collapsed: true },
+                { groupId: "next", title: "Next", color: "green", collapsed: false }
+            ]
+            controller.terminalTabs = [
+                { tabId: "first", title: "First", groupId: "work" },
+                { tabId: "second", title: "Second", groupId: "work", active: true },
+                { tabId: "third", title: "Third", groupId: "next" }
+            ]
+            waitForRendering(bar)
+            const header = findChild(bar, "terminalGroup_work")
+            const next = findChild(bar, "terminalGroup_next")
+            const first = findChild(bar, "terminalTab_first")
+            const active = findChild(bar, "terminalTab_second")
+            const marker = findChild(bar, "terminalTabSelectionBackground")
+            const axis = data.vertical ? "y" : "x"
+            const size = data.vertical ? "height" : "width"
+            const position = () => next.mapToItem(bar, 0, 0)[axis]
+            const closed = position()
+            const toggle = () => mouseClick(header, 10, header.height / 2)
+            verify(header.collapsedActive && !marker.visible)
+
+            toggle()
+            compare(controller.terminalTabGroups[0].collapsed, false)
+            tryVerify(() => first.parent.clip && first.parent[size] > 1
+                && first.parent[size] < first[size] - 1 && position() > closed)
+            verify(!active.visible && header.collapsedActive)
+            const interrupted = position()
+            toggle()
+            compare(controller.terminalTabGroups[0].collapsed, true)
+            verify(Math.abs(position() - interrupted) < first[size] / 2)
+            tryVerify(() => bar._groupTransition === null)
+            compare(position(), closed)
+
+            toggle()
+            tryVerify(() => bar._groupTransition === null)
+            const opened = position()
+            verify(opened > closed + first[size])
+            compare(marker.currentItem, active)
+            verify(!header.collapsedActive && marker.visible)
+
+            toggle()
+            tryVerify(() => active.parent.clip && active.visible
+                && active.parent[size] < active[size] && position() < opened)
+            compare(marker.targetRect[size], active.parent[size])
+            tryVerify(() => bar._groupTransition === null)
+            compare(position(), closed)
+            compare(controller.activeTerminalTabId, "second")
+            verify(header.collapsedActive && !marker.visible)
+        }
+
+        function test_groupRevealOverflowAndReducedMotion() {
+            const bar = harness.bar
+            bar.width = 470
+            controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: true }]
+            controller.terminalTabs = [{ tabId: "first", title: "First", active: true }, ...[1, 2, 3].map(index =>
+                ({ tabId: "work" + index, title: "Work " + index, groupId: "work" }))]
+            waitForRendering(bar)
+            const flick = findChild(bar, "terminalTabFlick")
+            compare(bar.tabsOverflowing, false)
+            bar.toggleGroup("work", true)
+            tryVerify(() => bar.bumperReservation > 0 && bar.bumperReservation < bar.scrollButtonWidth)
+            tryVerify(() => bar._groupTransition === null)
+            verify(bar.tabsOverflowing)
+            flick.contentX = 35
+            bar.toggleGroup("work", true)
+            tryVerify(() => bar.groupRevealExtent < 3 * bar.groupTabStride && bar._groupTransition)
+            compare(flick.contentX, 35)
+            tryVerify(() => bar._groupTransition === null)
+            compare(flick.contentX, 0)
+
+            const original = Theme.motionPreferences
+            const preferences = Qt.createQmlObject('import QtQuick; QtObject { property bool reducedMotion: true }', harness)
+            Theme.motionPreferences = preferences
+            try {
+                bar.toggleGroup("work", true)
+                compare(bar._groupTransition, null)
+                verify(findChild(bar, "terminalTab_work3").visible)
+            } finally {
+                Theme.motionPreferences = original
+                preferences.destroy()
+            }
         }
 
         function test_tabLifecycleMotion_data() {
@@ -659,7 +754,7 @@ Item {
             compare(backward.visible, data.overflowing)
             compare(forward.visible, data.overflowing)
             compare(trailing.x, data.tabCount === 0 ? 0 : data.overflowing
-                ? bar.width - trailing.width : tabRow.implicitWidth + tabRow.spacing)
+                ? bar.width - trailing.width : tabRow.stripWidth + tabRow.spacing)
             compare(bar.interactiveWidth, trailing.x + trailing.width)
             verify(trailing.x + trailing.width <= bar.width)
             const names = ["terminalTabAddButton", "terminalSwitchVerticalButton", "terminalOpenExplorerButton"]
@@ -760,7 +855,7 @@ Item {
             compare(trailing.visible, false)
             compare(bar.availableTabWidth, bar.width)
             compare(bar.tabsOverflowing, data.overflowing)
-            // Horizontal contentWidth is the tab row's implicitWidth.
+            // Horizontal contentWidth excludes the last tab's trailing gap.
             compare(bar.interactiveWidth,
                 Math.min(bar.width, bar.tabsOverflowing ? bar.width : flick.contentWidth))
             if (!bar.tabsOverflowing)
