@@ -1,6 +1,6 @@
 # FastCmd v2 — Rust and Qt 6 Architecture
 
-> **Version** `2.0.0-alpha.1` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
+> **Version** `2.0.0-alpha.2` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
 >
 > **Target Platform**: Windows 10/11 x64 only
 
