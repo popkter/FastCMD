@@ -88,25 +88,32 @@ pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
 
 /// Resolve Scoop `.shim` indirections so sibling resources (like `scrcpy-server`) can be found.
 pub fn resolve_shim_target(path: &Path) -> PathBuf {
+    resolve_usable_shim_target(path).unwrap_or_else(|| strip_verbatim_prefix(path.to_path_buf()))
+}
+
+/// Resolve a usable executable without falling back to a broken Scoop wrapper.
+pub fn resolve_usable_shim_target(path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let shim = path.with_extension("shim");
         if shim.is_file() {
             if let Ok(content) = fs::read_to_string(&shim) {
                 for line in content.lines() {
-                    if let Some((key, value)) = line.split_once('=') {
+                    if let Some((key, value)) = line.trim_start_matches('\u{feff}').split_once('=')
+                    {
                         if key.trim().eq_ignore_ascii_case("path") {
                             let target = PathBuf::from(value.trim().trim_matches('"'));
-                            if target.is_file() {
-                                return strip_verbatim_prefix(target);
-                            }
+                            return is_usable_executable(&target)
+                                .then(|| strip_verbatim_prefix(target));
                         }
                     }
                 }
+            } else {
+                return None;
             }
         }
     }
-    strip_verbatim_prefix(path.to_path_buf())
+    is_usable_executable(path).then(|| strip_verbatim_prefix(path.to_path_buf()))
 }
 
 /// Locate `scrcpy-server` beside `scrcpy` or in standard package-manager layouts.
@@ -563,6 +570,23 @@ fn parse_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_valid_shim_target() -> Result<(), InfraError> {
+        let temp = tempfile::tempdir()?;
+        let wrapper = temp.path().join("pwsh.exe");
+        let target = temp.path().join("PowerShell 7.exe");
+        fs::write(&wrapper, [])?;
+        fs::write(&target, [])?;
+        fs::write(
+            wrapper.with_extension("shim"),
+            format!("\u{feff}Path = \"{}\"\n", target.display()),
+        )?;
+        assert_eq!(resolve_usable_shim_target(&wrapper), Some(target.clone()));
+        assert_eq!(resolve_shim_target(&wrapper), target);
+        Ok(())
+    }
 
     #[test]
     fn parses_powershell_versions_with_windows_fallback() -> Result<(), InfraError> {

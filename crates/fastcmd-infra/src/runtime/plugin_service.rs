@@ -17,10 +17,11 @@ use super::{
 };
 use crate::{storage::atomic_json::AtomicJsonFile, InfraError};
 
-const KINDS: [PluginKind; 3] = [
+const KINDS: [PluginKind; 4] = [
     PluginKind::Python,
     PluginKind::Android,
     PluginKind::Powershell,
+    PluginKind::Ffmpeg,
 ];
 const INSTALL_PREFIX: &str = ".install-";
 
@@ -29,6 +30,7 @@ fn name(kind: PluginKind) -> &'static str {
         PluginKind::Python => "python",
         PluginKind::Android => "android",
         PluginKind::Powershell => "powershell",
+        PluginKind::Ffmpeg => "ffmpeg",
     }
 }
 
@@ -40,6 +42,8 @@ fn executable_names(kind: PluginKind) -> &'static [&'static str] {
         (PluginKind::Powershell, false) => &["pwsh"],
         (PluginKind::Android, true) => &["scrcpy.exe"],
         (PluginKind::Android, false) => &["scrcpy"],
+        (PluginKind::Ffmpeg, true) => &["bin/ffmpeg.exe"],
+        (PluginKind::Ffmpeg, false) => &["bin/ffmpeg"],
     }
 }
 
@@ -55,6 +59,15 @@ fn executable_in(runtime: &Path, kind: PluginKind) -> Result<PathBuf, InfraError
         required.extend([
             runtime.join(if cfg!(windows) { "adb.exe" } else { "adb" }),
             runtime.join("scrcpy-server"),
+        ]);
+    } else if kind == PluginKind::Ffmpeg {
+        required.extend([
+            runtime.join(if cfg!(windows) {
+                "bin/ffprobe.exe"
+            } else {
+                "bin/ffprobe"
+            }),
+            runtime.join("LICENSE"),
         ]);
     }
     for path in required {
@@ -91,6 +104,12 @@ pub struct PluginService {
     paths: AppPaths,
 }
 
+/// Shared cross-process lease. Plugin replacement, repair and removal cannot
+/// acquire their exclusive operation lock while a consumer holds this value.
+pub struct PluginUsageLease {
+    _lock: File,
+}
+
 impl PluginService {
     pub fn new(paths: AppPaths) -> Self {
         Self { paths }
@@ -100,7 +119,7 @@ impl PluginService {
         self.paths.plugins_dir().join(name(kind))
     }
 
-    fn lock(&self, kind: PluginKind) -> Result<LockedPlugin, InfraError> {
+    fn operation_lock(&self, kind: PluginKind) -> Result<(PathBuf, File), InfraError> {
         let plugins = self.paths.plugins_dir();
         fs::create_dir_all(&plugins)?;
         plain_directory(&plugins)?;
@@ -113,13 +132,21 @@ impl PluginService {
             .create(true)
             .truncate(false)
             .open(root.join(".operation.lock"))?;
+        Ok((root, lock))
+    }
+
+    pub fn usage_lease(&self, kind: PluginKind) -> Result<PluginUsageLease, InfraError> {
+        let (_, lock) = self.operation_lock(kind)?;
+        if let Err(error) = fs2::FileExt::try_lock_shared(&lock) {
+            return Err(lock_error(kind, error));
+        }
+        Ok(PluginUsageLease { _lock: lock })
+    }
+
+    fn lock(&self, kind: PluginKind) -> Result<LockedPlugin, InfraError> {
+        let (root, lock) = self.operation_lock(kind)?;
         if let Err(e) = fs2::FileExt::try_lock_exclusive(&lock) {
-            if e.kind() == io::ErrorKind::WouldBlock
-                || e.raw_os_error() == fs2::lock_contended_error().raw_os_error()
-            {
-                return Err(InfraError::Busy(format!("{} plugin", name(kind))));
-            }
-            return Err(e.into());
+            return Err(lock_error(kind, e));
         }
         Ok(LockedPlugin {
             root,
@@ -133,9 +160,16 @@ impl PluginService {
     }
 
     pub fn executable(&self, kind: PluginKind) -> Result<PathBuf, InfraError> {
-        let directory = self
+        let record = self
             .record(kind)?
-            .and_then(|r| r.directory)
+            .ok_or_else(|| InfraError::Invalid(format!("{} is not installed", name(kind))))?;
+        if kind == PluginKind::Ffmpeg && !record.removed && record.package.is_none() {
+            return Err(InfraError::Invalid(
+                "FFmpeg installation record is missing package metadata".into(),
+            ));
+        }
+        let directory = record
+            .directory
             .ok_or_else(|| InfraError::Invalid(format!("{} is not installed", name(kind))))?;
         let root = self.root(kind);
         plain_directory(&self.paths.plugins_dir())?;
@@ -175,6 +209,9 @@ impl PluginService {
     }
 
     pub fn discover_latest_package(&self, kind: PluginKind) -> Result<PluginPackage, InfraError> {
+        if kind == PluginKind::Ffmpeg {
+            return supported_ffmpeg_package();
+        }
         sync_http(async move {
             let client = reqwest::Client::builder()
                 .https_only(true)
@@ -333,6 +370,11 @@ impl PluginService {
         package: &PluginPackage,
         legacy_runtime: &Path,
     ) -> Result<bool, InfraError> {
+        if kind == PluginKind::Ffmpeg {
+            return Err(InfraError::Invalid(
+                "FFmpeg requires a verified plugin archive".into(),
+            ));
+        }
         let plugin = self.lock(kind)?;
         if read_record(&plugin.root)?.is_some() {
             return Ok(false);
@@ -341,7 +383,7 @@ impl PluginService {
         Ok(true)
     }
 
-    /// Consume a staged v1 seed (seed/package.json and seed/runtime). A failed
+    /// Consume an installer-staged seed (seed/package.json and seed/runtime). A failed
     /// preparation leaves the seed available for the next startup.
     pub fn seed(&self, kind: PluginKind) -> Result<bool, InfraError> {
         #[derive(Deserialize)]
@@ -405,6 +447,38 @@ impl PluginService {
         )?;
         plugin.cleanup(None)
     }
+}
+
+fn lock_error(kind: PluginKind, error: io::Error) -> InfraError {
+    if error.kind() == io::ErrorKind::WouldBlock
+        || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
+    {
+        InfraError::Busy(format!("{} plugin", name(kind)))
+    } else {
+        error.into()
+    }
+}
+
+fn supported_ffmpeg_package() -> Result<PluginPackage, InfraError> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        version: String,
+        url: String,
+        sha256: String,
+        inner: String,
+    }
+    let manifest: Manifest = serde_json::from_str(include_str!(
+        "../../../../resources/vendor/ffmpeg-runtime.json"
+    ))?;
+    let package = PluginPackage {
+        version: manifest.version,
+        url: manifest.url,
+        digest: manifest.sha256,
+        algorithm: HashAlgorithm::Sha256,
+        inner: manifest.inner,
+    };
+    package.validate()?;
+    Ok(package)
 }
 
 fn read_record(root: &Path) -> Result<Option<PluginInstallRecord>, InfraError> {

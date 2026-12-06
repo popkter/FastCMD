@@ -14,6 +14,7 @@ Item {
     property bool shortcutsEnabled: true
     property bool captureBusy: false
     property bool viewportReported: false
+    readonly property bool mediaMissing: controller !== null && controller.mediaAvailable === false
     readonly property bool playbackShortcutsEnabled: visible && shortcutsEnabled
         && controller !== null && controller.loaded && !videoTimeline.editingTimecode
     readonly property real previewDevicePixelRatio: Screen.devicePixelRatio
@@ -143,11 +144,43 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: root.controller && root.controller.busy ? "正在打开视频…" : "拖入视频，或点击文件夹图标打开"
+                    text: root.mediaMissing ? "安装视频插件后，即可播放视频并使用逐帧预览。"
+                        : root.controller && root.controller.busy ? "正在打开视频…" : "拖入视频，或点击文件夹图标打开"
                     color: _visualPalette.videoForeground
                     font.pixelSize: Theme.fontBody
                     wrapMode: Text.WordWrap
                     horizontalAlignment: Text.AlignHCenter
+                }
+                PrimaryButton {
+                    objectName: "installVideoPluginButton"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.mediaMissing && !root.controller.mediaInstalling
+                    text: "安装视频插件"; iconName: "download"
+                    onClicked: root.controller.installMediaRuntime()
+                }
+                Text {
+                    objectName: "videoPluginInstallStatus"
+                    Layout.fillWidth: true
+                    visible: root.mediaMissing && text.length > 0
+                    text: root.mediaMissing ? root.controller.mediaInstallStatus : ""
+                    color: _visualPalette.videoForeground
+                    font.pixelSize: Theme.fontSupporting
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                AppProgressBar {
+                    objectName: "videoPluginInstallProgress"
+                    Layout.fillWidth: true
+                    visible: root.mediaMissing && root.controller.mediaInstalling
+                    value: root.mediaMissing ? root.controller.mediaInstallProgress / 100 : 0
+                    indeterminate: root.mediaMissing && root.controller.mediaInstallProgress === 0
+                }
+                PrimaryButton {
+                    objectName: "cancelVideoPluginInstallButton"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.mediaMissing && root.controller.mediaInstalling
+                    text: "取消下载"; iconName: "close"; tonal: true
+                    onClicked: root.controller.cancelMediaInstall()
                 }
                 PrimaryButton {
                     Layout.alignment: Qt.AlignHCenter
@@ -188,6 +221,18 @@ Item {
                 objectName: "videoPlaybackControls"
                 controller: root.controller
                 mode: "playback"
+            }
+            PrimaryButton {
+                objectName: "videoCloseButton"
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: root.width < 600 ? 32 : -1
+                compact: root.width < 600
+                text: "关闭视频"; iconName: "close"
+                labelFontSize: Theme.fontSupporting
+                tonal: true
+                enabled: root.controller && root.controller.playlist.length > 0
+                Accessible.name: "关闭视频并清空播放列表，释放视频插件"
+                onClicked: root.controller.clearPlaylist()
             }
             PrimaryButton {
                 objectName: "videoFitPictureButton"

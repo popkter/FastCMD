@@ -1,23 +1,27 @@
 # Third-party notices
 
-## PyAV / FFmpeg and Qt audio
+## FFmpeg 9.1 (Windows x64 essentials static build)
 
-视频预览 uses PyAV 16.1.0 to access FFmpeg for video decoding, frame previews,
-and audio resampling. PySide6 QtMultimedia is used for the system audio sink;
-the application does not use QMediaPlayer or an additional player engine.
+FFmpeg is a managed plugin for video metadata, video/audio decoding, frame
+previews, and H.264 scrub proxies. Bundled includes the complete upstream runtime
+as an offline plugin seed; Clean and Portable download it on demand. After seed
+activation or installation, Rust and Qt invoke the plugin's separate `ffmpeg.exe` and
+`ffprobe.exe`; the Windows audio sink uses WinMM. This pinned upstream build
+statically links its codec libraries and does not require system PATH changes.
 
-- PyAV source: https://github.com/PyAV-Org/PyAV/tree/v16.1.0
-- PyAV license: BSD-3-Clause; the package license metadata is bundled.
-- FFmpeg source: https://ffmpeg.org/download.html
-- PyAV binary build sources: https://github.com/PyAV-Org/pyav-ffmpeg
-- FFmpeg and codec dependencies retain their own licenses. The Windows PyAV
-  wheel used for development reports LGPL version 3 or later through
-  `avcodec_license()`. Binary contents and build options are platform-specific.
-- PySide6 source and license notices: https://doc.qt.io/qtforpython-6/licenses.html
+- Binary provider: https://www.gyan.dev/ffmpeg/builds/
+- Pinned release: https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+- FFmpeg source revision: https://github.com/FFmpeg/FFmpeg/tree/74e4393595
+- License: GNU General Public License version 3 or later
+- Copyright: FFmpeg developers and the authors of its included libraries
 
-The lockfile records the selected PyAV and PySide6 wheel versions. Distributors
-must retain the applicable FFmpeg/codec source and license obligations for the
-specific binary builds they distribute.
+The bundled seed and downloaded upstream archive retain the complete GPL `LICENSE` and build
+`README.txt` (including configuration, component versions, and source information)
+inside the managed plugin runtime. `resources/vendor/ffmpeg-runtime.json` records
+the fixed archive URL, upstream SHA-256 and component hashes. The build includes libx264 and its GPL
+dependencies. Distributors must preserve the notices and provide corresponding
+source for this exact build and its included libraries under their licenses;
+the MIT license for FastCmd does not replace those licenses.
 
 ## libvterm 0.3.3
 

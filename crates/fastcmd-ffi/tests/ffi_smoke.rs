@@ -170,7 +170,7 @@ fn ffi_smoke() {
     );
 
     let plugins = handle.ok("list_plugins", json!({}));
-    assert_eq!(plugins.as_array().unwrap().len(), 3);
+    assert_eq!(plugins.as_array().unwrap().len(), 4);
     for plugin in plugins.as_array().unwrap() {
         assert!(plugin.get("record").is_some());
         assert!(plugin.get("resolved_path").is_some());
@@ -254,6 +254,10 @@ fn invalid_ffi_inputs() {
 
 fn open_workspace(data: &Path) -> Handle {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+    open_workspace_with_resources(data, &resources)
+}
+
+fn open_workspace_with_resources(data: &Path, resources: &Path) -> Handle {
     let resources = CString::new(resources.to_str().unwrap()).unwrap();
     let data = CString::new(data.to_str().unwrap()).unwrap();
     let mut error = ptr::null_mut();
@@ -271,6 +275,100 @@ fn open_workspace(data: &Path) -> Handle {
     }
     assert!(error.is_null());
     Handle(raw)
+}
+
+#[test]
+fn media_plugin_is_optional_and_uses_one_protected_runtime() {
+    use fastcmd_infra::runtime::runtime_environment::strip_verbatim_prefix;
+
+    let root = tempfile::tempdir().unwrap();
+    let resources = root.path().join("安装 with spaces/resources");
+    let data = root.path().join("data");
+    let plugin = data.join("plugins/ffmpeg");
+    let media = plugin.join("fixture/runtime/bin");
+    std::fs::create_dir_all(resources.join("tools")).unwrap();
+    // Missing media must not prevent the rest of the application from starting.
+    let handle = open_workspace_with_resources(&data, &resources);
+    assert!(handle.ok("get_app_info", json!({})).is_object());
+    let missing = handle.invoke("get_media_runtime", json!({}));
+    assert!(missing["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("FFmpeg"));
+    // Old resource files are not a managed installation; Bundled uses staged seeds.
+    std::fs::create_dir_all(resources.join("ffmpeg")).unwrap();
+    std::fs::write(resources.join("ffmpeg/ffmpeg.exe"), b"old bundled file").unwrap();
+    assert!(handle
+        .invoke("get_media_runtime", json!({}))
+        .get("error")
+        .is_some());
+
+    std::fs::create_dir_all(&media).unwrap();
+    let ffmpeg = media.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    let ffprobe = media.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&ffmpeg, b"fixture").unwrap();
+    std::fs::write(&ffprobe, b"fixture").unwrap();
+    std::fs::write(plugin.join("fixture/runtime/LICENSE"), b"fixture license").unwrap();
+    std::fs::write(
+        plugin.join("installed.json"),
+        serde_json::to_vec(&json!({
+            "removed": false,
+            "directory": "fixture",
+            "package": { "version": "test", "url": "https://example.com/media.zip",
+                "digest": "a".repeat(64), "algorithm": "sha256", "inner": "" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        handle.ok("get_media_runtime", json!({})),
+        json!({
+            "ffmpeg": strip_verbatim_prefix(ffmpeg.canonicalize().unwrap()),
+            "ffprobe": strip_verbatim_prefix(ffprobe.canonicalize().unwrap()),
+        }),
+    );
+    let runtime = handle.ok("video_acquire_runtime", json!({}));
+    assert_eq!(handle.ok("video_acquire_runtime", json!({})), runtime);
+    assert_eq!(
+        handle.invoke("uninstall_plugin", json!({"kind":"ffmpeg"}))["error"]["code"],
+        "busy"
+    );
+    assert_eq!(
+        handle.invoke("install_plugin", json!({"kind":"ffmpeg"}))["error"]["code"],
+        "busy"
+    );
+    handle.ok("video_release_runtime", json!({}));
+
+    // Removing either component rejects the whole pair instead of finding a
+    // developer's installed FFmpeg. The metadata and version RPCs agree.
+    std::fs::remove_file(&ffprobe).unwrap();
+    let partial = handle.invoke("get_media_runtime", json!({}));
+    assert_eq!(
+        handle.invoke("probe_runtime", json!({"kind": "ffmpeg"})),
+        partial
+    );
+    assert_eq!(
+        handle.invoke("probe_runtime", json!({"kind": "ffprobe"})),
+        partial
+    );
+    let source = root.path().join("source.mp4");
+    std::fs::write(&source, b"not yet probed").unwrap();
+    handle.ok("video_add_files", json!({"files": [source]}));
+    assert_eq!(handle.invoke("video_probe", json!({})), partial);
+    handle.ok("uninstall_plugin", json!({"kind":"ffmpeg"}));
+    assert!(handle
+        .invoke("get_media_runtime", json!({}))
+        .get("error")
+        .is_some());
+    let plugins = handle.ok("list_plugins", json!({}));
+    let ffmpeg = plugins
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "ffmpeg")
+        .unwrap();
+    assert_eq!(ffmpeg["available"], false);
+    assert_eq!(ffmpeg["record"]["removed"], true);
 }
 
 #[test]

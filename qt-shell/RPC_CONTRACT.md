@@ -55,13 +55,16 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `save_config`: `{ "config": AppConfigSchema }` -> `null`
 - `list_themes`: `{}` -> `ThemeSummary[]` (`[{ id, name }]`)
 - `get_theme_config`: `{ "theme_id": string }` -> `object | null`
-- `list_plugins`: `{}` -> `[{ "kind": "python"|"android"|"powershell", "record": PluginInstallRecord|null, "resolved_path": string|null, "available": bool }]`
+- `list_plugins`: `{}` -> `[{ "kind": "python"|"android"|"powershell"|"ffmpeg", "record": PluginInstallRecord|null, "resolved_path": string|null, "available": bool }]`
 - `plugin_latest_package`: `{ "kind": "python"|"android"|"powershell" }` -> `PluginPackage` (discovers latest remote release package matching V1)
 - `install_plugin`: `{ "kind": "python"|"android"|"powershell", "package"?: PluginPackage, "archive"?: string }` -> `PluginInstallRecord` (auto-discovers latest package if `package` omitted; emits `plugin_state_changed` progress events and supports cancellation)
 - `plugin_cancel_install`: `{ "kind": "python"|"android"|"powershell" }` -> `bool` (cancels active plugin installation)
 - `uninstall_plugin`: `{ "kind": "python"|"android"|"powershell" }` -> `null`
 - `android_stop_services`: `{}` -> `null` (runs `adb kill-server` and stops background Android/scrcpy services)
 - `probe_runtime`: `{ "kind": "python"|"adb"|"scrcpy"|"powershell"|"bash"|"ffmpeg"|"ffprobe" }` -> `string`
+- `get_media_runtime`: `{}` -> `{ "ffmpeg": string, "ffprobe": string }` (absolute paths from the same managed FFmpeg plugin installation). Missing or incomplete plugins return an install/repair error without blocking application startup. Bundled includes offline seeds for all plugins, including FFmpeg, and activates them at startup. Clean and Portable install FFmpeg on demand through `install_plugin` with `kind: "ffmpeg"`. Media `probe_runtime` still returns a version banner. FFmpeg does not use a custom runtime configuration section.
+- `video_acquire_runtime`: `{}` -> the same pair of paths, holding an idempotent desktop usage lease. Qt must acquire before starting decoders. Plugin install/update/repair/uninstall are rejected while this lease or any Rust media job is active, including across processes.
+- `video_release_runtime`: `{}` -> `null`. Qt must stop its audio, stream, seek and warm workers before releasing. Rust metadata, frame, filmstrip and proxy jobs hold independent leases until completion; this call does not cancel them.
 - `inspect_python_script`: `{ "path": string }` -> `string[]`
 - `python_doctor_check`: `{ "path"?: string, "source"?: string }` -> `{ "imports": string[], "missing": string[], "interpreter": string|null, "error": string|null }` (parses imports and probes active Python interpreter for actual missing packages)
 - `python_install_dependencies`: `{ "packages": string[] }` -> `null` (runs `pip install` via active Python interpreter, emits `plugin_state_changed` status events, supports cancellation)

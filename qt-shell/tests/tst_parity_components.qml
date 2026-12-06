@@ -31,6 +31,12 @@ Item {
         property string installedPackages: ""
         property int cancelCalls: 0
         property bool loaded: true
+        property bool mediaAvailable: true
+        property bool mediaInstalling: false
+        property int mediaInstallProgress: 0
+        property string mediaInstallStatus: ""
+        property int mediaInstallCalls: 0
+        property int mediaCancelCalls: 0
         property bool busy: false
         property bool playing: false
         property real duration: 60
@@ -109,6 +115,9 @@ Item {
             pythonRuntimeBusy = false
         }
         function chooseFiles() { ++openCalls }
+        function installMediaRuntime() { ++mediaInstallCalls; mediaInstalling = true; return true }
+        function cancelMediaInstall() { ++mediaCancelCalls; mediaInstalling = false }
+        function clearPlaylist() { playlist = []; loaded = false; playing = false }
         function step(direction) { lastStep = direction; ++stepCalls }
         function seek(target) { lastSeek = target; position = target }
         function beginScrub() {}
@@ -316,6 +325,13 @@ Item {
             backend.pythonDependencyInstalling = false
             backend.pythonRuntimeBusy = false
             backend.playing = false
+            backend.loaded = true
+            backend.mediaAvailable = true
+            backend.mediaInstalling = false
+            backend.mediaInstallProgress = 0
+            backend.mediaInstallStatus = ""
+            backend.mediaInstallCalls = 0
+            backend.mediaCancelCalls = 0
             backend.duration = 60
             backend.fileName = "fixture.mp4"
             backend.thumbnails = []
@@ -1349,6 +1365,30 @@ Item {
             verify(!backend.playing)
             keyClick(Qt.Key_Escape)
             verify(workspace.playbackShortcutsEnabled)
+        }
+        function test_videoPluginInstallAndCancel() {
+            backend.loaded = false
+            backend.mediaAvailable = false
+            backend.mediaInstallStatus = "未安装"
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            waitForRendering(workspace)
+            const install = findChild(workspace, "installVideoPluginButton")
+            const progress = findChild(workspace, "videoPluginInstallProgress")
+            const cancel = findChild(workspace, "cancelVideoPluginInstallButton")
+            verify(install.visible && !progress.visible && !cancel.visible)
+            click(install)
+            compare(backend.mediaInstallCalls, 1)
+            tryCompare(progress, "visible", true)
+            verify(cancel.visible && !install.visible)
+            backend.mediaInstallProgress = 43
+            compare(progress.value, .43)
+            click(cancel)
+            compare(backend.mediaCancelCalls, 1)
+            tryCompare(install, "visible", true)
+            backend.mediaAvailable = true
+            backend.loaded = true
+            verify(!install.visible && !progress.visible && !cancel.visible)
         }
         function test_deviceSelectorHoverTipsDisabled() {
             const selector = createTemporaryObject(deviceSelectorComponent, harness, {

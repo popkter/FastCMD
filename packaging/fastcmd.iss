@@ -25,6 +25,11 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+#if VER >= 0x06070000
+; PrivilegesRequired=lowest installs per-user; inheriting RedirectionGuard into
+; postinstall FastCmd.exe blocks user-created NTFS junctions such as Scoop shims.
+RedirectionGuard=no
+#endif
 OutputDir=..\dist
 OutputBaseFilename={#OutputName}
 Compression=lzma2/max
@@ -59,9 +64,15 @@ Source: "..\build\plugin-seeds\scrcpy\*"; DestDir: "{code:PluginDataDirectory}\p
 Source: "..\build\plugin-seeds\android-package.json"; DestDir: "{code:PluginDataDirectory}\plugins\android\seed"; DestName: "package.json"; Flags: ignoreversion uninsneveruninstall
 Source: "..\build\plugin-seeds\powershell\*"; DestDir: "{code:PluginDataDirectory}\plugins\powershell\seed\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 Source: "..\build\plugin-seeds\powershell-package.json"; DestDir: "{code:PluginDataDirectory}\plugins\powershell\seed"; DestName: "package.json"; Flags: ignoreversion uninsneveruninstall
+Source: "..\build\plugin-seeds\ffmpeg\*"; DestDir: "{code:PluginDataDirectory}\plugins\ffmpeg\seed\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
+Source: "..\build\plugin-seeds\ffmpeg-package.json"; DestDir: "{code:PluginDataDirectory}\plugins\ffmpeg\seed"; DestName: "package.json"; Flags: ignoreversion uninsneveruninstall
 #endif
 
 [InstallDelete]
+; Remove only the former application-private bundled media runtime on upgrade.
+; Active user-managed runtimes live in PluginDataDirectory and are preserved.
+Type: filesandordirs; Name: "{app}\resources\ffmpeg"
+Type: filesandordirs; Name: "{app}\runtime\ffmpeg"
 Type: files; Name: "{group}\泡泡工具箱.lnk"
 Type: files; Name: "{userprograms}\泡泡工具箱\泡泡工具箱.lnk"
 Type: files; Name: "{autodesktop}\泡泡工具箱.lnk"
@@ -70,6 +81,7 @@ Type: files; Name: "{autodesktop}\泡泡工具箱.lnk"
 Type: filesandordirs; Name: "{code:PluginDataDirectory}\plugins\python\seed"
 Type: filesandordirs; Name: "{code:PluginDataDirectory}\plugins\android\seed"
 Type: filesandordirs; Name: "{code:PluginDataDirectory}\plugins\powershell\seed"
+Type: filesandordirs; Name: "{code:PluginDataDirectory}\plugins\ffmpeg\seed"
 #endif
 
 [Icons]

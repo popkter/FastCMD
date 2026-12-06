@@ -10,6 +10,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot\runtime-download.ps1"
+. "$PSScriptRoot\media-runtime.ps1"
+. "$PSScriptRoot\media-package-policy.ps1"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -18,6 +20,7 @@ $build = Join-Path $root "build"
 $qtBuild = Join-Path $root "qt-shell\build"
 $stage = Join-Path $dist "FastCmd-Stage"
 $seeds = Join-Path $build "plugin-seeds"
+$mediaRuntime = Join-Path $build "media-runtime"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $editions = if ($Edition -contains "All") { @("Portable", "Clean", "Bundled") } else { @($Edition | Select-Object -Unique) }
 
@@ -125,7 +128,7 @@ function Expand-PluginSeed {
     param(
         [string]$Kind, [string]$Folder, [string]$Archive, [string]$Inner,
         [string]$Version, [string]$Url, [string]$Digest, [string]$Manifest,
-        [string[]]$RequiredFiles, [string]$License = ""
+        [string[]]$RequiredFiles, [string]$License = "", [string]$LicenseFile = "LICENSE.txt"
     )
     Get-VerifiedRuntime -Uri $Url -Destination $Archive -Sha256 $Digest
     $unpacked = Join-Path $seeds "unpacked"
@@ -141,9 +144,9 @@ function Expand-PluginSeed {
     Move-Item -LiteralPath $source -Destination $destination
     Copy-Item -LiteralPath $Manifest -Destination (Join-Path $destination "manifest.json") -Force
     if ($License) {
-        Copy-Item -LiteralPath $License -Destination (Join-Path $destination "LICENSE.txt") -Force
-    } elseif (-not (Test-Path -LiteralPath (Join-Path $destination "LICENSE.txt") -PathType Leaf)) {
-        throw "Missing $Kind runtime LICENSE.txt"
+        Copy-Item -LiteralPath $License -Destination (Join-Path $destination $LicenseFile) -Force
+    } elseif (-not (Test-Path -LiteralPath (Join-Path $destination $LicenseFile) -PathType Leaf)) {
+        throw "Missing $Kind runtime $LicenseFile"
     }
     # Seed flattens PluginPackage and accepts replace_managed alongside it.
     Write-Json (Join-Path $seeds "$Kind-package.json") @{
@@ -159,9 +162,11 @@ function Prepare-PluginSeeds {
     $pythonPath = Join-Path $vendor "python\python-runtime.json"
     $androidPath = Join-Path $vendor "scrcpy-manifest.json"
     $powershellPath = Join-Path $vendor "powershell-plugin.json"
+    $ffmpegPath = Join-Path $vendor "ffmpeg-runtime.json"
     $python = Get-Content -LiteralPath $pythonPath -Raw | ConvertFrom-Json
     $android = Get-Content -LiteralPath $androidPath -Raw | ConvertFrom-Json
     $powershell = Get-Content -LiteralPath $powershellPath -Raw | ConvertFrom-Json
+    $ffmpeg = Get-Content -LiteralPath $ffmpegPath -Raw | ConvertFrom-Json
     $psPackage = $powershell.packages.x64
 
     Expand-PluginSeed -Kind python -Folder python -Archive (Join-Path $vendor "python\$($python.file)") `
@@ -174,6 +179,10 @@ function Prepare-PluginSeeds {
     Expand-PluginSeed -Kind powershell -Folder powershell -Archive (Join-Path $vendor "PowerShell-$($powershell.version)-win-x64.zip") `
         -Inner "" -Version $powershell.version -Url $psPackage.url -Digest $psPackage.sha256 `
         -Manifest $powershellPath -RequiredFiles @("pwsh.exe")
+    Expand-PluginSeed -Kind ffmpeg -Folder ffmpeg -Archive (Join-Path $vendor $ffmpeg.archive) `
+        -Inner $ffmpeg.inner -Version $ffmpeg.version -Url $ffmpeg.url -Digest $ffmpeg.sha256 `
+        -Manifest $ffmpegPath -RequiredFiles @("bin\ffmpeg.exe", "bin\ffprobe.exe", "LICENSE", "README.txt") `
+        -LicenseFile "LICENSE"
 }
 
 Push-Location $root
@@ -199,6 +208,10 @@ try {
     Write-Host "Building $version ($versionInfoVersion), Qt SDK $resolvedQtDir"
 
     if (-not $SkipTests) {
+        # This flattened runtime is only a test fixture. Bundled prepares a
+        # separate complete managed plugin seed from the verified archive.
+        Install-MediaRuntime -Destination $mediaRuntime
+        $env:PATH = "$mediaRuntime;$env:PATH"
         Invoke-Checked cargo @("fmt", "--all", "--", "--check")
         Invoke-Checked cargo @("clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
         Invoke-Checked cargo @("test", "--workspace")
@@ -227,13 +240,24 @@ try {
     )
     Deploy-CompilerRuntime
     Copy-Tree (Join-Path $root "qt-shell\qml") (Join-Path $stage "qt-shell\qml")
-    Copy-Tree (Join-Path $root "resources") (Join-Path $stage "resources") @("/XF", "*.zip", "*.nupkg")
+    Copy-Tree (Join-Path $root "resources") (Join-Path $stage "resources") @(
+        "/XD", "ffmpeg", "ffmpeg-*",
+        "/XF", "*.zip", "*.7z", "*.nupkg", "*.tgz", "*.tar", "*.tar.*", "ffmpeg*.exe", "ffprobe*.exe", "ffplay*.exe"
+    )
+    Assert-NoBundledMedia -Directory $stage
+    if (-not $SkipTests) {
+        & "$PSScriptRoot\test-media.ps1" -AppDir $stage -TestExecutable (Join-Path $qtBuild "controller_parity_test.exe")
+    }
 
     if ($editions -contains "Portable") {
         $portable = Join-Path $dist "FastCmd-Portable\FastCmd"
         Reset-Directory $portable
         Copy-Tree $stage $portable
         Write-Json (Join-Path $portable "edition.json") @{ edition = "Portable" }
+        Assert-NoBundledMedia -Directory $portable
+        if (-not $SkipTests) {
+            & "$PSScriptRoot\test-media.ps1" -AppDir $portable -TestExecutable (Join-Path $qtBuild "controller_parity_test.exe")
+        }
         $zip = Join-Path $dist "FastCmd-windows-x64-Portable.zip"
         foreach ($file in @($zip, "$zip.sha256")) {
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
@@ -241,7 +265,10 @@ try {
         [IO.Compression.ZipFile]::CreateFromDirectory($portable, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
         Write-Checksum $zip
     }
-    if ($editions -contains "Bundled") { Prepare-PluginSeeds }
+    if ($editions -contains "Bundled") {
+        Prepare-PluginSeeds
+        Assert-BundledPluginBuildSeeds -Directory $seeds
+    }
     if (-not $SkipInstaller) {
         New-Item -ItemType Directory -Path $build -Force | Out-Null
         foreach ($selected in $editions) {

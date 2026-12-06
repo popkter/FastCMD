@@ -1,5 +1,5 @@
 mod playlist;
-use crate::{AppError, AppEvent, AppResult, EventSender};
+use crate::{AppError, AppEvent, AppResult, EventSender, MediaRuntimeService};
 use fastcmd_domain::AppPaths;
 use fastcmd_infra::media::{CachedFrame, VideoEngine, VideoFrameCache, VideoMetadata};
 use fastcmd_infra::runtime::runtime_environment::strip_verbatim_prefix;
@@ -142,6 +142,7 @@ pub struct VideoPreviewService {
     cache_dir: PathBuf,
     shutdown: watch::Sender<bool>,
     jobs: RwLock<()>,
+    media_runtime: Option<Arc<MediaRuntimeService>>,
 }
 impl VideoPreviewService {
     pub fn new(paths: &AppPaths, engine: VideoEngine, events: EventSender) -> AppResult<Self> {
@@ -176,7 +177,12 @@ impl VideoPreviewService {
             cache_dir: paths.video_cache_dir().join(Uuid::new_v4().to_string()),
             shutdown: watch::channel(false).0,
             jobs: RwLock::new(()),
+            media_runtime: None,
         })
+    }
+    pub fn with_media_runtime(mut self, media_runtime: Arc<MediaRuntimeService>) -> Self {
+        self.media_runtime = Some(media_runtime);
+        self
     }
     fn edit<T>(&self, f: impl FnOnce(&mut State) -> AppResult<T>) -> AppResult<T> {
         let mut s = self.state.lock();
@@ -312,6 +318,11 @@ impl VideoPreviewService {
         if *stop.borrow() {
             return Err(AppError::Closed);
         }
+        let _runtime = self
+            .media_runtime
+            .as_ref()
+            .map(|r| r.begin_job())
+            .transpose()?;
         tokio::select! {biased;_ = stop.changed()=>Err(AppError::Closed),result=job=>result}
     }
     pub async fn probe(&self) -> AppResult<VideoMetadata> {
@@ -487,8 +498,10 @@ mod tests {
         VideoPreviewService::new(
             paths,
             VideoEngine::new(
-                "ffprobe",
-                "ffmpeg",
+                Arc::new(fastcmd_infra::media::MediaRuntimeResolver::development(
+                    paths.clone(),
+                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+                )),
                 BackgroundProcess::new(create_platform_integration().process_terminator()),
             ),
             events,

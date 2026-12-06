@@ -11,6 +11,7 @@
 #include <optional>
 
 class RustBridge;
+class PluginController;
 class QQuickImageProvider;
 struct VideoFrameStore;
 class WinMmAudioPlayer;
@@ -27,6 +28,10 @@ class VideoPreviewController : public QObject {
     Q_PROPERTY(bool thumbnailBusy READ thumbnailBusy NOTIFY thumbnailsChanged)
     Q_PROPERTY(bool detailed READ detailed NOTIFY thumbnailsChanged)
     Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
+    Q_PROPERTY(bool mediaAvailable READ mediaAvailable NOTIFY mediaChanged)
+    Q_PROPERTY(bool mediaInstalling READ mediaInstalling NOTIFY mediaChanged)
+    Q_PROPERTY(int mediaInstallProgress READ mediaInstallProgress NOTIFY mediaChanged)
+    Q_PROPERTY(QString mediaInstallStatus READ mediaInstallStatus NOTIFY mediaChanged)
     Q_PROPERTY(double duration READ duration NOTIFY changed)
     Q_PROPERTY(double nominalFps READ nominalFps NOTIFY changed)
     Q_PROPERTY(double position READ position NOTIFY positionChanged)
@@ -48,7 +53,7 @@ class VideoPreviewController : public QObject {
     Q_PROPERTY(double zoomFactor READ zoomFactor NOTIFY transformChanged)
     Q_PROPERTY(QPointF panOffset READ panOffset NOTIFY transformChanged)
 public:
-    explicit VideoPreviewController(RustBridge *bridge, QObject *parent = nullptr);
+    explicit VideoPreviewController(RustBridge *bridge, PluginController *plugins, QObject *parent = nullptr);
     ~VideoPreviewController() override;
     QQuickImageProvider *createImageProvider() const;
     QVariantList playlist() const { return m_playlist; }
@@ -58,6 +63,12 @@ public:
     bool thumbnailBusy() const { return m_thumbPending; }
     bool detailed() const { return m_detailed; }
     bool loaded() const { return m_loaded; }
+    bool mediaAvailable() const { return m_mediaAvailable; }
+    bool mediaInstalling() const { return m_mediaInstalling; }
+    int mediaInstallProgress() const { return m_mediaInstallProgress; }
+    QString mediaInstallStatus() const { return m_mediaInstallStatus; }
+    Q_INVOKABLE bool installMediaRuntime();
+    Q_INVOKABLE void cancelMediaInstall();
     double duration() const { return m_duration; }
     double nominalFps() const { return m_fps; }
     double position() const { return m_position; }
@@ -114,6 +125,7 @@ public:
     Q_INVOKABLE void requestThumbnails(double start, double end, double pixelsPerSecond);
     Q_INVOKABLE void shutdown();
 signals:
+    void mediaChanged();
     void changed();
     void positionChanged();
     void frameChanged();
@@ -126,6 +138,8 @@ signals:
     void transformChanged();
 private:
     void refreshState();
+    void refreshMediaState();
+    void releaseMediaRuntime();
     bool edit(const QString &method, const QJsonObject &args = {});
     void setting(const QString &key, const QJsonValue &value);
     void persist(const QString &method, const QJsonObject &args);
@@ -149,6 +163,10 @@ private:
     void updateResolutions(int shortSide);
     static QStringList localVideos(const QStringList &values);
     RustBridge *m_bridge;
+    PluginController *m_plugins;
+    bool m_mediaAvailable = false, m_mediaInstalling = false, m_mediaLease = false;
+    int m_mediaInstallProgress = 0;
+    QString m_mediaInstallStatus;
     std::shared_ptr<VideoFrameStore> m_store;
     std::unique_ptr<WinMmAudioPlayer> m_audio;
     std::unique_ptr<VideoStreamDecoder> m_stream;

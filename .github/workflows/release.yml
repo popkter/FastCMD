@@ -87,18 +87,16 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Install FFmpeg for desktop tests
-        shell: pwsh
-        run: choco install ffmpeg --yes --no-progress
-      - name: Cache official runtime archives
-        if: needs.prepare.outputs.bundled == 'true'
+      # FFmpeg supplies the Bundled offline plugin seed and isolated media tests.
+      - name: Cache plugin and media-test archives
         uses: actions/cache@v4
         with:
           path: |
+            resources/vendor/ffmpeg-*-essentials_build.zip
             resources/vendor/python/*.nupkg
             resources/vendor/scrcpy-win64-*.zip
             resources/vendor/PowerShell-*-win-x64.zip
-          key: runtimes-fastcmd-windows-x64-${{ hashFiles('resources/vendor/python/python-runtime.json', 'resources/vendor/scrcpy-manifest.json', 'resources/vendor/powershell-plugin.json') }}
+          key: runtimes-fastcmd-windows-x64-${{ hashFiles('resources/vendor/ffmpeg-runtime.json', 'resources/vendor/python/python-runtime.json', 'resources/vendor/scrcpy-manifest.json', 'resources/vendor/powershell-plugin.json') }}
       - name: Locate or install Inno Setup 6
         if: needs.prepare.outputs.clean == 'true' || needs.prepare.outputs.bundled == 'true'
         shell: pwsh

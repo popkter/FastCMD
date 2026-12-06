@@ -12,7 +12,7 @@ use crate::{
 use fastcmd_domain::AppPaths;
 use fastcmd_infra::{
     desktop::theme_catalog::ThemeCatalog,
-    media::VideoEngine,
+    media::{MediaRuntimeResolver, VideoEngine},
     runtime::{background_process::BackgroundProcess, runtime_environment::RuntimeEnvironment},
     storage::{
         config_repository::JsonConfigRepository,
@@ -32,6 +32,7 @@ pub struct ApplicationContainer {
     pub theme_catalog: Arc<ThemeCatalog>,
     pub plugin_service: Arc<ManagedPluginService>,
     pub runtime_env: Arc<RuntimeEnvironment>,
+    pub media_runtime: Arc<MediaRuntimeService>,
     pub occupation: Arc<ResourceOccupationCoordinator>,
     pub lifecycle: Arc<LifecycleManager>,
     pub preset_registry: Arc<PresetRegistry>,
@@ -104,15 +105,29 @@ impl ApplicationContainer {
             Arc::downgrade(&occupation),
             events.clone(),
         )?);
-        let video_preview = Arc::new(VideoPreviewService::new(
-            &paths,
-            VideoEngine::new(
-                "ffprobe",
-                "ffmpeg",
-                BackgroundProcess::new(terminator.clone()),
-            ),
-            events.clone(),
-        )?);
+        // Source checkouts can explicitly use test tools; distributed editions
+        // require the user's optional managed video plugin.
+        let source_checkout = resources.parent().is_some_and(|root| {
+            root.join("Cargo.toml").is_file()
+                && root.join("crates/fastcmd-infra/Cargo.toml").is_file()
+        });
+        let media_resolver = Arc::new(if source_checkout {
+            MediaRuntimeResolver::development(paths.clone(), resources)
+        } else {
+            MediaRuntimeResolver::managed(paths.clone())
+        });
+        let media_runtime = Arc::new(MediaRuntimeService::new(
+            media_resolver.clone(),
+            Arc::downgrade(&occupation),
+        ));
+        let video_preview = Arc::new(
+            VideoPreviewService::new(
+                &paths,
+                VideoEngine::new(media_resolver, BackgroundProcess::new(terminator.clone())),
+                events.clone(),
+            )?
+            .with_media_runtime(media_runtime.clone()),
+        );
         let recording = Arc::new(AndroidRecordingService::new(
             paths.clone(),
             runtime_env.clone(),
@@ -138,6 +153,7 @@ impl ApplicationContainer {
         occupation.register(execution.clone());
         occupation.register(terminal.clone());
         occupation.register(recording.clone());
+        occupation.register(media_runtime.clone());
         let lifecycle = Arc::new(LifecycleManager::default());
         register(&lifecycle, ShutdownPhase::Ui, &launcher, |s| async move {
             s.shutdown()
@@ -188,6 +204,7 @@ impl ApplicationContainer {
             theme_catalog,
             plugin_service,
             runtime_env,
+            media_runtime,
             occupation,
             lifecycle,
             preset_registry,

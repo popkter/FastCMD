@@ -8,6 +8,7 @@ namespace {
 QString displayName(const QString &kind) {
     if (kind==QStringLiteral("python")) return QStringLiteral("Python");
     if (kind==QStringLiteral("powershell")) return QStringLiteral("PowerShell");
+    if (kind==QStringLiteral("ffmpeg")) return QStringLiteral("FFmpeg 视频插件");
     return QStringLiteral("Android (ADB / scrcpy)");
 }
 }
@@ -57,6 +58,7 @@ void PluginController::refresh() {
             {QStringLiteral("installed"),installed},{QStringLiteral("available"),installed},
             {QStringLiteral("recorded"),!record.isEmpty() && !record.value(QStringLiteral("removed")).toBool()},
             {QStringLiteral("managed"),provider==QStringLiteral("managed")},{QStringLiteral("provider"),provider},
+            {QStringLiteral("supportsCustom"),id!=QStringLiteral("ffmpeg")},
             {QStringLiteral("customExecutable"),source.value(QStringLiteral("custom_executable")).toString()},
             {QStringLiteral("customScrcpy"),source.value(QStringLiteral("custom_scrcpy")).toString()},
             {QStringLiteral("path"),item.value(QStringLiteral("resolved_path")).toString()},
@@ -104,7 +106,7 @@ QString PluginController::browseExecutable(const QString &current) const {
     return QFileDialog::getOpenFileName(nullptr,QStringLiteral("选择可执行文件"),current,QStringLiteral("Executable (*.exe);;All files (*)"));
 }
 bool PluginController::configureRuntime(const QString &plugin,const QString &provider,const QString &exe,const QString &scrcpy) {
-    if (m_closed || mutating() || !m_records.contains(plugin) ||
+    if (m_closed || mutating() || !m_records.contains(plugin) || plugin==QStringLiteral("ffmpeg") ||
         (provider!=QStringLiteral("managed") && provider!=QStringLiteral("custom"))) return false;
     if (provider==QStringLiteral("custom") && exe.trimmed().isEmpty()) {
         finish(plugin,false,QStringLiteral("请选择可执行文件")); return false;

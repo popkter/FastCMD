@@ -135,7 +135,7 @@ int main(int argc, char *argv[]) {
     PresetController presetController(&bridge, &androidController);
     DeveloperConsoleController developerConsoleController(&bridge, terminalCwd);
     UpdateController updateController(&bridge);
-    VideoPreviewController videoPreviewController(&bridge);
+    VideoPreviewController videoPreviewController(&bridge, &pluginController);
     ScriptEditorController scriptEditorController;
     SystemTrayController trayController(&app);
     FloatingLauncherController floatingController(&bridge, &appController, &settingsController);

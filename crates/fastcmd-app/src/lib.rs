@@ -7,6 +7,7 @@ pub mod events;
 pub mod execution;
 pub mod features;
 pub mod lifecycle;
+pub mod media_runtime;
 pub mod occupation;
 pub mod plugins;
 pub mod preset_registry;
@@ -28,6 +29,7 @@ pub use features::{
     video_preview::VideoPreviewService,
 };
 pub use lifecycle::{LifecycleManager, ShutdownHook, ShutdownPhase};
+pub use media_runtime::MediaRuntimeService;
 pub use occupation::{MutationGuard, ResourceOccupationCoordinator};
 pub use plugins::ManagedPluginService;
 pub use preset_registry::{PresetDescriptor, PresetRegistry};

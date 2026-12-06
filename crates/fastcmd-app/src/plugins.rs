@@ -139,6 +139,7 @@ impl ManagedPluginService {
                 PluginKind::Android,
                 PluginKind::Powershell,
                 PluginKind::Python,
+                PluginKind::Ffmpeg,
             ]
             .into_iter()
             .map(|kind| occupation.try_begin_mutation(kind))
@@ -148,6 +149,7 @@ impl ManagedPluginService {
                 PluginKind::Android,
                 PluginKind::Powershell,
                 PluginKind::Python,
+                PluginKind::Ffmpeg,
             ] {
                 if let Err(error) = inner.seed(kind) {
                     tracing::warn!(?kind, %error, "deferring plugin seed activation");
@@ -405,6 +407,81 @@ mod tests {
         assert_eq!(std::fs::read(service.executable(kind)?)?, b"seed");
         assert!(!seed.exists());
         assert!(failed_seed.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn startup_activates_ffmpeg_seeds_without_overriding_explicit_removal() -> AppResult<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path().join("data"));
+        let resources = temp.path().join("resources");
+        let vendor = resources.join("vendor");
+        std::fs::create_dir_all(&vendor)?;
+        let package =
+            PluginService::new(paths.clone()).discover_latest_package(PluginKind::Ffmpeg)?;
+        std::fs::write(
+            vendor.join("ffmpeg-runtime.json"),
+            include_str!("../../../resources/vendor/ffmpeg-runtime.json"),
+        )?;
+        std::fs::write(
+            vendor.join(package.url.rsplit('/').next().unwrap_or("ffmpeg.zip")),
+            b"local download cache is not an installer seed",
+        )?;
+        let start = || {
+            let (events, _) = tokio::sync::broadcast::channel(16);
+            ManagedPluginService::new(
+                paths.clone(),
+                &resources,
+                Arc::new(ResourceOccupationCoordinator::default()),
+                events,
+            )
+        };
+        let kind = PluginKind::Ffmpeg;
+        assert!(start()?.record(kind)?.is_none());
+
+        let seed = paths.plugins_dir().join("ffmpeg/seed");
+        let stage = |with_license: bool| -> AppResult<()> {
+            std::fs::create_dir_all(seed.join("runtime/bin"))?;
+            std::fs::write(seed.join("package.json"), serde_json::to_vec(&package)?)?;
+            for name in ["ffmpeg", "ffprobe"] {
+                std::fs::write(
+                    seed.join("runtime/bin")
+                        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+                    b"seed executable",
+                )?;
+            }
+            if with_license {
+                std::fs::write(seed.join("runtime/LICENSE"), b"seed license")?;
+            }
+            Ok(())
+        };
+        stage(false)?;
+        let failed = start()?;
+        assert!(failed.record(kind)?.is_none());
+        assert!(failed.executable(kind).is_err());
+        assert!(seed.is_dir());
+        drop(failed);
+
+        stage(true)?;
+        let service = start()?;
+        assert_eq!(
+            service.record(kind)?.and_then(|record| record.package),
+            Some(package.clone())
+        );
+        assert_eq!(
+            std::fs::read(service.executable(kind)?)?,
+            b"seed executable"
+        );
+        assert!(!seed.exists());
+        service.uninstall(kind)?;
+        drop(service);
+
+        // A later Bundled reinstall must respect the user's previous uninstall.
+        stage(true)?;
+        let removed = start()?;
+        assert!(removed.record(kind)?.is_some_and(|record| record.removed));
+        assert!(removed.executable(kind).is_err());
+        assert!(!seed.exists());
         Ok(())
     }
 

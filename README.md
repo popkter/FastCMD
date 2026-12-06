@@ -27,7 +27,7 @@
 | **终端（Developer Console）** | 基于 `portable-pty`（Windows ConPTY）+ 原生 C `libvterm` 渲染；多标签、标签分组、水平/垂直标签栏切换、OSC 7 工作目录追踪、右键菜单（复制/粘贴/清屏/重启/停止）与「选中命令一键添加到自定义脚本」 |
 | **自定义脚本（Custom Scripts）** | 管理 PowerShell、Bash、Batch、Python 四类脚本；自动解析参数占位符生成表单，支持实时语法高亮与模板预览、必填拦截、全控件保存默认值、剪贴板分享（自动剥离默认值）、关键词与拼音/标签搜索、Android 设备自动检测 |
 | **预设工具（Presets）** | 内置四大即用工具：**记录日志与视频**（同步录制 Android 画面/系统音频/麦克风 + Logcat）、**Android 设备投屏**（内嵌 scrcpy 多屏切换）、**视频预览**（剪映风格帧级时间轴、毫秒/帧号跳转与裁剪截图）、**调色盘**（`#RRGGBB`/`#AARRGGBB` 与系统屏幕取色） |
-| **设置与运行环境（Settings）** | 多套主题与外观切换、托管插件与本地运行环境管理（Python / PowerShell 7 / Android ADB & scrcpy）、Python Doctor 依赖体检、脚本整库备份与迁移、GitHub Release 自动检查更新 |
+| **设置与运行环境（Settings）** | 多套主题与外观切换、托管插件与本地运行环境管理（Python / PowerShell 7 / Android ADB & scrcpy / FFmpeg 视频组件）、Python Doctor 依赖体检、脚本整库备份与迁移、GitHub Release 自动检查更新 |
 | **后台悬浮窗（Floating Launcher）** | 切出主窗口后随时调用全部自定义脚本；支持默认边缘抽屉、Decade 卡包与 ZIO 腰带 Dock 形态，多脚本可各自打开独立运行卡片并在后台持续执行 |
 
 ---
@@ -94,6 +94,7 @@ Write-Host "环境=${env} 已下发"
 ### 2. 剪映级帧级视频预览（`VideoPreview`）
 
 面向测试复现与逐帧排查场景深度优化的本地视频播放器：
+- **托管视频组件**：集成插件版内置 FFmpeg/ffprobe、Python、PowerShell 和 Android 全部插件，首次启动即可使用。CLEAN 和便携版按需在插件管理中安装 FFmpeg 视频组件。应用验证组件摘要并管理独立运行目录，无需配置系统 PATH，卸载后会提示重新安装。
 - **流式解码与硬件主时钟**：持久化 `ffmpeg rawvideo rgb24` 流式解码 + 14 帧环形缓冲 + Windows WinMM 单调硬件音频主时钟，音画同步稳定流畅。
 - **毫秒级逐帧响应**：128 MB 线程安全区间 `ScrubCache` + 后台邻域预热器 + 并行胶片条生成（实测 1080p 视频逐帧步进平均 **~3 ms/帧**）。
 - **剪映风格时间轴交互**：
@@ -158,7 +159,7 @@ QML Views (qt-shell/qml)
    │  Q_PROPERTY / Q_INVOKABLE / Signals
    ▼
 C++ Controllers & RustBridge (qt-shell/src)
-   │  C ABI (fastcmd_ffi.h · 93 RPCs + Event Push + Frame Buffer)
+   │  C ABI (fastcmd_ffi.h · JSON RPCs + Event Push + Frame Buffer)
    ▼
 fastcmd-ffi ──► fastcmd-app ──► fastcmd-infra ──► fastcmd-platform ──► fastcmd-domain
 ```
@@ -185,7 +186,9 @@ cmake -S qt-shell -B qt-shell/build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE
 cmake --build qt-shell/build --target fastcmd
 ```
 
-> 便携发布包（`dist/FastCmd/FastCmd.exe`）仅需将 `fastcmd.exe`、`fastcmd_ffi.dll`、`qt-shell/qml/`、`resources/` 与 Qt 6 运行库放置于同一目录即可独立运行。
+构建三个可分发版本时运行 `./packaging/build.ps1 -Edition All`。脚本部署 Qt 与 C++ 运行库，在 `dist/` 生成两个安装包和便携 ZIP。集成插件版将 FFmpeg、Python、PowerShell 和 Android 四种完整运行环境作为受管插件种子安装，首次启动自动激活；CLEAN 和便携版不携带插件运行文件或离线种子，按需下载安装。FFmpeg 固定清单用于校验官方压缩包、可执行文件和许可证。产物测试在隔离 PATH 和全新用户目录中验证集成版种子激活，以及 CLEAN/便携版缺失提示、真实安装、视频播放与卸载。安装版升级只清理旧应用目录中的内置视频组件及待替换种子，保留已激活的用户插件运行目录。
+
+仅开发测试时，可先执行 `./packaging/prepare-media-runtime.ps1`，再将仓库的 `build/media-runtime` 加入测试进程 PATH。正式发行版始终使用已激活的受管 FFmpeg 插件。
 
 ### 2. 运行质量门禁与自动化测试
 

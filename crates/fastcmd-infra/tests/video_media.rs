@@ -126,8 +126,10 @@ async fn ffmpeg_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&output.stderr)
     );
     let engine = VideoEngine::new(
-        "ffprobe",
-        "ffmpeg",
+        std::sync::Arc::new(fastcmd_infra::media::MediaRuntimeResolver::development(
+            fastcmd_domain::AppPaths::new(dir.path().join("data")),
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+        )),
         BackgroundProcess::new(create_platform_integration().process_terminator()),
     );
     let metadata = engine.probe_metadata(&source).await?;

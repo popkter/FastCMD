@@ -1,13 +1,11 @@
 #include "video_preview_controller.h"
+#include "plugin_controller.h"
 #include "rust_bridge.h"
 #include <QQuickImageProvider>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFile>
-#include <QDir>
-#include <QStandardPaths>
 #include <QUrl>
 #include <QMutex>
 #include <QMutexLocker>
@@ -212,6 +210,11 @@ public:
         m_request.reset();
         m_result.reset();
     }
+    void cancelAndWait() {
+        cancel();
+        std::unique_lock lock(m_mutex);
+        m_idle.wait(lock, [&] { return !m_active; });
+    }
     std::optional<DecodedFrame> take() {
         std::lock_guard lock(m_mutex);
         return std::exchange(m_result, std::nullopt);
@@ -228,6 +231,7 @@ private:
                 job = std::move(*m_request);
                 m_request.reset();
                 sequence = m_sequence.load();
+                m_active = true;
             }
             auto cancelled = [&] { return stop.stop_requested() || sequence != m_sequence.load(); };
             const auto time = std::min(job.position, std::max(0.0, job.duration - 1.0 / job.fps));
@@ -244,10 +248,14 @@ private:
             if (image.isNull() && !cancelled()) image = decode(true);
             std::lock_guard lock(m_mutex);
             if (!cancelled()) m_result = DecodedFrame{job.position, std::move(image), job.approximate};
+            m_active = false;
+            m_idle.notify_all();
         }
     }
     std::mutex m_mutex;
     std::condition_variable m_ready;
+    std::condition_variable m_idle;
+    bool m_active = false;
     std::atomic<quint64> m_sequence{0};
     std::optional<Request> m_request;
     std::optional<DecodedFrame> m_result;
@@ -368,6 +376,11 @@ public:
         ++m_sequence;
         m_request.reset();
     }
+    void cancelAndWait() {
+        cancel();
+        std::unique_lock lock(m_mutex);
+        m_idle.wait(lock, [&] { return !m_active; });
+    }
 private:
     static int frameLimit(QSize size) {
         const qsizetype bytes = ((qsizetype(size.width()) * 3 + 3) & ~qsizetype(3)) * size.height();
@@ -415,6 +428,7 @@ private:
                 if (stop.stop_requested()) return;
                 job = *m_request;
                 sequence = m_sequence.load();
+                m_active = true;
             }
             auto cancelled = [&] { return stop.stop_requested() || sequence != m_sequence.load(); };
             const bool backward = job.direction < 0;
@@ -422,11 +436,15 @@ private:
             warmPass(job, !backward, backward ? 0.8 : 1.0, cancelled);
             std::lock_guard lock(m_mutex);
             if (!cancelled()) m_request.reset();
+            m_active = false;
+            m_idle.notify_all();
         }
     }
     ScrubCache &m_cache;
     std::mutex m_mutex;
     std::condition_variable m_ready;
+    std::condition_variable m_idle;
+    bool m_active = false;
     std::atomic<quint64> m_sequence{0};
     std::optional<Request> m_request;
     std::jthread m_worker;
@@ -659,32 +677,13 @@ public:
 private:
     std::shared_ptr<VideoFrameStore> m_store;
 };
-QString audioExecutable(QString path) {
-#ifdef _WIN32
-    // Scoop exposes a shim on PATH. Use its real executable so stopping the
-    // QProcess also stops the decoder itself.
-    const QFileInfo info(path);
-    QFile shim(info.dir().filePath(info.completeBaseName() + QStringLiteral(".shim")));
-    if (shim.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        while (!shim.atEnd()) {
-            const auto line = QString::fromUtf8(shim.readLine());
-            const auto separator = line.indexOf(QLatin1Char('='));
-            if (separator < 0 || line.left(separator).trimmed().compare(QStringLiteral("path"), Qt::CaseInsensitive) != 0) continue;
-            auto target = line.mid(separator + 1).trimmed();
-            if (target.startsWith(QLatin1Char('"')) && target.endsWith(QLatin1Char('"'))) target = target.mid(1, target.size() - 2);
-            if (QFileInfo(target).isFile()) return target;
-        }
-    }
-#endif
-    return path;
-}
 const auto sourcePrefix = QStringLiteral("image://video/");
 QImage decodeThumbnail(const QJsonObject &value) {
     return QImage::fromData(QByteArray::fromBase64(value.value(QStringLiteral("png_base64")).toString().toLatin1()), "PNG");
 }
 }
-VideoPreviewController::VideoPreviewController(RustBridge *bridge, QObject *parent)
-    : QObject(parent), m_bridge(bridge), m_store(std::make_shared<VideoFrameStore>()),
+VideoPreviewController::VideoPreviewController(RustBridge *bridge, PluginController *plugins, QObject *parent)
+    : QObject(parent), m_bridge(bridge), m_plugins(plugins), m_store(std::make_shared<VideoFrameStore>()),
       m_audio(std::make_unique<WinMmAudioPlayer>()),
       m_stream(std::make_unique<VideoStreamDecoder>()),
       m_seekDecoder(std::make_unique<VideoSeekDecoder>()),
@@ -710,30 +709,57 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, QObject *pare
     connect(bridge, &RustBridge::appEventReceived, this, [this](const QString &type, const QJsonValue &) {
         if (!m_closed && type == QStringLiteral("video_state_changed")) refreshState();
     });
+    connect(m_plugins, &PluginController::changed, this, &VideoPreviewController::refreshMediaState);
     updateResolutions(0);
-    m_ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
-    if (m_ffmpeg.isEmpty()) m_ffmpeg = QStringLiteral("ffmpeg");
-    const auto resources = m_bridge->invoke(QStringLiteral("get_app_info")).object().value(QStringLiteral("resources_dir")).toString();
-    if (!resources.isEmpty()) {
-#ifdef _WIN32
-        const auto bundled = QDir(resources).filePath(QStringLiteral("ffmpeg/ffmpeg.exe"));
-#else
-        const auto bundled = QDir(resources).filePath(QStringLiteral("ffmpeg/ffmpeg"));
-#endif
-        if (QFileInfo(bundled).isFile()) m_ffmpeg = bundled;
-    }
-    m_ffmpeg = audioExecutable(m_ffmpeg);
-    m_bridge->invokeAsync(QStringLiteral("probe_runtime"), {{QStringLiteral("kind"), QStringLiteral("ffmpeg")}}, this,
-        [this](const RustResult &result) {
-            // Current backends return a version banner; newer backends may
-            // return the resolved executable. Both retain the PATH fallback.
-            if (!m_closed && result.ok && QFileInfo(result.stringValue()).isFile())
-                m_ffmpeg = audioExecutable(result.stringValue());
-        });
+    refreshMediaState();
     QTimer::singleShot(0, this, &VideoPreviewController::refreshState);
 }
 VideoPreviewController::~VideoPreviewController() { shutdown(); }
 QQuickImageProvider *VideoPreviewController::createImageProvider() const { return new VideoImageProvider(m_store); }
+void VideoPreviewController::refreshMediaState() {
+    if (m_closed) return;
+    const bool wasAvailable = m_mediaAvailable;
+    const bool wasInstalling = m_mediaInstalling;
+    for (const auto &entry : m_plugins->plugins()) {
+        const auto row = entry.toMap();
+        if (row.value(QStringLiteral("id")).toString() != QStringLiteral("ffmpeg")) continue;
+        m_mediaAvailable = row.value(QStringLiteral("available")).toBool();
+        m_mediaInstalling = row.value(QStringLiteral("busy")).toBool();
+        m_mediaInstallProgress = row.value(QStringLiteral("progress")).toInt();
+        m_mediaInstallStatus = row.value(QStringLiteral("status")).toString();
+        break;
+    }
+    if (wasAvailable && !m_mediaAvailable) resetSelection();
+    emit mediaChanged();
+    // Install events arrive through PluginController even when installation was
+    // started in Settings. Keep the selected video and retry without restarting.
+    if ((!wasAvailable || wasInstalling) && m_mediaAvailable && !m_mediaInstalling &&
+        !m_loaded && !m_selected.isEmpty())
+        QTimer::singleShot(0, this, &VideoPreviewController::probe);
+}
+bool VideoPreviewController::installMediaRuntime() {
+    if (m_closed || m_mediaInstalling || m_mediaAvailable) return false;
+    bool recorded = false;
+    for (const auto &entry : m_plugins->plugins()) {
+        const auto row = entry.toMap();
+        if (row.value(QStringLiteral("id")).toString() == QStringLiteral("ffmpeg"))
+            recorded = row.value(QStringLiteral("recorded")).toBool();
+    }
+    const bool started = m_plugins->operate(QStringLiteral("ffmpeg"),
+        recorded ? QStringLiteral("repair") : QStringLiteral("install"));
+    if (!started) {
+        m_mediaInstallStatus = QStringLiteral("请等待当前插件操作完成后重试。");
+        emit mediaChanged();
+    }
+    return started;
+}
+void VideoPreviewController::cancelMediaInstall() { m_plugins->cancel(QStringLiteral("ffmpeg")); }
+void VideoPreviewController::releaseMediaRuntime() {
+    if (!m_mediaLease) return;
+    m_bridge->invoke(QStringLiteral("video_release_runtime"));
+    m_mediaLease = false;
+    m_ffmpeg.clear();
+}
 void VideoPreviewController::updatePosition(double position) {
     if (!qFuzzyCompare(1 + m_position, 1 + position)) { m_position = position; emit positionChanged(); }
 }
@@ -791,6 +817,9 @@ void VideoPreviewController::resetSelection() {
     m_audio->stop();
     m_stream->stop();
     cancelFrame();
+    m_seekDecoder->cancelAndWait();
+    m_warmer->cancelAndWait();
+    releaseMediaRuntime();
     m_proxyTimer.stop();
     m_positionTimer.stop();
     m_refineTimer.stop();
@@ -892,6 +921,18 @@ void VideoPreviewController::reorderVideo(int from, int to) {
 void VideoPreviewController::clearPlaylist() { pause(); edit(QStringLiteral("video_clear")); }
 void VideoPreviewController::probe() {
     if (m_closed || m_probing || m_selected.isEmpty()) return;
+    // Rust resolves the same paired runtime for metadata, proxies and every
+    // desktop decoder. Refresh on each open so a repaired installation can retry.
+    const auto runtime = m_bridge->invoke(QStringLiteral("video_acquire_runtime"));
+    m_mediaLease = m_mediaLease || runtime.ok;
+    m_ffmpeg = runtime.object().value(QStringLiteral("ffmpeg")).toString();
+    if (!runtime.ok || !QFileInfo(m_ffmpeg).isAbsolute() || m_ffmpeg.isEmpty()) {
+        resetSelection();
+        m_plugins->refresh();
+        m_message = runtime.ok ? QStringLiteral("视频插件路径不可用，请修复视频插件。") : runtime.errorMessage;
+        emit changed();
+        return;
+    }
     m_probing = true;
     m_message.clear();
     emit changed();
@@ -911,7 +952,10 @@ void VideoPreviewController::probe() {
             updatePosition(std::clamp(m_position, 0.0, m_duration));
             requestFrame(m_position);
             scheduleProxy();
-        } else { m_message = result.errorMessage; }
+        } else {
+            resetSelection();
+            m_message = result.errorMessage;
+        }
         emit changed();
     });
 }
@@ -1313,6 +1357,9 @@ void VideoPreviewController::shutdown() {
     m_stream->stop();
     cancelFrame();
     ++m_generation;
+    m_seekDecoder->cancelAndWait();
+    m_warmer->cancelAndWait();
+    releaseMediaRuntime();
     flushPersistence();
     m_cache->clear();
     m_store->clear();

@@ -1,18 +1,19 @@
 use std::{
     collections::HashSet,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use serde_json::Value;
 use tokio::process::Command;
 
+use super::{MediaRuntimeLease, MediaRuntimeResolver};
 use crate::{
     runtime::{
         background_process::{BackgroundProcess, OutputStream},
-        runtime_environment::{resolve_shim_target, strip_verbatim_prefix},
+        runtime_environment::strip_verbatim_prefix,
     },
     InfraError,
 };
@@ -133,85 +134,24 @@ pub fn local_video_paths(candidates: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn resolve_media_binary(configured: &Path) -> Result<PathBuf, InfraError> {
-    if configured.components().count() > 1 {
-        return Ok(strip_verbatim_prefix(configured.to_path_buf()));
-    }
-    let stem = configured
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("ffmpeg");
-    let exe_name = format!("{stem}{}", env::consts::EXE_SUFFIX);
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            dirs.push(exe_dir.join("runtime").join("ffmpeg"));
-            dirs.push(exe_dir.join("resources").join("ffmpeg"));
-            dirs.push(exe_dir.to_path_buf());
-        }
-    }
-    if let Some(path_env) = env::var_os("PATH") {
-        dirs.extend(env::split_paths(&path_env).filter(|d| d.is_absolute()));
-    }
-    #[cfg(windows)]
-    {
-        if let Some(home) = env::var_os("USERPROFILE").map(PathBuf::from) {
-            dirs.push(
-                home.join("scoop")
-                    .join("apps")
-                    .join("ffmpeg")
-                    .join("current")
-                    .join("bin"),
-            );
-            dirs.push(home.join("scoop").join("shims"));
-        }
-        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
-        }
-        if let Some(pf) = env::var_os("ProgramFiles").map(PathBuf::from) {
-            dirs.push(pf.join("ffmpeg").join("bin"));
-            dirs.push(pf.join("FFmpeg").join("bin"));
-        }
-        dirs.push(PathBuf::from(r"C:\ffmpeg\bin"));
-    }
-    for dir in dirs {
-        let candidate = dir.join(&exe_name);
-        if candidate.is_file() {
-            return Ok(resolve_shim_target(&candidate));
-        }
-    }
-    Err(InfraError::Invalid(format!(
-        "未找到 {exe_name}，请安装 FFmpeg 并加入系统 PATH 后重试"
-    )))
-}
-
 fn normalized_input(path: &Path) -> Result<PathBuf, InfraError> {
     let abs = std::path::absolute(path)?;
     Ok(strip_verbatim_prefix(abs))
 }
 
 pub struct VideoEngine {
-    ffprobe: PathBuf,
-    ffmpeg: PathBuf,
+    runtime: Arc<MediaRuntimeResolver>,
     runner: BackgroundProcess,
 }
 
 impl VideoEngine {
-    pub fn new(
-        ffprobe: impl Into<PathBuf>,
-        ffmpeg: impl Into<PathBuf>,
-        runner: BackgroundProcess,
-    ) -> Self {
-        Self {
-            ffprobe: ffprobe.into(),
-            ffmpeg: ffmpeg.into(),
-            runner,
-        }
+    pub fn new(runtime: Arc<MediaRuntimeResolver>, runner: BackgroundProcess) -> Self {
+        Self { runtime, runner }
     }
 
     pub async fn probe_metadata(&self, video_path: &Path) -> Result<VideoMetadata, InfraError> {
-        let ffprobe = resolve_media_binary(&self.ffprobe)?;
-        let mut cmd = Command::new(&ffprobe);
+        let runtime = self.runtime.acquire()?;
+        let mut cmd = Command::new(&runtime.runtime.ffprobe);
         cmd.args([
             "-v",
             "error",
@@ -328,7 +268,7 @@ impl VideoEngine {
         timestamp: f64,
         max_height: Option<u32>,
     ) -> Result<Vec<u8>, InfraError> {
-        let mut cmd = self.ffmpeg()?;
+        let (mut cmd, _runtime) = self.ffmpeg()?;
         cmd.arg(seek_option)
             .arg(format!("{timestamp:.6}"))
             .arg("-i")
@@ -458,7 +398,7 @@ impl VideoEngine {
             .parent()
             .ok_or_else(|| InfraError::Invalid("missing proxy directory".into()))?;
         let temp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
-        let mut cmd = self.ffmpeg()?;
+        let (mut cmd, _runtime) = self.ffmpeg()?;
         cmd.args(["-abort_on", "empty_output", "-i"])
             .arg(video)
             .args(["-map", "0:V:0", "-vf"])
@@ -493,11 +433,11 @@ impl VideoEngine {
         Ok(())
     }
 
-    fn ffmpeg(&self) -> Result<Command, InfraError> {
-        let ffmpeg = resolve_media_binary(&self.ffmpeg)?;
-        let mut cmd = Command::new(&ffmpeg);
+    fn ffmpeg(&self) -> Result<(Command, MediaRuntimeLease), InfraError> {
+        let runtime = self.runtime.acquire()?;
+        let mut cmd = Command::new(&runtime.runtime.ffmpeg);
         cmd.args(["-nostdin", "-v", "error"]);
-        Ok(cmd)
+        Ok((cmd, runtime))
     }
 
     async fn run(&self, cmd: &mut Command, limit: Duration) -> Result<Vec<u8>, InfraError> {
@@ -549,17 +489,20 @@ mod tests {
 
     #[tokio::test]
     async fn extracts_frames_through_eof() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(ffmpeg) = resolve_media_binary(Path::new("ffmpeg")) else {
+        let dir = tempfile::tempdir()?;
+        let runtime = Arc::new(MediaRuntimeResolver::development(
+            fastcmd_domain::AppPaths::new(dir.path().join("data")),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+        ));
+        let Ok(resolved) = runtime.resolve() else {
             return Ok(());
         };
-        let dir = tempfile::tempdir()?;
         let video = dir.path().join("eof.mp4");
         let engine = VideoEngine::new(
-            "ffprobe",
-            &ffmpeg,
+            runtime,
             BackgroundProcess::new(create_platform_integration().process_terminator()),
         );
-        let mut command = Command::new(ffmpeg);
+        let mut command = Command::new(resolved.ffmpeg);
         command
             .args([
                 "-hide_banner",

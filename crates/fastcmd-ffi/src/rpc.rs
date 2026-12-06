@@ -218,6 +218,12 @@ pub(super) async fn dispatch(
         }
         "python_cancel_install" => value(c.plugin_service.python_cancel_install()),
         "uninstall_plugin" => value(c.plugin_service.uninstall(a.take("kind")?)?),
+        "get_media_runtime" => value(c.media_runtime.resolve()?),
+        "video_acquire_runtime" => value(c.media_runtime.acquire_desktop()?),
+        "video_release_runtime" => {
+            c.media_runtime.release_desktop();
+            Ok(Value::Null)
+        }
         "probe_runtime" => {
             let kind: String = a.take("kind")?;
             match kind.as_str() {
@@ -448,20 +454,25 @@ fn list_plugins(c: &ApplicationContainer) -> AppResult<Value> {
             "resolved_path": resolved_path,
         }));
     }
+    let resolved_path = c.media_runtime.resolve().ok().map(|runtime| runtime.ffmpeg);
+    plugins.push(json!({
+        "kind": PluginKind::Ffmpeg,
+        "record": c.plugin_service.record(PluginKind::Ffmpeg)?,
+        "available": resolved_path.is_some(),
+        "resolved_path": resolved_path,
+    }));
     value(plugins)
 }
 
-/// Media binaries are not variants of RuntimeEnvironment::Executable. Use the
-/// existing process adapter for their standalone version probes.
+/// Preserve version-banner responses while using the exact same executable pair
+/// as VideoEngine and the desktop decoders.
 async fn probe_media_binary(handle: &FastCmdHandle, kind: &str) -> AppResult<String> {
-    let bundled = handle
-        .resources_dir
-        .join("ffmpeg")
-        .join(format!("{kind}{}", std::env::consts::EXE_SUFFIX));
-    let executable = if bundled.is_file() {
-        bundled
+    let job = handle.container.media_runtime.begin_job()?;
+    let runtime = job.runtime();
+    let executable = if kind == "ffprobe" {
+        &runtime.ffprobe
     } else {
-        PathBuf::from(kind)
+        &runtime.ffmpeg
     };
     let mut command = tokio::process::Command::new(executable);
     command.arg("-version");

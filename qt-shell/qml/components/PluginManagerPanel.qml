@@ -77,7 +77,16 @@ ColumnLayout {
                 }
                 Text {
                     Layout.fillWidth: true
+                    visible: modelData.id === "ffmpeg"
+                    text: "视频播放、音频和逐帧预览。按需下载；更新或卸载前请关闭视频并清空播放列表。"
+                    color: _visualPalette.textSecondary
+                    font.pixelSize: Theme.fontCaption
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
                     text: modelData.path || ""
+                    visible: text.length > 0
                     color: _visualPalette.textSecondary
                     font.pixelSize: Theme.fontCaption
                     elide: Text.ElideMiddle
@@ -104,6 +113,7 @@ ColumnLayout {
                     PluginAction {
                         objectName: "configureRuntime_" + modelData.id
                         implicitWidth: 100
+                        visible: modelData.supportsCustom !== false
                         enabled: !modelData.busy
                         text: modelData.managed ? "应用管理" : "本地环境"
                         onClicked: runtimeDialog.configure(modelData)

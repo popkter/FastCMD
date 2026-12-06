@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
@@ -24,6 +25,7 @@
 #include <QThread>
 #include <QUrl>
 #include <QWindow>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -51,12 +53,53 @@ template<class Predicate> bool waitFor(Predicate predicate, int timeout = 15000)
 struct Workspace {
     QTemporaryDir directory;
     RustBridge bridge;
-    Workspace() {
+    QString resourceDirectory;
+    QJsonArray startupPlugins;
+    QJsonObject startupConfig;
+    explicit Workspace(const QString &resources = QStringLiteral(FASTCMD_TEST_RESOURCES),
+                       bool installedLayout = false, const QString &seedRoot = {}) {
         CHECK(directory.isValid());
+        if (!seedRoot.isEmpty()) {
+            // Mirror the installer's seed layout into this test's fresh data
+            // directory before Rust startup activates the managed runtimes.
+            for (const auto &kind : {"python", "powershell", "android", "ffmpeg"}) {
+                const QDir source(QDir(seedRoot).filePath(QString(kind) + "/seed"));
+                CHECK_INFO(QFileInfo(source.filePath("package.json")).isFile(), source.path());
+                CHECK(QFileInfo(source.filePath("runtime")).isDir());
+                QDirIterator files(source.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+                while (files.hasNext()) {
+                    const auto path = files.next();
+                    CHECK(!QFileInfo(path).isSymLink());
+                    const auto target = directory.filePath(QString("plugins/%1/seed/").arg(kind) + source.relativeFilePath(path));
+                    CHECK(QDir().mkpath(QFileInfo(target).absolutePath()));
+                    CHECK_INFO(QFile::copy(path, target), target);
+                }
+            }
+        }
+        auto resourceRoot = resources;
+        if (installedLayout) {
+            // A source checkout deliberately permits development tools on PATH.
+            // Copy the controller fixtures outside that layout to exercise the
+            // same managed-only media resolver as a distributed application.
+            resourceRoot = directory.filePath("resources");
+            for (const auto &folder : {"tools", "themes", "help"}) {
+                const QDir source(QDir(resources).filePath(folder));
+                QDirIterator files(source.path(), QDir::Files, QDirIterator::Subdirectories);
+                while (files.hasNext()) {
+                    const auto path = files.next();
+                    const auto target = QDir(resourceRoot).filePath(QString(folder) + "/" + source.relativeFilePath(path));
+                    CHECK(QDir().mkpath(QFileInfo(target).absolutePath()));
+                    CHECK(QFile::copy(path, target));
+                }
+            }
+        }
         QString error;
-        CHECK_INFO(bridge.initialize(QStringLiteral(FASTCMD_TEST_RESOURCES), directory.path(), &error), error);
+        CHECK_INFO(bridge.initialize(resourceRoot, directory.path(), &error), error);
+        resourceDirectory = resourceRoot;
+        startupConfig = call("get_config").toObject();
+        if (!seedRoot.isEmpty()) startupPlugins = call("list_plugins").toArray();
         // Never stop or query a user's real ADB server/device, even if adb is on PATH.
-        auto config = call("get_config").toObject();
+        auto config = startupConfig;
         auto android = config["android"].toObject();
         android["provider"] = "custom";
         android["custom_executable"] = directory.filePath("missing-adb.exe");
@@ -255,7 +298,7 @@ void scripts() {
     }
 }
 void settingsAndPlugins() {
-    Workspace w;
+    Workspace w(QStringLiteral(FASTCMD_TEST_RESOURCES), true);
     PluginController plugins(&w.bridge);
     SettingsController settings(&w.bridge, &plugins);
     CHECK(!settings.userGuideSections().isEmpty());
@@ -308,8 +351,12 @@ void settingsAndPlugins() {
     CHECK(restored.customScriptConcurrency() == 1); // Backup preserves local preferences.
 
     CHECK(!plugins.plugins().isEmpty());
-    for (const auto &kind : {"powershell", "python", "ffmpeg", "ffprobe"})
+    for (const auto &kind : {"powershell", "python"})
         CHECK(!w.call("probe_runtime", {{"kind", kind}}).toString().isEmpty());
+    const auto media = row(plugins.plugins(), "id", "ffmpeg");
+    CHECK(!media.isEmpty() && !media.value("available").toBool());
+    CHECK(!media.value("supportsCustom").toBool());
+    CHECK(!plugins.configureRuntime("ffmpeg", "custom", "C:/ffmpeg.exe", ""));
     plugins.cancel("powershell");
     CHECK(w.call("plugin_cancel_install", {{"kind", "powershell"}}) == false);
     bool done = false, ok = false;
@@ -339,13 +386,47 @@ void settingsAndPlugins() {
     CHECK(report.value("missing").toStringList() == QStringList{missing});
     plugins.shutdown();
 }
-void video() {
-    Workspace w;
-    const QString input = w.directory.filePath("parity.mp4");
+void verifyVideo(const QString &resources, bool packaged, const QString &archive, const QString &seedRoot = {}) {
+    const bool bundled = !seedRoot.isEmpty();
+    Workspace w(resources, !packaged, seedRoot);
+    CHECK_INFO(QFileInfo(archive).isFile(), "A verified FFmpeg test archive is required");
+    CHECK(w.bridge.invoke("get_media_runtime").ok == bundled);
+    if (bundled) {
+        for (const auto &kind : {"python", "powershell", "android", "ffmpeg"}) {
+            QJsonObject plugin;
+            for (const auto &entry : w.startupPlugins)
+                if (entry.toObject().value("kind").toString() == kind) plugin = entry.toObject();
+            CHECK_INFO(!plugin.isEmpty() && plugin.value("available").toBool(), kind);
+            const auto record = plugin.value("record").toObject();
+            CHECK(!record.isEmpty() && !record.value("removed").toBool());
+            const auto managedRoot = QFileInfo(w.directory.filePath(QString("plugins/%1").arg(kind))).canonicalFilePath();
+            const auto executable = QFileInfo(plugin.value("resolved_path").toString()).canonicalFilePath();
+            CHECK_INFO(!managedRoot.isEmpty() && executable.startsWith(managedRoot + '/'), executable);
+            if (QString::fromLatin1(kind) != QStringLiteral("ffmpeg"))
+                CHECK(w.startupConfig.value(kind).toObject().value("provider").toString() == "managed");
+            CHECK(!QFileInfo(w.directory.filePath(QString("plugins/%1/seed").arg(kind))).exists());
+        }
+    }
+    if (packaged) {
+        CHECK(!QFileInfo(QDir(resources).filePath("ffmpeg")).exists());
+        for (const auto &kind : {"ffmpeg", "ffprobe"})
+            CHECK_INFO(QStandardPaths::findExecutable(kind).isEmpty(), "Packaged video test requires a PATH without FFmpeg");
+    }
+    const auto package = w.call("plugin_latest_package", {{"kind", "ffmpeg"}}).toObject();
+    const QJsonObject installArgs{{"kind", "ffmpeg"}, {"package", package}, {"archive", archive}};
+    // Bundled creates its sample directly with the activated seed. Clean and
+    // Portable use a second workspace while their workspace stays uninstalled.
+    std::unique_ptr<Workspace> fixture;
+    QJsonObject fixtureRuntime;
+    if (bundled) fixtureRuntime = w.call("get_media_runtime").toObject();
+    else {
+        fixture = std::make_unique<Workspace>(resources);
+        fixture->call("install_plugin", installArgs);
+        fixtureRuntime = fixture->call("get_media_runtime").toObject();
+    }
+    const QString input = w.directory.filePath(QStringLiteral("视频 preview.mp4"));
     QProcess ffmpeg;
-    const auto ffmpegPath = QStandardPaths::findExecutable("ffmpeg");
-    CHECK(!ffmpegPath.isEmpty());
-    ffmpeg.start(ffmpegPath,
+    ffmpeg.start(fixtureRuntime.value("ffmpeg").toString(),
         {"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=642x360:rate=30000/1001",
          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3",
          "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -353,10 +434,58 @@ void video() {
     CHECK_INFO(ffmpeg.waitForStarted(), ffmpeg.errorString());
     CHECK(ffmpeg.waitForFinished(30000));
     CHECK_INFO(ffmpeg.exitCode() == 0, QString::fromUtf8(ffmpeg.readAllStandardError()));
-    VideoPreviewController controller(&w.bridge);
+    PluginController plugins(&w.bridge);
+    VideoPreviewController controller(&w.bridge, &plugins);
     std::unique_ptr<QQuickImageProvider> provider(controller.createImageProvider());
+    CHECK(controller.mediaAvailable() == bundled && !controller.mediaInstalling());
+    CHECK(w.bridge.invoke("get_media_runtime").ok == bundled);
     controller.addFiles({input});
-    WAIT(controller.loaded() && !controller.busy());
+    const auto selectedBeforeInstall = controller.fileName();
+    if (!bundled) {
+        WAIT(!controller.playlist().isEmpty() && !controller.message().isEmpty());
+        CHECK(!controller.loaded() && !controller.mediaAvailable());
+        struct InstallState { bool finished = false, sawProgress = false; RustResult result; };
+        const auto installation = std::make_shared<InstallState>();
+        const auto progressConnection = QObject::connect(&controller, &VideoPreviewController::mediaChanged, &controller, [installation, &controller] {
+            installation->sawProgress = installation->sawProgress || controller.mediaInstalling();
+        });
+        w.bridge.invokeAsync("install_plugin", installArgs, &controller, [installation](const RustResult &result) {
+            installation->result = result;
+            installation->finished = true;
+        });
+        CHECK(waitFor([&] { return installation->finished; }, 60000));
+        CHECK_INFO(installation->result.ok, installation->result.errorMessage);
+        plugins.refresh();
+        WAIT(controller.mediaAvailable() && !controller.mediaInstalling());
+        QObject::disconnect(progressConnection);
+        CHECK(installation->sawProgress);
+    }
+    WAIT(controller.mediaAvailable() && !controller.mediaInstalling());
+    WAIT(controller.loaded() && !controller.busy()); // Bundled opens immediately; other editions retry the same selection.
+    CHECK(controller.fileName() == selectedBeforeInstall);
+    const auto runtime = w.call("get_media_runtime").toObject();
+    const auto ffmpegPath = runtime.value("ffmpeg").toString();
+    const auto pluginRoot = QDir(w.directory.path()).filePath("plugins/ffmpeg");
+    for (const auto &kind : {"ffmpeg", "ffprobe"}) {
+        const auto path = runtime.value(kind).toString();
+        CHECK(QFileInfo(path).isAbsolute() && QFileInfo(path).isFile());
+        CHECK_INFO(QFileInfo(path).canonicalFilePath().startsWith(QFileInfo(pluginRoot).canonicalFilePath() + '/'), path);
+        CHECK(w.call("probe_runtime", {{"kind", kind}}).toString().startsWith(QString("%1 version ").arg(kind)));
+    }
+    CHECK(!w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}}).ok);
+    CHECK(!w.bridge.invoke("install_plugin", installArgs).ok); // Active desktop lease also blocks repair/update.
+    // Verify the managed AAC decoder and the PCM format used by the desktop
+    // audio player without requiring an audio device on a CI/clean machine.
+    QProcess audio;
+    audio.start(ffmpegPath, {"-v", "error", "-nostdin", "-i", input, "-t", "0.25",
+        "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"});
+    CHECK_INFO(audio.waitForStarted(), audio.errorString());
+    CHECK(audio.waitForFinished(30000));
+    CHECK_INFO(audio.exitCode() == 0, QString::fromUtf8(audio.readAllStandardError()));
+    const auto pcm = audio.readAllStandardOutput();
+    CHECK(pcm.size() == 48000); // 0.25 seconds * 48000 Hz * stereo * int16.
+    CHECK(std::any_of(pcm.cbegin(), pcm.cend(), [](char value) { return value != 0; }));
+    CHECK(w.call("video_probe").toObject().value("has_audio").toBool());
     CHECK(std::abs(controller.duration() - 3.0) < .02);
     CHECK(std::abs(controller.nominalFps() - 30000.0 / 1001) < .01);
     const double framePeriod = 1.0 / controller.nominalFps();
@@ -478,7 +607,54 @@ void video() {
     CHECK(!controller.busy());
     verifyFrame(duration - framePeriod);
     CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
+    controller.clearPlaylist();
+    CHECK(!controller.loaded() && controller.playlist().isEmpty());
+    // Rust proxy/filmstrip tasks retain their own short-lived leases after the
+    // desktop decoders stop; wait until those jobs drain before uninstalling.
+    CHECK(waitFor([&] { return w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}}).ok; }, 30000));
+    plugins.refresh();
+    CHECK(!controller.mediaAvailable() && !w.bridge.invoke("get_media_runtime").ok);
+    controller.cancelMediaInstall();
+    CHECK(w.call("plugin_cancel_install", {{"kind", "ffmpeg"}}) == false);
+    w.call("install_plugin", installArgs);
+    plugins.refresh();
+    const auto installedProbe = w.call("get_media_runtime").toObject().value("ffprobe").toString();
+    CHECK(QFile::remove(installedProbe));
+    plugins.refresh();
+    CHECK(!controller.mediaAvailable());
+    CHECK(row(plugins.plugins(), "id", "ffmpeg").value("recorded").toBool());
+    w.call("install_plugin", installArgs); // Repair the recorded but incomplete pair.
+    plugins.refresh();
+    CHECK(controller.mediaAvailable() && QFileInfo(w.call("get_media_runtime").toObject().value("ffprobe").toString()).isFile());
+    w.call("uninstall_plugin", {{"kind", "ffmpeg"}});
+    plugins.refresh();
+    CHECK(!controller.mediaAvailable());
     controller.shutdown();
+    plugins.shutdown();
+    w.bridge.shutdown();
+    RustBridge restarted;
+    QString startupError;
+    CHECK_INFO(restarted.initialize(w.resourceDirectory, w.directory.path(), &startupError), startupError);
+    CHECK(!restarted.invoke("get_media_runtime").ok);
+    const auto afterRestart = restarted.invoke("list_plugins");
+    CHECK(afterRestart.ok);
+    bool keptRemoved = false;
+    for (const auto &entry : afterRestart.array()) {
+        const auto plugin = entry.toObject();
+        if (plugin.value("kind").toString() == "ffmpeg")
+            keptRemoved = !plugin.value("available").toBool() && plugin.value("record").toObject().value("removed").toBool();
+    }
+    CHECK(keptRemoved);
+    CHECK(!QFileInfo(w.directory.filePath("plugins/ffmpeg/seed")).exists());
+    restarted.shutdown();
+}
+void video() {
+    auto archive = qEnvironmentVariable("FASTCMD_TEST_FFMPEG_ARCHIVE");
+    if (archive.isEmpty()) {
+        const auto manifest = QJsonDocument::fromJson(readFile(QDir(QStringLiteral(FASTCMD_TEST_RESOURCES)).filePath("vendor/ffmpeg-runtime.json"))).object();
+        archive = QDir(QStringLiteral(FASTCMD_TEST_RESOURCES)).filePath("vendor/" + manifest.value("archive").toString());
+    }
+    verifyVideo(QStringLiteral(FASTCMD_TEST_RESOURCES), false, archive);
 }
 void presetsLauncherUpdate() {
     Workspace w;
@@ -573,6 +749,22 @@ void presetsLauncherUpdate() {
 int main(int argc, char **argv) {
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("packaged-video")) {
+        try {
+            CHECK_INFO(argc == 4 || argc == 5, "Usage: controller_parity_test packaged-video <absolute resources directory> <verified FFmpeg archive> [plugin seed root]");
+            const auto resources = QString::fromLocal8Bit(argv[2]);
+            CHECK(QFileInfo(resources).isAbsolute() && QFileInfo(resources).isDir());
+            const auto seedRoot = argc == 5 ? QString::fromLocal8Bit(argv[4]) : QString();
+            if (!seedRoot.isEmpty()) CHECK(QFileInfo(seedRoot).isAbsolute() && QFileInfo(seedRoot).isDir());
+            verifyVideo(resources, true, QString::fromLocal8Bit(argv[3]), seedRoot);
+            std::fprintf(stderr, "PASS packaged-video: %s, managed probes, playback, PCM audio, lease, uninstall, repair and restart\n",
+                seedRoot.isEmpty() ? "absent plugin, local install, same-video retry" : "four managed seeds, immediate video availability");
+            return 0;
+        } catch (const std::exception &error) {
+            std::fprintf(stderr, "FAIL packaged-video: %s\n", error.what());
+            return 1;
+        }
+    }
     int failures = 0;
     for (const auto &[name, test] : QList<QPair<const char *, void(*)()>>{
         {"terminal", terminal}, {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
