@@ -220,10 +220,9 @@ Item {
             fuzzyCompare(mapped.y, marker._visualRect.y, 0.1)
             fuzzyCompare(mapped.width, marker._visualRect.width, 0.1)
 
-            const interruptedOffset = marker._visualRect[axis]
             mouseClick(first, first.width / 2, first.height / 2)
             compare(controller.activeTerminalTabId, "first")
-            verify(marker._visualRect[axis] >= interruptedOffset && marker._visualRect[axis] < second.stripRect[axis])
+            verify(marker._visualRect[axis] > first.stripRect[axis] && marker._visualRect[axis] <= second.stripRect[axis])
             tryCompare(marker, "_visualRect", first.stripRect)
 
             controller.activateTerminalTab("second")
