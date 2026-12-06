@@ -29,6 +29,7 @@ Item {
         : tabLayoutTransition?.switching ? -Theme.space12 * (1 - tabLayoutTransition.progress)
         : width - effectiveVerticalWidth
     readonly property int tabPadding: 5
+    readonly property int horizontalTabVerticalPadding: 3
     readonly property int tabIconSize: inTitleBar ? Theme.captionGlyphSize : 16
     readonly property int tabCloseIconSize: inTitleBar ? Theme.captionGlyphSize : 14
     readonly property int stripActionIconSize: inTitleBar ? Theme.captionGlyphSize : 18
@@ -76,6 +77,7 @@ Item {
     readonly property real terminalTabMaximumWidth: Theme.terminalTabMaximumWidth
     readonly property real terminalTabMinimumWidth: Theme.terminalTabMinimumWidth
     readonly property int scrollButtonWidth: 24
+    readonly property int groupAddSize: vertical ? 24 : Theme.captionActionHeight
     // A fixed reservation keeps the overflow decision independent of the action row's position.
     readonly property real trailingControlsReservedWidth: !vertical && showStripControls ? (28 * 3 + 4 * 2) : 0
     readonly property real availableTabWidth: Math.max(0,
@@ -134,7 +136,7 @@ Item {
         return Theme.terminalGroupColor(colorId, root._visualPalette.darkMode)
     }
     function groupHeaderWidth(group) {
-        return group.title ? 96 : 28
+        return (group.title ? 96 : 28) + root.groupAddSize + Theme.space4
     }
     function tabIsVisible(info) {
         if (!info)
@@ -702,6 +704,29 @@ Item {
         }
     }
 
+    component AddTabButton: PrimaryButton {
+        property color hoverBackground: _visualPalette.navigationHover
+        property color pressedBackground: hoverBackground
+        implicitWidth: Theme.captionActionHeight
+        implicitHeight: Theme.captionActionHeight
+        compact: true
+        showHoverTips: false
+        captionAction: !root.vertical && _visualPalette.glassMode
+        captionSelected: activeFocus
+        radius: Theme.radiusSmall
+        border.width: 0
+        tonal: true
+        color: captionAction ? "transparent"
+            : pressed ? pressedBackground : hovered || activeFocus ? hoverBackground : "transparent"
+        foregroundColor: _visualPalette.chromeForeground
+        iconName: "add"
+        glyphSize: root.stripActionIconSize
+        enabled: root.controller.canCreateTerminalTab
+        disabledOpacity: 0.4
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+    }
+
     component TabScrollButton: Button {
         id: scrollButton
         property string glyph
@@ -806,7 +831,7 @@ Item {
                     anchors.fill: parent
                     anchors.leftMargin: 8
                     anchors.rightMargin: root.vertical ? root.tabPadding : 6
-                    anchors.topMargin: root.vertical ? root.tabPadding : 3
+                    anchors.topMargin: root.vertical ? root.tabPadding : root.horizontalTabVerticalPadding
                     anchors.bottomMargin: anchors.topMargin
                     spacing: root.vertical ? 8 : 6
                     MaterialIcon { icon: "terminal"; iconSize: root.tabIconSize; color: departure.visual.foreground }
@@ -1018,7 +1043,7 @@ Item {
                                 color: entry.accent
                             }
                             Rectangle {
-                                Layout.leftMargin: root.vertical ? 0 : groupHeader.width <= 28 ? 10 : 8
+                                Layout.leftMargin: root.vertical ? 0 : entry.group?.title ? 8 : 10
                                 Layout.preferredWidth: 8
                                 Layout.preferredHeight: 8
                                 radius: Theme.radiusTiny
@@ -1047,33 +1072,33 @@ Item {
                                     color: _visualPalette.textSecondary
                                 }
                             }
-                            PrimaryButton {
+                            AddTabButton {
                                 id: groupAdd
                                 objectName: "terminalGroupAdd_" + (entry.group?.groupId || "")
-                                visible: root.vertical
-                                opacity: groupHeader.hovered || hovered ? 1 : 0
-                                Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
-                                enabled: opacity > 0 && root.controller.canCreateTerminalTab
-                                Layout.preferredWidth: 24
-                                Layout.preferredHeight: 24
-                                Layout.rightMargin: 4
-                                compact: true
-                                showHoverTips: false
-                                iconName: "add"
+                                Layout.preferredWidth: root.groupAddSize
+                                Layout.preferredHeight: root.groupAddSize
+                                Layout.rightMargin: Theme.space4
                                 text: "在组内新建终端"
-                                color: hovered ? root.hoverBackground : "transparent"
-                                border.width: 0
+                                backgroundInset: root.vertical ? 0 : root.horizontalTabVerticalPadding
+                                showHoverTips: !root.vertical
+                                foregroundColor: root.vertical ? _visualPalette.terminalForeground : _visualPalette.chromeForeground
+                                hoverBackground: root.vertical ? Qt.alpha(entry.accent, 0.18) : _visualPalette.navigationHover
+                                pressedBackground: root.vertical ? Qt.alpha(entry.accent, 0.32) : hoverBackground
+                                activeFocusOnTab: true
+                                Accessible.onPressAction: if (enabled) clicked()
+                                Keys.onSpacePressed: if (enabled) clicked()
+                                Keys.onReturnPressed: if (enabled) clicked()
+                                Keys.onEnterPressed: if (enabled) clicked()
                                 onClicked: root.createTabInGroup(entry.group.groupId, pointerActivating)
                             }
                         }
                         TapHandler {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onTapped: function(eventPoint, button) {
-                                if (groupAdd.hovered) return
                                 if (button === Qt.RightButton) {
                                     root.openGroupMenu(entry.group, groupHeader,
                                         eventPoint.position.x, eventPoint.position.y, true)
-                                } else {
+                                } else if (!groupAdd.contains(groupAdd.mapFromItem(groupHeader, eventPoint.position))) {
                                     groupHeader.forceActiveFocus(Qt.MouseFocusReason)
                                     groupHeader.toggleGroup()
                                 }
@@ -1191,8 +1216,8 @@ Item {
                                 anchors.fill: parent
                                 anchors.leftMargin: 8
                                 anchors.rightMargin: root.vertical ? root.tabPadding : 6
-                                anchors.topMargin: root.vertical ? root.tabPadding : 3
-                                anchors.bottomMargin: root.vertical ? root.tabPadding : 3
+                                anchors.topMargin: root.vertical ? root.tabPadding : root.horizontalTabVerticalPadding
+                                anchors.bottomMargin: anchors.topMargin
                                 spacing: root.vertical ? 8 : 6
                                 MaterialIcon {
                                     objectName: "terminalTabIcon"
@@ -1402,25 +1427,12 @@ Item {
             ? Math.max(0, root.width - width)
             : Math.max(0, Math.min(terminalTabs.implicitWidth + terminalTabs.spacing, root.width - width)))
 
-        PrimaryButton {
+        AddTabButton {
             id: terminalTabAddButton
             objectName: "terminalTabAddButton"
-            width: 28
-            height: 28
-            compact: true
             showHoverTips: true
-            captionAction: _visualPalette.glassMode
-            radius: Theme.radiusSmall
-            border.width: 0
-            tonal: true
-            color: (hovered || pressed) && !_visualPalette.glassMode ? _visualPalette.navigationHover : "transparent"
-            foregroundColor: _visualPalette.chromeForeground
-            iconName: "add"
-            glyphSize: root.stripActionIconSize
             text: "新建终端"
             Accessible.name: "新建终端 (Ctrl+Shift+T)"
-            enabled: root.controller.canCreateTerminalTab
-            disabledOpacity: 0.4
             onClicked: root.createTab(pointerActivating)
         }
 

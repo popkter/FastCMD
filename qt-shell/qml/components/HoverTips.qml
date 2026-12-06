@@ -143,7 +143,7 @@ Item {
         id: motion
         target: root
         property: "reveal"
-        duration: Theme.tooltipMotionDuration
+        duration: Theme.reducedMotion ? 0 : Theme.tooltipMotionDuration
         easing.type: Easing.OutCubic
     }
 

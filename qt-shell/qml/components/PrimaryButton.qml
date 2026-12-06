@@ -9,6 +9,7 @@ Item {
     id: root
     property alias radius: buttonBackground.radius
     property alias border: buttonBackground.border
+    property real backgroundInset: 0
     property color color:
         _visualPalette.glassMode ? Qt.alpha(regularBackground, 0.6) : regularBackground
     property string text: "运行"
@@ -70,6 +71,7 @@ Item {
     HoverTips {
         id: tip
         objectName: "primaryButtonHoverTip"
+        anchors.margins: root.backgroundInset
         expansionDirection: root.tipExpansionDirection
         cornerRadius: root.radius
         textColor: _visualPalette.textPrimary
@@ -80,6 +82,7 @@ Item {
         text: root.text
         background: Rectangle {
             id: buttonBackground
+            objectName: "primaryButtonBackground"
             anchors.fill: parent
             color: _visualPalette.glassMode && root.color.a > 0 ? "transparent" : root.color.a === 0 && root.hovered && tip.available && root.enabled
                 ? _visualPalette.surfaceContainer : root.color

@@ -52,6 +52,7 @@ Item {
         function terminalDetached() {}
         property int createdTabs: 0
         property string createdInGroup: ""
+        property string toggledGroup: ""
         property bool appendOnCreate: false
         function createTerminalTab() {
             ++createdTabs
@@ -64,7 +65,7 @@ Item {
             return true
         }
         function createTerminalTabInGroup(groupId) { createdInGroup = groupId; return true }
-        function toggleTerminalGroup(groupId) {}
+        function toggleTerminalGroup(groupId) { toggledGroup = groupId }
         signal terminalGroupCreatedByDrop(string groupId)
         function closeTerminalTab(tabId) {
             closedTabId = tabId
@@ -175,6 +176,7 @@ Item {
             controller.closedTabId = ""
             controller.createdTabs = 0
             controller.createdInGroup = ""
+            controller.toggledGroup = ""
             controller.appendOnCreate = false
             controller.canCreateTerminalTab = true
             controller.activeTerminalDirectory = "D:/Code/FastCmd"
@@ -988,7 +990,7 @@ Item {
             compare(findChild(bar, "terminalTab_tab2").visible, true)
             compare(controller.terminalTabGroups[0].collapsed, true)
         }
-        function test_blankAndGroupAdd() {
+        function test_blankAreaAdd() {
             bar.vertical = true
             controller.terminalTabGroups = [{ groupId: "g", title: "Group", color: "blue", collapsed: false }]
             controller.terminalTabs = [{ tabId: "first", title: "First", active: true, groupId: "g" }]
@@ -996,12 +998,86 @@ Item {
             const flick = findChild(bar, "terminalTabFlick")
             mouseDoubleClickSequence(flick, flick.width / 2, flick.height - 10)
             compare(controller.createdTabs, 1)
+        }
+        function test_groupAdd_data() {
+            return [
+                { tag: "vertical", vertical: true, title: "Group", collapsed: false },
+                { tag: "horizontal", vertical: false, inTitleBar: true, title: "Group", collapsed: false },
+                { tag: "horizontal-unnamed-collapsed", vertical: false, title: "", collapsed: true }
+            ]
+        }
+        function test_groupAdd(data) {
+            bar.vertical = data.vertical
+            bar.inTitleBar = data.inTitleBar === true
+            const groupInfo = { groupId: "g", title: data.title, color: "blue", collapsed: data.collapsed }
+            controller.terminalTabGroups = [groupInfo]
+            controller.terminalTabs = [{ tabId: "first", title: "First", active: true, groupId: "g" }]
+            mouseMove(harness, harness.width - 1, harness.height - 1)
+            waitForRendering(bar)
             const group = findChild(bar, "terminalGroup_g")
             const add = findChild(group, "terminalGroupAdd_g")
-            mouseMove(group, 10, group.height / 2)
-            tryCompare(add, "enabled", true)
-            mouseClick(add)
+            verify(group && add && add.visible && add.enabled)
+            const background = findChild(add, "primaryButtonBackground")
+            verify(background)
+            const inset = data.vertical ? 0 : 3
+            compare(background.mapToItem(add, 0, 0), Qt.point(inset, inset))
+            compare(background.width, add.width - 2 * inset)
+            compare(background.height, add.height - 2 * inset)
+            const headerWidth = group.width
+            verify(add.mapToItem(group, add.width, 0).x <= headerWidth)
+            compare(add.color, "#00000000")
+            compare(add.foregroundColor, data.vertical ? Theme.terminalForeground : Theme.chromeForeground)
+            const accent = bar.groupColor(groupInfo.color)
+            const hoverColor = data.vertical ? Qt.alpha(accent, 0.18) : Theme.navigationHover
+            const pressedColor = data.vertical ? Qt.alpha(accent, 0.32) : hoverColor
+            if (!data.vertical) {
+                const stripAdd = findChild(bar, "terminalTabAddButton")
+                verify(stripAdd && stripAdd.visible)
+                compare(add.iconName, stripAdd.iconName)
+                compare(add.glyphSize, stripAdd.glyphSize)
+                compare(add.width, stripAdd.width)
+                compare(add.height, stripAdd.height)
+                compare(add.radius, stripAdd.radius)
+                compare(add.foregroundColor, stripAdd.foregroundColor)
+                compare(add.hoverBackground, stripAdd.hoverBackground)
+                compare(add.pressedBackground, stripAdd.pressedBackground)
+            }
+            const tip = findChild(add, "primaryButtonHoverTip")
+            const foreground = findChild(tip, "hoverTipControlContent")
+            verify(tip && foreground)
+            mouseMove(add, add.width / 2, add.height / 2)
+            tryCompare(add, "color", hoverColor)
+            if (data.vertical) {
+                compare(tip.canShow, false)
+            } else {
+                tryCompare(tip, "opened", true, 3000)
+                const pill = foreground.parent
+                compare(pill.objectName, "hoverTipReveal")
+                compare(pill.height, background.height)
+                verify(pill.width > background.width)
+                if (!data.collapsed) {
+                    const close = findChild(bar, "terminalTabClose_first")
+                    verify(close)
+                    compare(pill.height, close.height)
+                }
+            }
+            compare(group.width, headerWidth)
+            mousePress(add, 1, add.height / 2)
+            compare(add.color, pressedColor)
+            mouseRelease(add, 1, add.height / 2)
+            compare(tip.reveal, 0)
             compare(controller.createdInGroup, "g")
+            compare(controller.toggledGroup, "")
+            mouseClick(group, 10, group.height / 2)
+            compare(controller.toggledGroup, "g")
+
+            controller.createdInGroup = ""
+            controller.toggledGroup = ""
+            add.forceActiveFocus()
+            compare(add.color, hoverColor)
+            keyClick(Qt.Key_Space)
+            compare(controller.createdInGroup, "g")
+            compare(controller.toggledGroup, "")
         }
         function test_clickClose_data() {
             return [
