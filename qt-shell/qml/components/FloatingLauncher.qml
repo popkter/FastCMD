@@ -194,6 +194,8 @@ Item {
         palette.windowText: _visualPalette.textPrimary
         palette.highlight: _visualPalette.primary
         palette.highlightedText: _visualPalette.primaryForeground
+        palette.toolTipBase: Qt.alpha(_visualPalette.popupSurface, 1)
+        palette.toolTipText: _visualPalette.textPrimary
         contentItem.clip: true
 
         onVisibleChanged: if (!visible) {

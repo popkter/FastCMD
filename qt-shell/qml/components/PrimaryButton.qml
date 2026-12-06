@@ -43,6 +43,13 @@ Item {
                                           : dangerStyle ? (_visualPalette.glassMode && _visualPalette.darkMode ? _visualPalette.surface : _visualPalette.primaryForeground)
                                           : successStyle ? _visualPalette.successForeground
                                           : tonal ? _visualPalette.primaryText : _visualPalette.primaryForeground
+    readonly property bool useTipTextColorInOverlay: tip.inOverlay && (
+        !root.tonal || root.dangerStyle || root.successStyle
+        || (foregroundColor.a > 0
+            && ((_visualPalette.darkMode
+                 && (0.2126 * foregroundColor.r + 0.7152 * foregroundColor.g + 0.0722 * foregroundColor.b) < 0.4)
+                || (!_visualPalette.darkMode
+                    && (0.2126 * foregroundColor.r + 0.7152 * foregroundColor.g + 0.0722 * foregroundColor.b) > 0.7))))
     signal clicked()
 
     implicitHeight: Theme.controlHeight
@@ -112,7 +119,7 @@ Item {
                 visible: root.iconName.length > 0 && !root.iconComponent
                 icon: root.iconName
                 iconSize: root.glyphSize
-                color: root.contentColor
+                color: root.useTipTextColorInOverlay ? tip.textColor : root.contentColor
             }
             Loader {
                 Layout.preferredWidth: root.glyphSize
@@ -127,7 +134,7 @@ Item {
                 Layout.minimumWidth: 0
                 visible: !root.compact
                 text: root.text
-                color: root.contentColor
+                color: root.useTipTextColorInOverlay ? tip.textColor : root.contentColor
                 font.pixelSize: root.labelFontSize
                 font.weight: root.labelFontWeight
                 elide: root.labelElide

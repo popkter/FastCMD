@@ -9,6 +9,7 @@ Item {
 
     id: root
     property real cornerRadius: Theme.radiusMedium
+    property real cornerPower: -1
     property color tintColor: _visualPalette.surfaceContainerLow
     property string variant: "regular"
     property bool interactive: false
@@ -107,7 +108,7 @@ Item {
             radius: root.opticalRadius
             dark: root._visualPalette.darkMode
             variant: root.variant
-            cornerPower: root.materialNumber("cornerPower", 4)
+            cornerPower: root.cornerPower >= 0 ? root.cornerPower : root.materialNumber("cornerPower", 4)
             hiChroma: root.materialNumber("hiChroma", 0.45)
             specular: root.specular
             fresnel: root.specular * 0.35

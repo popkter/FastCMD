@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import "../qml/theme"
 import "../qml/components" as Components
@@ -45,7 +46,8 @@ Item {
             compare(text, loadPresetText("glass", "../../resources/themes/"))
             const config = JSON.parse(text)
             const material = config.material
-            for (const prefix of ["control", "tinted", "clear", "well", "surface", "prominent"]) {
+            for (const prefix of ["control", "tinted", "clear", "well", "surface", "prominent",
+                                  "hoverTip", "hoverTipTinted", "hoverTipFallback"]) {
                 for (const mode of ["Light", "Dark"]) {
                     const key = prefix + mode + "Opacity"
                     verify(typeof material[key] === "number" && material[key] > 0 && material[key] < 1, key)
@@ -55,6 +57,15 @@ Item {
                 verify(typeof material[key] === "number" && material[key] >= 0 && material[key] <= 1, key)
             compare(material.cornerPower, 4)
             compare(material.popupBlurRadius, 36)
+            compare(material.pageTooltipOpacity, 0.88)
+            compare(material.tooltipOpacity, 0.97)
+            compare(material.hoverTipLightOpacity, 0.54)
+            compare(material.hoverTipDarkOpacity, 0.60)
+            compare(material.hoverTipTintedLightOpacity, 0.68)
+            compare(material.hoverTipTintedDarkOpacity, 0.72)
+            compare(material.hoverTipFallbackLightOpacity, 0.84)
+            compare(material.hoverTipFallbackDarkOpacity, 0.88)
+            compare(material.hoverTipBlurRadius, 16)
             compare(material.dialogBlurRadius, 48)
             compare(material.pagePopupOpacity, 0.62)
             compare(material.darkPagePopupOpacity, 0.72)
@@ -141,6 +152,8 @@ Item {
                     compare(bubble.color, Theme.glassMode ? Qt.rgba(0, 0, 0, 0) : Theme.navigationHover)
                     compare(bubble.radius, Theme.radiusSmall)
                     compare(bubble.border.width, 0)
+                    compare(bubble.clip, false)
+                    compare(label.clip, true)
                     compare(label.color, Theme.textPrimary)
                     compare(label.font.pixelSize, Theme.fontCaption)
                     compare(label.font.weight, Font.Medium)
@@ -149,12 +162,288 @@ Item {
                     compare(bubble.width - label.x - label.width, Theme.space12)
                     compare(label.height, tip.controlBounds.height)
                     compare(glass.visible, Theme.glassMode)
-                    compare(glass.variant, "clear")
-                    compare(glass.tintColor, Theme.navigationHover)
-                    compare(glass.elevated, true)
+                    if (Theme.glassMode) {
+                        const expectedOpacity = dark ? Theme.glassMaterial.hoverTipFallbackDarkOpacity
+                            : Theme.glassMaterial.hoverTipFallbackLightOpacity
+                        compare(glass.variant, "prominent")
+                        compare(glass.cornerPower, 2)
+                        compare(glass.specularIntensity, dark ? 0.45 : 0.48)
+                        compare(glass.tintColor, Theme.popupSurface)
+                        compare(glass.backgroundSource, null)
+                        compare(glass.blurRadius, -1)
+                        compare(glass.opacityFloor, expectedOpacity)
+                        compare(glass.effectiveTintOpacity, expectedOpacity)
+                        verify(glass.effectiveTintOpacity >= 0.84 && glass.effectiveTintOpacity < 0.95)
+                        compare(glass.elevated, true)
+                    }
                 }
             }
             tip.dismiss()
+            compare(bubble.visible, false)
+            compare(glass.visible, false)
+        }
+
+        Component {
+            id: tooltipWindowComponent
+            ApplicationWindow {
+                width: 480; height: 320
+                visible: true
+                property Item popupBackgroundSource: pageBackdrop
+                property alias page: pageBackdrop
+                property alias dialog: dialogPopup
+
+                Rectangle {
+                    id: pageBackdrop
+                    anchors.fill: parent
+                    color: Theme.surface
+                    Text { x: 100; y: 20; text: "Page text behind the tooltip" }
+                }
+                Popup {
+                    id: dialogPopup
+                    x: 120; y: 120; width: 300; height: 160
+                    parent: Overlay.overlay
+                    modal: true
+                    dim: true
+                }
+            }
+        }
+
+        function openHoverTip(tip) {
+            const foreground = findChild(tip, "hoverTipControlContent")
+            verify(foreground)
+            tip.hovered = true
+            tryCompare(tip, "opened", true, 3000)
+            const bubble = foreground.parent
+            compare(bubble.objectName, "hoverTipReveal")
+            compare(bubble.parent, tip.hostLayer)
+            verify(bubble.visible)
+            return bubble
+        }
+
+        function test_hoverTipOpticalBackdrop() {
+            failOnWarning(/.*/)
+            for (const dark of [false, true]) {
+                verify(ThemeConfig.applyTheme("glass", dark, loadPreset("glass")))
+                const window = createTemporaryObject(tooltipWindowComponent, harness)
+                verify(window)
+                const host = createTemporaryObject(hoverTipComponent, window.page)
+                verify(host)
+                const tip = findChild(host, "tooltip")
+                const bubble = openHoverTip(tip)
+                const glass = findChild(bubble, "hoverTipGlassSurface")
+                verify(glass)
+                const expectedOpacity = dark ? Theme.glassMaterial.hoverTipDarkOpacity
+                    : Theme.glassMaterial.hoverTipLightOpacity
+                const fallbackOpacity = dark ? Theme.glassMaterial.hoverTipFallbackDarkOpacity
+                    : Theme.glassMaterial.hoverTipFallbackLightOpacity
+                compare(glass.cornerPower, 2)
+                compare(glass.safeBackgroundSource, window.page)
+                compare(glass.blurRadius, Theme.glassMaterial.hoverTipBlurRadius)
+                compare(glass.blurRadius, 16)
+                compare(glass.opacityFloor, expectedOpacity)
+                compare(glass.effectiveTintOpacity, expectedOpacity)
+                verify(glass.effectiveTintOpacity >= 0.54 && glass.effectiveTintOpacity < 0.75)
+                compare(glass.backgroundBaseColor, dark ? Theme.surface
+                        : Theme.glassMaterial.lightPageBackdropColor.toLowerCase())
+                wait(40) // Exercise the Gaussian pre-blur on GPU runners.
+
+                // A source containing the overlay would recursively sample the tooltip.
+                window.popupBackgroundSource = tip.hostLayer.parent
+                compare(glass.backgroundSource, null)
+                compare(glass.blurRadius, -1)
+                compare(glass.opacityFloor, fallbackOpacity)
+                compare(glass.effectiveTintOpacity, fallbackOpacity)
+                window.popupBackgroundSource = window.page
+                tip.dismiss()
+
+                window.dialog.open()
+                tryCompare(window.dialog, "opened", true)
+                const dialogHost = createTemporaryObject(hoverTipComponent, window.dialog.contentItem)
+                verify(dialogHost)
+                const dialogTip = findChild(dialogHost, "tooltip")
+                const dialogBubble = openHoverTip(dialogTip)
+                const dialogGlass = findChild(dialogBubble, "hoverTipGlassSurface")
+                verify(dialogGlass)
+                compare(dialogTip.pageBackgroundSource, window.page)
+                compare(dialogGlass.cornerPower, 2)
+                compare(dialogGlass.backgroundSource, null)
+                compare(dialogGlass.blurRadius, -1)
+                compare(dialogGlass.opacityFloor, fallbackOpacity)
+                compare(dialogGlass.effectiveTintOpacity, fallbackOpacity)
+                verify(dialogGlass.effectiveTintOpacity >= 0.84 && dialogGlass.effectiveTintOpacity < 0.95)
+                dialogTip.dismiss()
+                window.dialog.close()
+                window.close()
+            }
+        }
+
+        function test_hoverTipCustomTint() {
+            for (const dark of [false, true]) {
+                verify(ThemeConfig.applyTheme("glass", dark, loadPreset("glass")))
+                const window = createTemporaryObject(tooltipWindowComponent, harness)
+                verify(window)
+                for (const optical of [false, true]) {
+                    const host = createTemporaryObject(hoverTipComponent,
+                        optical ? window.page : window.contentItem)
+                    verify(host)
+                    const tip = findChild(host, "tooltip")
+                    compare(tip.hasCustomPillColor, false)
+                    tip.pillColor = Theme.captionCloseHover
+                    const bubble = openHoverTip(tip)
+                    const glass = findChild(bubble, "hoverTipGlassSurface")
+                    verify(glass)
+                    const expectedOpacity = optical
+                        ? (dark ? Theme.glassMaterial.hoverTipTintedDarkOpacity
+                            : Theme.glassMaterial.hoverTipTintedLightOpacity)
+                        : (dark ? Theme.glassMaterial.hoverTipFallbackDarkOpacity
+                            : Theme.glassMaterial.hoverTipFallbackLightOpacity)
+                    compare(tip.hasOpticalBackdrop, optical)
+                    compare(tip.hasCustomPillColor, true)
+                    compare(glass.cornerPower, 2)
+                    compare(glass.safeBackgroundSource, optical ? window.page : null)
+                    compare(glass.blurRadius, optical ? 16 : -1)
+                    compare(glass.tintColor, Theme.captionCloseHover)
+                    compare(glass.opacityFloor, expectedOpacity)
+                    compare(glass.effectiveTintOpacity, expectedOpacity)
+                    verify(glass.effectiveTintOpacity >= (optical ? 0.68 : 0.84)
+                        && glass.effectiveTintOpacity < (optical ? 0.75 : 0.95))
+                    // A translucent custom color must not weaken the readable surface.
+                    tip.pillColor = Qt.alpha(Theme.captionCloseHover, 0.2)
+                    compare(tip.hasCustomPillColor, true)
+                    compare(glass.tintColor, tip.pillColor)
+                    compare(glass.opacityFloor, expectedOpacity)
+                    compare(glass.effectiveTintOpacity, expectedOpacity)
+                    tip.dismiss()
+                    host.visible = false
+                }
+                window.close()
+            }
+        }
+
+        Component {
+            id: navItemComponent
+            Components.NavItem {
+                x: 16; y: 16
+                width: Theme.navigationItemHeight; height: Theme.navigationItemHeight
+                compact: true
+                label: "终端"
+                shortcutText: "Alt+1"
+                iconName: "terminal"
+            }
+        }
+
+        function test_compactNavItemHoverTip() {
+            failOnWarning(/.*/)
+            for (const dark of [false, true]) {
+                verify(ThemeConfig.applyTheme("glass", dark, loadPreset("glass")))
+                const window = createTemporaryObject(tooltipWindowComponent, harness)
+                verify(window)
+                for (const selected of [false, true]) {
+                    const nav = createTemporaryObject(navItemComponent, window.page, { selected })
+                    verify(nav)
+                    const tip = findChild(nav, "navItemHoverTip")
+                    const background = findChild(nav, "navItemBackground")
+                    verify(tip && background)
+                    const foreground = findChild(tip, "hoverTipControlContent")
+                    const surface = findChild(tip, "hoverTipSurface")
+                    verify(foreground && surface)
+                    const restingWidth = nav.width - 2 * Theme.navigationItemInset
+                    compare(tip.x, Theme.navigationItemInset)
+                    compare(tip.y, Theme.navigationItemInset)
+                    compare(tip.width, restingWidth)
+                    compare(background.width, restingWidth)
+                    compare(tip.text, "终端 (Alt+1)")
+                    compare(tip.pillColor, selected
+                            ? Qt.darker(Theme.navigationSelected, dark ? 1 : 1.4) : Qt.rgba(0, 0, 0, 0))
+                    compare(tip.textColor, selected ? Theme.navigationActiveIcon : Theme.textPrimary)
+                    let clicks = 0
+                    nav.clicked.connect(() => ++clicks)
+                    mouseMove(nav, nav.width / 2, nav.height / 2)
+                    tryCompare(tip, "opened", true, 3000)
+                    compare(nav.labelExpanded, true)
+                    const bubble = foreground.parent
+                    compare(bubble.objectName, "hoverTipReveal")
+                    compare(bubble.parent, tip.hostLayer)
+                    verify(bubble.visible)
+                    verify(bubble.width > restingWidth)
+                    compare(background.width, restingWidth)
+                    compare(surface.visible, false)
+                    const glass = findChild(bubble, "hoverTipGlassSurface")
+                    verify(glass && glass.visible)
+                    const expectedOpacity = selected
+                        ? (dark ? Theme.glassMaterial.hoverTipTintedDarkOpacity
+                            : Theme.glassMaterial.hoverTipTintedLightOpacity)
+                        : (dark ? Theme.glassMaterial.hoverTipDarkOpacity
+                            : Theme.glassMaterial.hoverTipLightOpacity)
+                    compare(glass.variant, "prominent")
+                    compare(glass.cornerPower, 2)
+                    compare(glass.tintColor, selected ? tip.pillColor : Theme.popupSurface)
+                    compare(glass.safeBackgroundSource, window.page)
+                    compare(glass.blurRadius, Theme.glassMaterial.hoverTipBlurRadius)
+                    compare(glass.blurRadius, 16)
+                    compare(glass.opacityFloor, expectedOpacity)
+                    compare(glass.effectiveTintOpacity, expectedOpacity)
+                    verify(glass.effectiveTintOpacity >= 0.54 && glass.effectiveTintOpacity < 0.75)
+                    compare(glass.elevated, true)
+                    // The full navigation cell remains clickable, including its inset.
+                    mouseClick(nav, selected ? 1 : nav.width / 2, nav.height / 2)
+                    compare(clicks, 1)
+                    compare(tip.reveal, 0)
+                    compare(nav.labelExpanded, false)
+                    compare(bubble.visible, false)
+                    compare(foreground.parent, tip)
+                    compare(surface.visible, true)
+                    nav.visible = false
+                }
+                window.close()
+            }
+        }
+
+        Component {
+            id: primaryButtonComponent
+            Components.PrimaryButton {
+                x: 16; y: 16; width: 32; height: 32
+                compact: true
+                text: "Run script"
+            }
+        }
+
+        function test_primaryButtonHoverTipForeground() {
+            for (const dark of [false, true]) {
+                verify(ThemeConfig.applyTheme("glass", dark, loadPreset("glass")))
+                const button = createTemporaryObject(primaryButtonComponent, harness)
+                verify(button)
+                const tip = findChild(button, "primaryButtonHoverTip")
+                const foreground = findChild(tip, "hoverTipControlContent")
+                verify(tip && foreground)
+                const row = foreground.children[0]
+                const icon = row.children[0]
+                const label = row.children[2]
+                const cases = [
+                    {tonal: false, expected: Theme.textPrimary},
+                    {tonal: true, danger: true, expected: Theme.textPrimary},
+                    {tonal: true, success: true, expected: Theme.textPrimary},
+                    {tonal: true, color: dark ? "#101010" : Theme.consoleText, expected: Theme.textPrimary},
+                    {tonal: true, expected: Theme.primaryText},
+                    {tonal: true, color: dark ? "#ffffff" : "#101010", expected: dark ? "#ffffff" : "#101010"}
+                ]
+                for (const test of cases) {
+                    button.tonal = test.tonal
+                    button.dangerStyle = !!test.danger
+                    button.successStyle = !!test.success
+                    button.foregroundColor = test.color || "transparent"
+                    compare(icon.color, button.contentColor)
+                    compare(label.color, button.contentColor)
+                    openHoverTip(tip)
+                    compare(icon.color, test.expected)
+                    compare(label.color, test.expected)
+                    tip.dismiss()
+                    compare(icon.color, button.contentColor)
+                    compare(label.color, button.contentColor)
+                    tip.hovered = false
+                }
+                button.visible = false
+            }
         }
 
         function test_liquidGlassSurface() {
@@ -164,6 +453,7 @@ Item {
                 verify(ThemeConfig.applyTheme("glass", dark, config))
                 const glass = createTemporaryObject(glassComponent, glassHost)
                 verify(glass)
+                compare(glass.cornerPower, -1)
                 glass.tintColor = "white"
                 glass.systemBackdropActive = true
                 for (const variant of ["regular", "clear", "tinted", "well", "surface", "prominent"]) {
@@ -177,6 +467,8 @@ Item {
                 compare(glass.effectiveTintOpacity, 0.9)
                 glass.backgroundSource = glassBackdrop
                 compare(glass.safeBackgroundSource, glassBackdrop)
+                glass.cornerPower = 2
+                compare(glass.cornerPower, 2)
                 glass.blurRadius = 24
                 wait(40)
                 glass.backgroundSource = glassHost

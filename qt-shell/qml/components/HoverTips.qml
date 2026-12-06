@@ -14,6 +14,7 @@ Item {
     property int expansionDirection: Qt.Horizontal
     property real cornerRadius: Theme.radiusSmall
     property color pillColor: "transparent"
+    readonly property bool hasCustomPillColor: pillColor.a > 0
     property color textColor: _visualPalette.textPrimary
     property alias background: surface.data
     property alias foreground: controlContent.data
@@ -26,7 +27,24 @@ Item {
 
     anchors.fill: parent
 
-    readonly property Item hostLayer: Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
+    readonly property var hostWindow: root.Window.window
+    readonly property Item hostLayer: Overlay.overlay || (hostWindow ? hostWindow.contentItem : null)
+    readonly property Item pageBackgroundSource: _visualPalette.glassMode && hostWindow
+        && hostWindow.popupBackgroundSource !== undefined ? hostWindow.popupBackgroundSource : null
+    readonly property Item glassBackgroundSource: pageBackgroundSource
+        && isDescendantOf(root, pageBackgroundSource)
+        && !isDescendantOf(hostLayer, pageBackgroundSource)
+        ? pageBackgroundSource : null
+    readonly property bool hasOpticalBackdrop: glassBackgroundSource !== null
+    readonly property color resolvedGlassTintColor: hasCustomPillColor ? pillColor : _visualPalette.popupSurface
+    readonly property real glassOpacityFloor: hasOpticalBackdrop
+        ? (hasCustomPillColor
+            ? glassMaterialNumber(_visualPalette.darkMode ? "hoverTipTintedDarkOpacity" : "hoverTipTintedLightOpacity",
+                _visualPalette.darkMode ? 0.72 : 0.68)
+            : glassMaterialNumber(_visualPalette.darkMode ? "hoverTipDarkOpacity" : "hoverTipLightOpacity",
+                _visualPalette.darkMode ? 0.60 : 0.54))
+        : glassMaterialNumber(_visualPalette.darkMode ? "hoverTipFallbackDarkOpacity" : "hoverTipFallbackLightOpacity",
+            _visualPalette.darkMode ? 0.88 : 0.84)
     readonly property real edgeMargin: 8
     readonly property real gap: 6
     readonly property rect controlBounds: {
@@ -82,6 +100,20 @@ Item {
             collapse(false)
     }
     onVisibleChanged: if (!visible) collapse(true)
+
+    function glassMaterialNumber(key, fallback) {
+        const value = Theme.glassMaterial[key]
+        return typeof value === "number" && isFinite(value) ? value : fallback
+    }
+
+    function isDescendantOf(item, ancestor) {
+        while (item) {
+            if (item === ancestor)
+                return true
+            item = item.parent
+        }
+        return false
+    }
 
     function collapse(immediate) {
         showDelay.stop()
@@ -174,7 +206,6 @@ Item {
         parent: root.hostLayer
         z: 2000
         visible: root.reveal > 0 && root.visible && !!root.hostLayer
-        clip: true
         radius: root.cornerRadius
         color: _visualPalette.glassMode ? "transparent" : root.resolvedPillColor
         border.width: 0
@@ -199,15 +230,27 @@ Item {
             objectName: "hoverTipGlassSurface"
             anchors.fill: parent
             cornerRadius: parent.radius
+            cornerPower: 2
             visible: _visualPalette.glassMode
-            variant: "clear"
-            tintColor: root.resolvedPillColor
+            variant: "prominent"
+            specularIntensity: _visualPalette.darkMode ? 0.45 : 0.48
+            tintColor: root.resolvedGlassTintColor
+            opacityFloor: root.glassOpacityFloor
+            minimumTintOpacity: opacityFloor
+            tintStrength: opacityFloor
+            backgroundBaseColor: root.hasOpticalBackdrop && !_visualPalette.darkMode
+                ? (Theme.glassMaterial.lightPageBackdropColor || _visualPalette.glassPopupBackdrop)
+                : _visualPalette.surface
+            blurRadius: root.hasOpticalBackdrop
+                ? Math.max(1, root.glassMaterialNumber("hoverTipBlurRadius", 16)) : -1
+            backgroundSource: root.glassBackgroundSource
             elevated: true
         }
 
         Text {
             id: label
             objectName: "hoverTipLabel"
+            clip: true
             z: 1
             x: root.resolvedDirection === "right" ? controlContent.x + expandingPill.cw : Theme.space12
             width: Math.max(0, root.resolvedDirection === "right" ? expandingPill.width - x - Theme.space12

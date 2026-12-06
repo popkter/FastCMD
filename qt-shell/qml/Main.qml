@@ -45,6 +45,8 @@ ApplicationWindow {
     palette.highlight: Theme.primary
     palette.highlightedText: Theme.primaryForeground
     palette.placeholderText: Theme.textSecondary
+    palette.toolTipBase: Qt.alpha(Theme.popupSurface, 1)
+    palette.toolTipText: Theme.textPrimary
 
     function refreshTheme() {
         const themeId = settingsController.themeStyle
