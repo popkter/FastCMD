@@ -12,12 +12,19 @@ Item {
     id: root
     required property var controller
     property bool vertical: false
+    property bool inTitleBar: false
     property bool showStripControls: true
     property real stableVerticalWidth: 0
     readonly property real effectiveVerticalWidth: vertical && stableVerticalWidth > 0 ? stableVerticalWidth : width
     readonly property real verticalContentX: vertical ? width - effectiveVerticalWidth : 0
     readonly property int tabPadding: 5
-    readonly property color selectedBackground: vertical
+    readonly property int tabIconSize: inTitleBar ? Theme.captionGlyphSize : 16
+    readonly property int tabCloseIconSize: inTitleBar ? Theme.captionGlyphSize : 14
+    readonly property int stripActionIconSize: inTitleBar ? Theme.captionGlyphSize : 18
+    readonly property color selectedBackground: Qt.darker(_visualPalette.navigationSelected,
+        _visualPalette.glassMode && !_visualPalette.darkMode ? 1.4 : 1.05)
+    readonly property color selectedForeground: _visualPalette.navigationActiveIcon
+    readonly property color multiSelectedBackground: vertical
         ? Qt.alpha(_visualPalette.primary, _visualPalette.darkMode ? 0.18 : 0.12) : _visualPalette.terminalTabSelected
     readonly property color hoverBackground: vertical
         ? Qt.tint(_visualPalette.terminalBackground, Qt.rgba(_visualPalette.terminalForeground.r,
@@ -459,9 +466,10 @@ Item {
                     ? _visualPalette.navigationHover : "transparent"
             }
             foreground: MaterialIcon {
+                objectName: "terminalTabScrollIcon"
                 anchors.fill: parent
                 icon: scrollButton.glyph
-                iconSize: 12
+                iconSize: root.inTitleBar ? Theme.captionGlyphSize : 12
                 color: _visualPalette.chromeForeground
             }
         }
@@ -709,11 +717,15 @@ Item {
                             available: tabTitle.truncated && root.renamingTabId.length === 0
                                 && !root.dragTabId && !tabCloseButton.hovered
                             text: root.tabDisplayTitle(tab.tabInfo) + (root.vertical && tab.tabInfo.directory ? " · " + tab.tabInfo.directory : "")
+                            pillColor: tab.selected ? root.selectedBackground : "transparent"
+                            textColor: tab.selected ? root.selectedForeground : _visualPalette.textPrimary
                             background: Rectangle {
                                 id: tabBackground
                                 anchors.fill: parent
                                 radius: Theme.radiusSmall
-                                color: _visualPalette.glassMode ? "transparent" : tab.selected || tab.multiSelected ? root.selectedBackground
+                                color: _visualPalette.glassMode ? "transparent"
+                                    : tab.selected ? root.selectedBackground
+                                    : tab.multiSelected ? root.multiSelectedBackground
                                     : tabHover.hovered ? root.hoverBackground : "transparent"
                                 GlassListHighlight {
                                     objectName: "terminalTabGlass_" + tab.tabInfo.tabId
@@ -724,6 +736,9 @@ Item {
                                     pressed: !root.vertical && tabHoverArea.pressed
                                     hoverColor: _visualPalette.terminalForeground
                                     outlineVisible: selected || tab.multiSelected
+                                    tintColor: tab.selected ? root.selectedBackground
+                                        : selected ? Qt.alpha(_visualPalette.primaryContainer, 1) : hoverColor
+                                    opacityFloor: tab.selected ? 0.86 : 0
                                 }
                                 Behavior on color { ColorAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
                                 border.width: !_visualPalette.glassMode && tab.selected && !root.vertical && _visualPalette.darkMode ? 1 : 0
@@ -742,10 +757,10 @@ Item {
                                 anchors.bottomMargin: root.vertical ? root.tabPadding : 3
                                 spacing: root.vertical ? 8 : 6
                                 MaterialIcon {
+                                    objectName: "terminalTabIcon"
                                     icon: "terminal"
-                                    iconSize: 16
-                                    color: root.vertical && tab.selected ? _visualPalette.primaryText
-                                        : tab.selected ? _visualPalette.terminalForeground
+                                    iconSize: root.tabIconSize
+                                    color: tab.selected ? root.selectedForeground
                                         : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
                                 }
                                 Text {
@@ -755,7 +770,7 @@ Item {
                                     visible: root.renamingTabId !== tab.tabInfo.tabId
                                     text: root.tabDisplayTitle(tab.tabInfo)
                                     color: tab.selected
-                                        ? _visualPalette.terminalForeground
+                                        ? root.selectedForeground
                                         : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
                                     font.pixelSize: Theme.fontSupporting
                                     font.weight: root.vertical && tab.selected ? Font.DemiBold : Font.Normal
@@ -817,13 +832,14 @@ Item {
                                         showHoverTips: !root.vertical
                                         text: "关闭终端标签"
                                         iconName: "close"
-                                        glyphSize: 14
+                                        glyphSize: root.tabCloseIconSize
                                         tonal: true
-                                        foregroundColor: root.vertical && hovered ? _visualPalette.errorColor : tab.selected
-                                            ? (_visualPalette.darkMode ? _visualPalette.terminalTabAction : _visualPalette.terminalMuted)
+                                        foregroundColor: root.vertical && hovered ? _visualPalette.errorColor
+                                            : tab.selected ? root.selectedForeground
                                             : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
                                         color: hovered
-                                            ? (root.vertical ? _visualPalette.errorContainer : root.hoverBackground)
+                                            ? (root.vertical ? _visualPalette.errorContainer
+                                                : tab.selected ? Qt.darker(root.selectedBackground, 1.15) : root.hoverBackground)
                                             : "transparent"
                                         border.width: 0
                                         radius: Theme.radiusTiny
@@ -904,12 +920,12 @@ Item {
     Component {
         id: verticalLayoutIconComponent
         Item {
-            width: 18
-            height: 18
+            width: terminalSwitchVerticalButton.glyphSize
+            height: width
             Rectangle {
                 anchors.centerIn: parent
-                width: 15
-                height: 12
+                width: parent.width - 3
+                height: parent.height - 6
                 radius: 2.5
                 color: "transparent"
                 border.width: 1.5
@@ -917,14 +933,14 @@ Item {
                 Rectangle {
                     x: 1.5
                     y: 1.5
-                    width: 3.5
+                    width: parent.width * 3.5 / 15
                     height: parent.height - 3
                     radius: 1
                     color: Qt.alpha(terminalSwitchVerticalButton.contentColor, 0.35)
                 }
                 Rectangle {
                     objectName: "layoutIconVerticalBar"
-                    x: 5
+                    x: parent.width / 3
                     y: 1
                     width: 1.5
                     height: parent.height - 2
@@ -959,7 +975,7 @@ Item {
             color: (hovered || pressed) && !_visualPalette.glassMode ? _visualPalette.navigationHover : "transparent"
             foregroundColor: _visualPalette.chromeForeground
             iconName: "add"
-            glyphSize: 18
+            glyphSize: root.stripActionIconSize
             text: "新建终端"
             Accessible.name: "新建终端 (Ctrl+Shift+T)"
             enabled: root.controller.canCreateTerminalTab
@@ -982,7 +998,7 @@ Item {
             foregroundColor: _visualPalette.chromeForeground
             iconName: ""
             iconComponent: verticalLayoutIconComponent
-            glyphSize: 18
+            glyphSize: root.stripActionIconSize
             text: "垂直标签"
             Accessible.name: "切换为垂直标签栏"
             onClicked: { root.controller.setTerminalTabLayout("vertical"); root.terminalFocusRequested() }
@@ -1002,7 +1018,7 @@ Item {
             color: (hovered || pressed) && !_visualPalette.glassMode ? _visualPalette.navigationHover : "transparent"
             foregroundColor: _visualPalette.chromeForeground
             iconName: "open_in_new"
-            glyphSize: 18
+            glyphSize: root.stripActionIconSize
             text: "打开目录"
             Accessible.name: "在文件管理器中打开当前路径"
             enabled: root.activeTerminalDirectory.length > 0

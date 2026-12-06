@@ -147,7 +147,9 @@ Column {
                     anchors.rightMargin: (root.compact ? 6 : 10) * root.uiScale
                     spacing: (root.compact ? 6 : 10) * root.uiScale
                     MaterialIcon {
-                        icon: "smartphone"; iconSize: (root.compact ? 16 : 19) * root.uiScale
+                        objectName: "deviceSelectorStatusIcon"
+                        icon: "smartphone"
+                        iconSize: root.captionAction ? Theme.captionGlyphSize : (root.compact ? 16 : 19) * root.uiScale
                         color: root.statusColor
                     }
                     Text {
@@ -170,10 +172,11 @@ Column {
                         font.pixelSize: Theme.fontSmall
                     }
                     MaterialIcon {
+                        objectName: "deviceSelectorChevron"
                         icon: "expand_more"
                         rotation: root.popupVisible ? 180 : 0
                         Behavior on rotation { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
-                        iconSize: (root.compact ? 14 : 18) * root.uiScale
+                        iconSize: root.captionAction ? Theme.captionGlyphSize : (root.compact ? 14 : 18) * root.uiScale
                         color: root.compact ? _visualPalette.chromeForeground : _visualPalette.textSecondary
                     }
                 },

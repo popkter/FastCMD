@@ -604,6 +604,43 @@ Item {
             compare(backend.savedDefaults.message, "saved from form")
             compare(field.parameterValues.message, "saved from form")
         }
+        function test_commandEditorContentInsets() {
+            const dialog = createTemporaryObject(commandEditorComponent, harness, { controller: backend })
+            verify(dialog)
+            function verifyInsets() {
+                tryCompare(dialog, "opened", true)
+                waitForRendering(dialog.contentItem)
+                const header = findChild(dialog.contentItem, "commandEditorHeaderContent")
+                const footer = findChild(dialog.contentItem, "commandEditorFooterActions")
+                const codePanel = findChild(dialog.contentItem, "commandEditorCodePanel")
+                verify(header && footer && codePanel)
+                for (const item of [header, codePanel, footer]) {
+                    const x = item.mapToItem(dialog.contentItem, 0, 0).x
+                    compare(x, Theme.space20, item.objectName + " left inset")
+                    compare(dialog.contentItem.width - x - item.width, Theme.space20,
+                            item.objectName + " right inset")
+                }
+                compare(header.mapToItem(dialog.contentItem, 0, 0).y, Theme.space20)
+                compare(dialog.contentItem.height - footer.mapToItem(dialog.contentItem, 0, footer.height).y,
+                        Theme.space20)
+            }
+
+            dialog.openForCreate("echo new", "powershell")
+            verifyInsets()
+            dialog.close()
+            tryCompare(dialog, "visible", false)
+
+            const previousTool = backend.selectedTool
+            try {
+                backend.selectedTool = { title: "Layout fixture", executor: { kind: "powershell", command: "echo edit" } }
+                dialog.openForEdit()
+                verify(dialog.editMode)
+                verifyInsets()
+            } finally {
+                dialog.close()
+                backend.selectedTool = previousTool
+            }
+        }
         function test_commandEditorTemplatePreview() {
             const editor = createTemporaryObject(commandEditorComponent, harness, {controller: backend})
             verify(editor)

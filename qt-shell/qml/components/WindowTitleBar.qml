@@ -48,7 +48,7 @@ Item {
     readonly property bool dark: _visualPalette.darkMode
     readonly property bool active: hostWindow.active
     readonly property real contentLeftInset: hostWindow.titleBarHeight
-    // JetBrains Runtime uses three 47-DIP controls, with 10-DIP glyphs.
+    // The three window controls use the native hit-test width.
     readonly property int controlWidth: hostWindow.captionControlWidth
     readonly property bool modern: hostWindow.modernCaptionControls
     readonly property bool systemMenuVisible: windowMenu.visible
@@ -91,7 +91,7 @@ Item {
         radius: Theme.radiusTiny
         labelFontSize: Theme.fontSupporting
         labelFontWeight: Font.Normal
-        glyphSize: 20
+        glyphSize: Theme.captionGlyphSize
         contentSpacing: 6
         disabledOpacity: 0.4
         Accessible.role: Accessible.Button
@@ -104,7 +104,6 @@ Item {
         height: Theme.captionActionHeight
         radius: Theme.radiusSmall
         horizontalPadding: 8
-        glyphSize: 18
         contentSpacing: 6
         showHoverTips: compact
         Layout.preferredWidth: compact ? Theme.captionActionHeight : implicitWidth
@@ -180,12 +179,12 @@ Item {
                 iconName: ""
                 iconComponent: Component {
                     Item {
-                        width: 18
-                        height: 18
+                        width: switchTerminalLayout.glyphSize
+                        height: width
                         Rectangle {
                             anchors.centerIn: parent
-                            width: 15
-                            height: 12
+                            width: parent.width - 3
+                            height: parent.height - 6
                             radius: 2.5
                             color: "transparent"
                             border.width: 1.5
@@ -194,14 +193,14 @@ Item {
                                 x: 1.5
                                 y: 1.5
                                 width: parent.width - 3
-                                height: 3
+                                height: 4
                                 radius: 1
                                 color: Qt.alpha(switchTerminalLayout.contentColor, 0.35)
                             }
                             Rectangle {
                                 objectName: "layoutIconHorizontalBar"
                                 x: 1
-                                y: 4.5
+                                y: 5.5
                                 width: parent.width - 2
                                 height: 1.5
                                 color: switchTerminalLayout.contentColor
@@ -245,6 +244,7 @@ Item {
             height: Theme.captionActionHeight
             sourceComponent: TerminalTabBar {
                 controller: root.terminalController
+                inTitleBar: true
                 showStripControls: true
                 onTerminalFocusRequested: root.terminalFocusRequested()
                 onToastRequested: function(msg, err) { root.toastRequested(msg, err) }
@@ -456,14 +456,17 @@ Item {
                 }
                 Canvas {
                     id: glyph
+                    objectName: "captionGlyph"
                     anchors.centerIn: parent
                     width: Theme.captionGlyphSize
                     height: Theme.captionGlyphSize
                     onPaint: {
                         const ctx = getContext("2d")
                         ctx.reset()
+                        const glyphScale = glyph.width / 10
+                        ctx.scale(glyphScale, glyphScale)
                         ctx.strokeStyle = button.foreground
-                        ctx.lineWidth = 1
+                        ctx.lineWidth = 1 / glyphScale
                         ctx.lineJoin = "round"
                         ctx.beginPath()
                         if (button.index === 0) {

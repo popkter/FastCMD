@@ -31,7 +31,7 @@ RowLayout {
         radius: root.chrome ? Theme.radiusTiny : Theme.radiusSmall
         contentSpacing: root.chrome ? 6 : (compact ? 0 : Theme.controlSpacing)
         disabledOpacity: root.chrome ? 0.4 : 1
-        glyphSize: 20
+        glyphSize: Theme.iconMedium
         border.width: 0
         color: hovered && !captionHighlight ? _visualPalette.navigationHover : "transparent"
         foregroundColor: captionHighlight ? _visualPalette.primaryText
@@ -112,8 +112,7 @@ RowLayout {
     Action {
         objectName: "videoLocatePlayheadButton"
         text: "定位播放头"; iconName: "my_location"
-        // This glyph fills its em square; match the neighboring zoom icons optically.
-        glyphSize: 16
+        glyphSize: root.chrome ? Theme.captionGlyphSize : 16
         visible: root.mode === "timeline"
         enabled: root.ready
         onClicked: root.locateRequested()

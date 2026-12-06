@@ -58,7 +58,7 @@ QtObject {
     readonly property color chromeBackground: ThemeConfig.colorToken("chromeBackground", surfaceContainer)
     readonly property color chromeForeground: ThemeConfig.colorToken("chromeForeground", textPrimary)
     readonly property int captionControlWidth: 47
-    readonly property int captionGlyphSize: 10
+    readonly property int captionGlyphSize: iconMedium
     readonly property int captionActionHeight: 28
     readonly property int tooltipDelay: 1000
     readonly property int tooltipMotionDuration: 140

@@ -78,7 +78,7 @@ RowLayout {
         showHoverTips: false
         Layout.preferredWidth: 28
         Layout.preferredHeight: Theme.captionActionHeight
-        glyphSize: 18
+        glyphSize: root.captionAction ? Theme.captionGlyphSize : 18
         color: hovered && !captionHighlight ? _visualPalette.navigationHover : "transparent"
         foregroundColor: captionHighlight ? _visualPalette.primaryText : _visualPalette.chromeForeground
         border.width: 0

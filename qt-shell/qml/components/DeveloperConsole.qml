@@ -171,8 +171,7 @@ Item {
                             z: -1
                             radius: Theme.radiusMedium
                             color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
-                            border.width: _visualPalette.glassMode ? 0 : 1
-                            border.color: _visualPalette.outlineVariant
+                            border.width: 0
                             GlassSurface {
                                 anchors.fill: parent; cornerRadius: parent.radius
                             }
@@ -239,8 +238,7 @@ Item {
                         radius: Theme.radiusMedium
                         color: root.verticalTabs && !_visualPalette.glassMode
                             ? _visualPalette.terminalBackground : "transparent"
-                        border.width: root.verticalTabs && !_visualPalette.glassMode ? 1 : 0
-                        border.color: _visualPalette.outlineVariant
+                        border.width: 0
                         GlassSurface {
                             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
                             visible: _visualPalette.glassMode && root.verticalTabs

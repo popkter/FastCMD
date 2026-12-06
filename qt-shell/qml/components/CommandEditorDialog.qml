@@ -12,6 +12,7 @@ AppDialog {
     property bool editMode: false
     property var editorController: typeof scriptEditorController !== "undefined" ? scriptEditorController : null
     property bool expandedEditor: false
+    readonly property int contentInset: Theme.space20
     readonly property alias commandArea: scriptEditor.textArea
     property string initialTitle: ""
     property string initialDescription: ""
@@ -420,11 +421,13 @@ AppDialog {
 
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: root.expandedEditor ? 58 : 88
+            Layout.preferredHeight: headerContent.implicitHeight + root.contentInset + Theme.space8
             RowLayout {
+                id: headerContent
+                objectName: "commandEditorHeaderContent"
                 anchors.fill: parent
-                anchors.leftMargin: Theme.space24
-                anchors.rightMargin: Theme.space16
+                anchors.margins: root.contentInset
+                anchors.bottomMargin: Theme.space8
                 spacing: 14
                 DialogHeading {
                     Layout.fillWidth: true
@@ -468,8 +471,8 @@ AppDialog {
                 GridLayout {
                     visible: !root.expandedEditor
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space24
-                    Layout.rightMargin: Theme.space24
+                    Layout.leftMargin: root.contentInset
+                    Layout.rightMargin: root.contentInset
                     columns: width < 560 ? 1 : 2
                     columnSpacing: 14
                     rowSpacing: 12
@@ -610,8 +613,8 @@ AppDialog {
                 ColumnLayout {
                     visible: !root.expandedEditor
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space24
-                    Layout.rightMargin: Theme.space24
+                    Layout.leftMargin: root.contentInset
+                    Layout.rightMargin: root.contentInset
                     spacing: 6
                     Text { text: "功能说明"; color: _visualPalette.textPrimary; font.pixelSize: Theme.fontLabel; font.weight: Font.DemiBold }
                     AppTextField {
@@ -640,8 +643,8 @@ AppDialog {
                 RowLayout {
                     visible: !root.expandedEditor
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space24
-                    Layout.rightMargin: Theme.space24
+                    Layout.leftMargin: root.contentInset
+                    Layout.rightMargin: root.contentInset
                     spacing: 10
                     Text {
                         text: "Android 设备"
@@ -676,13 +679,14 @@ AppDialog {
                 }
 
                 Rectangle {
+                    objectName: "commandEditorCodePanel"
                     Layout.fillWidth: true
                     Layout.minimumHeight: 140
                     Layout.preferredHeight: root.expandedEditor
                         ? Math.max(220, formScroll.availableHeight - previewCard.height - 40)
                         : Math.max(140, Math.min(292, root.height - 428)) + (scriptEditor.findBarOpen ? (scriptEditor.replaceExpanded ? 72 : 38) : 0)
-                    Layout.leftMargin: Theme.space24
-                    Layout.rightMargin: Theme.space24
+                    Layout.leftMargin: root.contentInset
+                    Layout.rightMargin: root.contentInset
                     radius: Theme.radiusMedium
                     color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
                     GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainerLow; z: -0.5 }
@@ -846,8 +850,8 @@ AppDialog {
                     id: previewCard
                     objectName: "commandEditorTemplatePreview"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space24
-                    Layout.rightMargin: Theme.space24
+                    Layout.leftMargin: root.contentInset
+                    Layout.rightMargin: root.contentInset
                     Layout.preferredHeight: previewContent.implicitHeight + 20
                     radius: Theme.radiusMedium
                     color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
@@ -954,8 +958,8 @@ AppDialog {
         Text {
             objectName: "commandEditorSaveError"
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.space20
-            Layout.rightMargin: Theme.space20
+            Layout.leftMargin: root.contentInset
+            Layout.rightMargin: root.contentInset
             visible: root.saveError.length > 0
             text: root.saveError
             color: _visualPalette.errorColor
@@ -966,11 +970,13 @@ AppDialog {
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: _visualPalette.outlineVariant }
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 80
+            Layout.preferredHeight: footerActions.implicitHeight + root.contentInset + Theme.space8
             RowLayout {
+                id: footerActions
+                objectName: "commandEditorFooterActions"
                 anchors.fill: parent
-                anchors.leftMargin: Theme.space20
-                anchors.rightMargin: Theme.space20
+                anchors.margins: root.contentInset
+                anchors.topMargin: Theme.space8
                 spacing: 10
 
                 Item { Layout.fillWidth: true }

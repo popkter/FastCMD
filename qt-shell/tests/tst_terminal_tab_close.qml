@@ -240,6 +240,8 @@ Item {
                 compare(button.compact, data.compact)
                 compare(button.showHoverTips, data.compact)
                 compare(button.text, labels[i])
+                compare(button.glyphSize, 20)
+                compare(button.labelFontSize, Theme.fontSupporting)
                 compare(button.height, 28)
                 compare(button.radius, Theme.radiusSmall)
                 compare(button.horizontalPadding, 8)
@@ -262,6 +264,7 @@ Item {
                 const switchButton = findChild(titleBar, "titleBarSwitchTerminalLayout")
                 const horizontalBar = findChild(switchButton, "layoutIconHorizontalBar")
                 verify(horizontalBar && horizontalBar.visible)
+                compare(horizontalBar.parent.parent.width, 20)
                 compare(horizontalBar.color, switchButton.contentColor)
                 verify(horizontalBar.width > horizontalBar.height)
                 compare(findChild(switchButton, "layoutIconVerticalBar"), null)
@@ -277,6 +280,17 @@ Item {
                 compare(loader.item.showStripControls, true)
                 const trailing = findChild(loader.item, "terminalHorizontalTrailingActions")
                 verify(trailing && trailing.visible)
+                for (const name of ["terminalTabAddButton", "terminalSwitchVerticalButton", "terminalOpenExplorerButton"]) {
+                    const button = findChild(trailing, name)
+                    verify(button)
+                    compare(button.glyphSize, 20)
+                }
+                const layoutIcon = findChild(trailing, "layoutIconVerticalBar")
+                verify(layoutIcon)
+                compare(layoutIcon.parent.parent.width, 20)
+                compare(findChild(loader.item, "terminalTabIcon").iconSize, 20)
+                compare(findChild(loader.item, "terminalTabClose_first").glyphSize, 20)
+                compare(findChild(loader.item, "terminalTabScrollIcon").iconSize, 20)
                 compare(titleHost.titleBarActionsRect, Qt.rect(actions.x, actions.y,
                     Math.min(titleBar.maxTerminalBarWidth, loader.item.interactiveWidth), actions.height))
                 verify(titleHost.titleBarActionsRect.width < loader.width)
@@ -292,6 +306,51 @@ Item {
                 compare(controller.terminalTabLayout, "vertical")
                 tryCompare(actionButtons, "visible", true)
                 tryCompare(loader, "visible", false)
+            }
+        }
+        function test_titleBarActionIconSizes() {
+            const android = createTemporaryQmlObject(`import QtQml; QtObject {
+                signal stateChanged()
+                property var androidDevices: []
+                property bool androidDeviceRefreshing: false
+                property var selectedAndroidDevice: ({ available: false, label: "未连接设备" })
+            }`, harness)
+            const titleBar = createTemporaryObject(titleBarComponent, harness, {
+                terminalTabsVisible: false, scriptActionsVisible: true, androidBackend: android
+            })
+            verify(titleBar)
+            for (const name of ["titleBarImportScript", "titleBarCreateScript", "titleBarShareScript",
+                                "titleBarEditScript", "titleBarDeleteScript", "titleBarRunScript"]) {
+                const button = findChild(titleBar, name)
+                verify(button && button.visible)
+                compare(button.glyphSize, 20)
+                compare(button.labelFontSize, Theme.fontSupporting)
+            }
+            titleBar.scriptActionsVisible = false
+            titleBar.presetActionsVisible = true
+            compare(findChild(titleBar, "titleBarStartPreset").glyphSize, 20)
+            compare(findChild(titleBar, "displayListButton").glyphSize, 20)
+            for (const name of ["titleBarDeviceSelector", "titleBarPresetDeviceSelector"]) {
+                const picker = findChild(titleBar, name)
+                verify(picker)
+                compare(findChild(picker, "deviceSelectorStatusIcon").iconSize, 20)
+                compare(findChild(picker, "deviceSelectorChevron").iconSize, 20)
+                compare(findChild(picker, "deviceSelectorLabel").font.pixelSize, Theme.fontSupporting)
+            }
+            titleBar.presetActionsVisible = false
+            titleBar.videoActionsVisible = true
+            for (const name of ["videoOpenButton", "videoPlaylistButton"]) {
+                const button = findChild(titleBar, name)
+                verify(button && button.visible)
+                compare(button.glyphSize, 20)
+                compare(button.labelFontSize, Theme.fontSupporting)
+            }
+            for (let index = 0; index < 3; ++index) {
+                const control = findChild(titleBar, "captionButton" + index)
+                const glyph = findChild(control, "captionGlyph")
+                verify(glyph)
+                compare(glyph.width, 20)
+                compare(glyph.height, 20)
             }
         }
         function test_horizontalTrailingActions_data() {
@@ -446,6 +505,11 @@ Item {
             const flick = findChild(sidebar, "terminalTabFlick")
             const add = findChild(sidebar, "terminalTabAddButton")
             verify(sidebar && divider && footer && flick && add)
+            const sidebarSurface = findChild(sidebar, "terminalSidebarSurface")
+            const contentSurface = findChild(consolePage, "terminalContentSurface")
+            verify(sidebarSurface && contentSurface)
+            compare(sidebarSurface.border.width, 0)
+            compare(contentSurface.border.width, 0)
             tryCompare(sidebar, "width", 270)
             compare(add.visible, false)
             compare(footer.width, 270)
@@ -512,6 +576,21 @@ Item {
             const tabTip = findChild(findChild(bar, "terminalTab_first"), "terminalTabHoverTip")
             compare(tabTip.text, data.vertical ? "FastCmd · D:\\Code\\FastCmd" : "FastCmd")
             compare(tabTip.available, false)
+        }
+        function test_selectedThemeColors_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_selectedThemeColors(data) {
+            bar.vertical = data.vertical
+            waitForRendering(bar)
+            const tab = findChild(bar, "terminalTab_first")
+            const tip = findChild(tab, "terminalTabHoverTip")
+            const close = findChild(tab, "terminalTabClose_first")
+            compare(bar.selectedBackground, Qt.darker(Theme.navigationSelected, 1.05))
+            verify(bar.selectedBackground !== bar.multiSelectedBackground)
+            compare(tip.pillColor, bar.selectedBackground)
+            compare(tip.textColor, Theme.navigationActiveIcon)
+            compare(close.foregroundColor, Theme.navigationActiveIcon)
         }
         function test_noVerticalSidebarSearchBox() {
             bar.vertical = true
