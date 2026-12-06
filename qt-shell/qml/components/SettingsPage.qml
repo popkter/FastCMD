@@ -515,44 +515,40 @@ Rectangle {
                         onToggled: function(value) { root.updateBackend.setPrereleaseUpdatesEnabled(value) }
                     }
                     SettingRow {
+                        objectName: "updateFrequencyChoice"
                         label: "检查频率"
                         stacked: true
-                        Rectangle {
-                            objectName: "updateFrequencyChoice"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            implicitHeight: 34
-                            radius: Theme.radiusSmall
-                            color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
-                            GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surfaceContainer; z: -0.5 }
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 2
-                                spacing: Theme.space4
-                                Repeater {
-                                    model: [{label: "手动", value: "never"}, {label: "每天", value: "daily"},
-                                        {label: "每周", value: "weekly"}, {label: "每次启动", value: "startup"}]
-                                    delegate: PrimaryButton {
-                                        required property var modelData
-                                        objectName: "updateFrequency_" + modelData.value
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        Layout.preferredWidth: 0
-                                        Layout.fillHeight: true
-                                        text: modelData.label
-                                        iconName: ""
-                                        labelFontSize: Theme.fontSupporting
-                                        labelFontWeight: Font.Normal
-                                        radius: Theme.radiusSmall
-                                        tonal: true
-                                        border.width: 0
-                                        color: root.updateBackend.updateCheckFrequency === modelData.value
-                                            ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
-                                        foregroundColor: root.updateBackend.updateCheckFrequency === modelData.value
-                                            ? _visualPalette.primaryText : _visualPalette.textPrimary
-                                        onClicked: root.updateBackend.setUpdateCheckFrequency(modelData.value)
-                                    }
-                                }
+                        Repeater {
+                            model: [
+                                {label: "手动", value: "never", icon: "touch_app"},
+                                {label: "每天", value: "daily", icon: "today"},
+                                {label: "每周", value: "weekly", icon: "date_range"},
+                                {label: "每次启动", value: "startup", icon: "power_settings_new"}
+                            ]
+                            delegate: PrimaryButton {
+                                required property var modelData
+                                objectName: "updateFrequency_" + modelData.value
+                                readonly property bool chosen: root.updateBackend.updateCheckFrequency === modelData.value
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 0
+                                Layout.minimumWidth: 0
+                                implicitHeight: 32
+                                text: modelData.label
+                                iconName: modelData.icon
+                                glyphSize: 18
+                                contentSpacing: Theme.space4
+                                labelFontSize: Theme.fontSupporting
+                                labelFontWeight: Font.Normal
+                                radius: Theme.radiusSmall
+                                tonal: true
+                                border.width: chosen ? 1 : 0
+                                border.color: _visualPalette.primary
+                                color: chosen
+                                    ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
+                                foregroundColor: chosen
+                                    ? _visualPalette.primaryText : _visualPalette.textPrimary
+                                Accessible.name: modelData.label + "检查更新"
+                                onClicked: root.updateBackend.setUpdateCheckFrequency(modelData.value)
                             }
                         }
                     }

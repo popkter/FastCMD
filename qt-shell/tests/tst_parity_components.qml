@@ -315,6 +315,7 @@ Item {
         property bool prereleaseUpdatesEnabled: false
         property string state: "idle"
         property string status: ""
+        function setUpdateCheckFrequency(value) { updateCheckFrequency = value }
     }
     Component {
         id: settingsComponent
@@ -422,6 +423,7 @@ Item {
             updateBackend.state = "idle"
             updateBackend.status = ""
             updateBackend.canChangeUpdateChannel = true
+            updateBackend.updateCheckFrequency = "weekly"
         }
         function test_hoverTipInScaledClippedWindow() {
             const window = createTemporaryObject(hoverTipWindow, harness)
@@ -1204,6 +1206,31 @@ Item {
             }
             updateBackend.state = "idle"
             tryCompare(button, "visible", false)
+        }
+        function test_updateFrequencyChoiceStyle() {
+            const page = createTemporaryObject(settingsComponent, harness, {
+                controller: settingsBackend, updateBackend: updateBackend
+            })
+            verify(page)
+            waitForRendering(page)
+            const weekly = findChild(page, "updateFrequency_weekly")
+            const daily = findChild(page, "updateFrequency_daily")
+            const scroll = findChild(page, "settingsScroll")
+            verify(weekly && daily && scroll)
+            verify(weekly.chosen)
+            compare(weekly.border.width, 1)
+            verify(weekly.iconName.length > 0)
+            compare(weekly.implicitHeight, 32)
+            verify(!daily.chosen)
+            compare(daily.border.width, 0)
+            const y = daily.mapToItem(scroll.contentItem, 0, 0).y
+            scroll.contentY = Math.max(0, Math.min(y - scroll.height / 2,
+                scroll.contentHeight - scroll.height))
+            waitForRendering(page)
+            click(daily)
+            compare(updateBackend.updateCheckFrequency, "daily")
+            compare(daily.border.width, 1)
+            compare(weekly.border.width, 0)
         }
         function test_themeStyleSelection() {
             settingsBackend.themeStyle = "material3"

@@ -998,7 +998,7 @@ Rectangle {
 
         Column {
             anchors.centerIn: consoleScroll
-            spacing: Theme.space6
+            spacing: Theme.space8
             visible: root.consoleExpanded && consoleText.text.length === 0 && consoleScroll.height > implicitHeight
             MaterialIcon {
                 anchors.horizontalCenter: parent.horizontalCenter
