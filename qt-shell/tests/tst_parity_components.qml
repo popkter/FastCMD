@@ -226,6 +226,7 @@ Item {
         property var runtimePlugins: []
         property string appVersion: "test"
         property string appInfoUrl: "https://example.invalid"
+        property string websiteUrl: "https://website.example.invalid/"
         function saveThemeStyle(style) {
             savedThemeStyles = savedThemeStyles.concat([style])
             themeStyle = style

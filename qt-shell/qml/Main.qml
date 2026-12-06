@@ -696,7 +696,7 @@ ApplicationWindow {
         }
 
         x: Math.round((Overlay.overlay.width - width) / 2)
-        y: 18
+        y: Overlay.overlay.height - height - Theme.space40
         width: Math.min(440, Overlay.overlay.width - 24)
         height: 54
         padding: Theme.space16

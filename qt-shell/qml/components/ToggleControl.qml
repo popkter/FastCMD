@@ -35,28 +35,26 @@ Rectangle {
 
     Rectangle {
         objectName: "toggleThumb"
-        width: _visualPalette.glassMode && mouseArea.pressed ? 28 : 22
-        height: _visualPalette.glassMode && mouseArea.pressed ? 24 : 22
+        width: 22
+        height: 22
         radius: height / 2
         x: toggle.checked ? toggle.width - width - 3 : 3
         anchors.verticalCenter: parent.verticalCenter
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.toggleThumb
         GlassSurface {
+            objectName: "switchThumbGlass"
             anchors.fill: parent
             cornerRadius: parent.radius
             overlay: true
             tintColor: "#ffffff"
-            variant: mouseArea.pressed ? "clear" : "tinted"
-            tintStrength: mouseArea.pressed ? variantOpacity : 0.90
+            variant: "tinted"
+            tintStrength: 0.90
             interactive: true
             elevated: true
             hovered: mouseArea.containsMouse
             pressed: mouseArea.pressed
             lensActive: mouseArea.pressed
         }
-        Behavior on width { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-        Behavior on height { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-
         Behavior on x {
             NumberAnimation {
                 duration: 140

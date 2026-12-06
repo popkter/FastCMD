@@ -28,26 +28,25 @@ Switch {
         }
         Rectangle {
             objectName: "switchThumb"
-            width: _visualPalette.glassMode && control.down ? 28 : 22
-            height: _visualPalette.glassMode && control.down ? 24 : 22
+            width: 22
+            height: 22
             radius: height / 2
             x: control.checked ? parent.width - width - 3 : 3
             anchors.verticalCenter: parent.verticalCenter
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.primaryForeground
             GlassSurface {
+                objectName: "switchThumbGlass"
                 anchors.fill: parent; cornerRadius: parent.radius
                 overlay: true
                 tintColor: "#ffffff"
-                variant: control.down ? "clear" : "tinted"
-                tintStrength: control.down ? variantOpacity : 0.90
+                variant: "tinted"
+                tintStrength: 0.90
                 interactive: true
                 elevated: true
                 hovered: control.hovered
                 pressed: control.down
                 lensActive: control.down
             }
-            Behavior on width { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-            Behavior on height { enabled: _visualPalette.glassMode; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
             Behavior on x { NumberAnimation { duration: Theme.motionFast } }
         }
     }

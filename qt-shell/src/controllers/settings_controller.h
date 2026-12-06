@@ -24,6 +24,7 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool darkTheme READ darkTheme NOTIFY darkThemeChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(QString appInfoUrl READ appInfoUrl CONSTANT)
+    Q_PROPERTY(QString websiteUrl READ websiteUrl CONSTANT)
 public:
     explicit SettingsController(RustBridge *bridge, PluginController *pluginController, QObject *parent = nullptr);
     QObject *pluginManager() const;
@@ -43,7 +44,8 @@ public:
     QVariantList userGuideSections() const { return m_guide; }
     bool darkTheme() const;
     QString appVersion() const { return m_info.value(QStringLiteral("version")).toString(); }
-    QString appInfoUrl() const { return QStringLiteral("https://github.com/popkter/PopToolProject"); }
+    QString appInfoUrl() const { return QStringLiteral("https://github.com/popkter/FastCMD"); }
+    QString websiteUrl() const { return QStringLiteral("https://fastcmd.site/"); }
     void setStatus(const QString &status);
     Q_INVOKABLE bool openRuntimeDirectory(const QString &name);
     Q_INVOKABLE bool saveFloatingLauncherStyle(const QString &style);

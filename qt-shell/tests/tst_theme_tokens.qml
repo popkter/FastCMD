@@ -288,13 +288,24 @@ Item {
                 verify(switchThumb && toggleThumb)
                 for (const control of [sw, toggle]) {
                     const thumb = control === sw ? switchThumb : toggleThumb
-                    compare(thumb.width, 22)
-                    mousePress(control, 12, 14)
-                    tryCompare(thumb, "width", isGlass ? 28 : 22)
-                    tryCompare(thumb, "height", isGlass ? 24 : 22)
-                    mouseRelease(control, 12, 14)
-                    tryCompare(thumb, "width", 22)
-                    verify(control.checked)
+                    const thumbGlass = findChild(thumb, "switchThumbGlass")
+                    verify(thumbGlass)
+                    let resized = false
+                    thumb.widthChanged.connect(() => resized = true)
+                    thumb.heightChanged.connect(() => resized = true)
+                    compare(thumb.x, 3)
+                    for (const checked of [true, false]) {
+                        const clickX = checked ? 12 : 40
+                        mousePress(control, clickX, 14)
+                        if (isGlass) {
+                            verify(thumbGlass.lensActive)
+                            verify(thumbGlass.effectiveTintOpacity >= 0.90)
+                        }
+                        mouseRelease(control, clickX, 14)
+                        compare(control.checked, checked)
+                        tryCompare(thumb, "x", checked ? 27 : 3)
+                    }
+                    verify(!resized)
                 }
                 compare(slider.handle.width, isGlass ? 26 : 20)
                 compare(slider.handle.height, isGlass ? 18 : 20)

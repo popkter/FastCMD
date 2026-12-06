@@ -646,7 +646,7 @@ Rectangle {
                             implicitWidth: 0
                             text: "访问官网"
                             iconName: "public"
-                            onClicked: Qt.openUrlExternally(root.controller.appInfoUrl)
+                            onClicked: Qt.openUrlExternally(root.controller.websiteUrl)
                         }
                         SettingsAction {
                             Layout.fillWidth: true
