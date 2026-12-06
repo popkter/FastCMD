@@ -5,8 +5,8 @@ use crate::{
 };
 use fastcmd_domain::{
     AndroidDeviceMode, AppPaths, CapacityDecision, ConcurrencyPolicy, ConfigRepository,
-    ExecutorDefinition, ExecutorKind, ParameterKind, PluginKind, PresentationDefinition,
-    ResourceGuard, ResourceKind, ToolDefinition, ToolOrigin, ToolSection,
+    ExecutorDefinition, ExecutorKind, ParameterDefinition, ParameterKind, PluginKind,
+    PresentationDefinition, ResourceGuard, ResourceKind, ToolDefinition, ToolOrigin, ToolSection,
 };
 use fastcmd_infra::{
     runtime::{
@@ -243,6 +243,44 @@ fn secret_values(tool: &ToolDefinition, values: &Values) -> Vec<String> {
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     secrets.dedup();
     secrets
+}
+
+fn format_run_header(
+    title: &str,
+    parameters: &[ParameterDefinition],
+    values: &Values,
+    timestamp: &str,
+    has_previous: bool,
+) -> String {
+    let summary = parameters
+        .iter()
+        .filter(|p| !matches!(p.kind, ParameterKind::Secret | ParameterKind::AndroidDevice))
+        .filter_map(|p| {
+            let value = match values.get(&p.id).unwrap_or(&p.default) {
+                Value::Null => return None,
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            let value = value.trim().replace(['\r', '\n'], " ");
+            if value.is_empty() {
+                return None;
+            }
+            let value = if value.chars().count() > 24 {
+                format!("{}…", value.chars().take(23).collect::<String>())
+            } else {
+                value
+            };
+            Some(format!("{}={value}", p.label))
+        })
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let prefix = if has_previous { "\n" } else { "" };
+    if summary.is_empty() {
+        format!("{prefix}── {timestamp} · {title} ──\n")
+    } else {
+        format!("{prefix}── {timestamp} · {title} ({summary}) ──\n")
+    }
 }
 
 #[cfg(windows)]
@@ -631,7 +669,7 @@ impl ExecutionCoordinator {
         )));
         self.sessions.lock().active.push(Active {
             id: id.clone(),
-            title: tool.title,
+            title: tool.title.clone(),
             scrcpy,
             projection_target: projection.map(|p| (p.serial, p.display_id)),
             window,
@@ -645,6 +683,16 @@ impl ExecutionCoordinator {
             exit_code: None,
             status: "running".into(),
         });
+        let has_previous = !self.console.snapshot(&id).is_empty();
+        let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
+        let header = format_run_header(
+            &tool.title,
+            &tool.parameters,
+            &values,
+            &timestamp,
+            has_previous,
+        );
+        self.console.append_chunk(&id, "meta", &header);
         let (console, sessions, events) = (
             self.console.clone(),
             self.sessions.clone(),
@@ -836,7 +884,80 @@ fn scrcpy_preset_definition() -> ToolDefinition {
 
 #[cfg(test)]
 mod tests {
-    use super::{OutputCleaner, StreamEncodingDecoder};
+    use super::{
+        format_run_header, ConsoleRingBuffer, OutputCleaner, ParameterDefinition, ParameterKind,
+        StreamEncodingDecoder, Values,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn run_headers_summarize_only_non_secret_parameters() {
+        let parameters = vec![
+            ParameterDefinition {
+                kind: ParameterKind::Secret,
+                default: json!("private-default"),
+                ..ParameterDefinition::new("secret", "Secret")
+            },
+            ParameterDefinition {
+                kind: ParameterKind::AndroidDevice,
+                default: json!("device-id"),
+                ..ParameterDefinition::new("device", "Device")
+            },
+            ParameterDefinition::new("empty", "Empty"),
+            ParameterDefinition::new("body", "Body"),
+            ParameterDefinition {
+                default: json!("12345678901234567890123456789"),
+                ..ParameterDefinition::new("long", "Long")
+            },
+            ParameterDefinition {
+                default: json!("ignored"),
+                ..ParameterDefinition::new("extra", "Extra")
+            },
+        ];
+        let values = Values::from([
+            ("secret".into(), json!("private-value")),
+            ("body".into(), json!("  hello\r\nworld  ")),
+        ]);
+        assert_eq!(
+            format_run_header("Script", &parameters, &values, "12:34:56", false),
+            "── 12:34:56 · Script (Body=hello  world, Long=12345678901234567890123…) ──\n"
+        );
+        assert_eq!(
+            format_run_header("Script", &parameters[..3], &values, "12:34:57", true),
+            "\n── 12:34:57 · Script ──\n"
+        );
+    }
+
+    #[test]
+    fn repeated_run_headers_publish_separate_meta_lines() {
+        let console = ConsoleRingBuffer::new(20);
+        for timestamp in ["12:34:56", "12:34:57"] {
+            let header = format_run_header(
+                "Script",
+                &[],
+                &Values::new(),
+                timestamp,
+                !console.snapshot("script").is_empty(),
+            );
+            console.append_chunk("script", "meta", &header);
+            console.append_chunk("script", "stdout", "output\n");
+        }
+        let lines = console.snapshot("script");
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| (line.stream.as_str(), line.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("meta", "── 12:34:56 · Script ──"),
+                ("stdout", "output"),
+                ("meta", ""),
+                ("meta", "── 12:34:57 · Script ──"),
+                ("stdout", "output"),
+            ]
+        );
+        assert!(console.snapshot("other").is_empty());
+    }
 
     #[test]
     fn cleans_split_escapes_and_secret_matches_before_publishing() {

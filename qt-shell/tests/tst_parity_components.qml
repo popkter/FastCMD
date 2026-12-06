@@ -103,7 +103,9 @@ Item {
             return {parameters: [], result: command, error: ""}
         }
         function runSelected(values) { ++runCalls; return true }
-        function clearConsole() {}
+        property string copiedText: ""
+        function copyTextToClipboard(text) { copiedText = text; return true }
+        function clearConsole() { consoleText = "" }
         function previewGuideTemplate(text, values) {
             ++guideCalls
             return {parameters: [{id: "name", label: "Name", kind: "text", default: "old"}],
@@ -935,6 +937,103 @@ Item {
             backend.saveDefaultsOk = false
             click(byText(field.item, "设为默认值"))
             compare(Array.from(saved.signalArguments[1]), ["value", false])
+        }
+        function test_splitScriptDetail() {
+            backend.consoleText = ""
+            const panel = createTemporaryObject(detailPanelComponent, harness, {
+                controller: backend, androidBackend: backend, parentWindow: harness.Window.window,
+                splitConsole: true, actionsInTitleBar: true, consoleExpanded: true, consoleHeightRatio: 1,
+                displayedTool: {id: "custom.fixture", title: "Fixture", description: " ",
+                    executor: {kind: "powershell"},
+                    parameters: [{id: "body", label: "Body", kind: "multiline", required: true, default: "saved"}]},
+                parameterValues: ({})
+            })
+            verify(panel)
+            waitForRendering(panel)
+            const subtitle = findChild(panel, "customScriptDescription")
+            verify(!subtitle.visible)
+            const area = findChild(panel, "customParameterArea")
+            const form = findChild(panel, "customParameterForm")
+            const firstRow = findChild(panel, "customParameterRow_body")
+            const section = findChild(panel, "customParameterSectionHeader")
+            tryVerify(() => form.firstItemHeight >= firstRow.height)
+            tryVerify(() => area.height >= section.height + Theme.space8 + form.firstItemHeight)
+            panel.missingParameterIds = ["body"]
+            tryVerify(() => findChild(panel, "customParameterMissingHint_body").visible)
+            tryVerify(() => form.firstItemHeight > firstRow.height)
+            tryVerify(() => area.height >= section.height + Theme.space8 + form.firstItemHeight)
+            const reset = findChild(panel, "customParameterResetButton")
+            verify(!reset.visible)
+            findChild(panel, "customParameterInput_body").item.text = "edited"
+            tryVerify(() => reset.visible)
+            click(reset)
+            tryCompare(findChild(panel, "customParameterInput_body").item, "text", "saved")
+            tryVerify(() => !reset.visible)
+            const maximize = findChild(panel, "customConsoleMaximizeButton")
+            const consolePanel = findChild(panel, "customConsolePanel")
+            const formPanel = findChild(panel, "customParameterPanel")
+            const toast = createTemporaryObject(signalSpyComponent, harness, {target: panel, signalName: "toastRequested"})
+            const normalHeight = consolePanel.height
+            click(maximize)
+            compare(panel.consoleMaximized, true)
+            compare(Array.from(toast.signalArguments[0]), ["已最大化控制台，点击「还原」恢复分栏", false])
+            tryCompare(formPanel, "height", 0)
+            tryCompare(consolePanel, "height", panel.height)
+            click(maximize)
+            compare(panel.consoleMaximized, false)
+            compare(Array.from(toast.signalArguments[1]), ["已还原脚本详情分栏", false])
+            tryCompare(consolePanel, "height", normalHeight)
+            tryVerify(() => area.height >= form.firstItemHeight)
+            click(maximize)
+            tryCompare(panel, "consoleMaximizeProgress", 1)
+            click(findChild(panel, "customConsoleToggle"))
+            compare(panel.consoleMaximized, false)
+            compare(panel.consoleExpanded, false)
+            panel.consoleExpanded = true
+            tryCompare(panel, "consoleReveal", 1)
+            tryCompare(panel, "consoleMaximizeProgress", 0)
+            const handle = findChild(panel, "customConsoleResizeHandle")
+            const hint = findChild(panel, "customConsoleDragHintPill")
+            const hintText = findChild(panel, "customConsoleDragHintText")
+            mousePress(handle, handle.width / 2, handle.height / 2)
+            mouseMove(handle, handle.width / 2, handle.height / 2 - 12, 50, Qt.LeftButton)
+            tryVerify(() => hint.visible)
+            compare(hintText.text, "已达防裁剪下限 · 完整保留第 1 个参数")
+            mouseMove(handle, handle.width / 2, handle.height / 2 - 35, 50, Qt.LeftButton)
+            tryCompare(hintText, "text", "继续上拖将磁吸最大化控制台（不裁剪参数）")
+            mouseMove(handle, handle.width / 2, handle.height / 2 - 70, 50, Qt.LeftButton)
+            tryCompare(panel, "consoleMaximized", true)
+            mouseRelease(panel)
+            compare(Array.from(toast.signalArguments[3]), ["已磁吸切换为「控制台最大化」，点击「还原」恢复分栏", false])
+            tryCompare(hint, "visible", false)
+            tryCompare(consolePanel, "height", panel.height)
+            tryCompare(formPanel, "height", 0)
+            panel.displayedTool = Object.assign({}, panel.displayedTool, {id: "custom.other"})
+            tryCompare(panel, "consoleMaximized", false)
+            tryCompare(panel, "consoleMaximizeProgress", 0)
+            const copy = findChild(panel, "customConsoleCopyButton")
+            const clear = findChild(panel, "customConsoleClearButton")
+            verify(!copy.enabled && !clear.enabled)
+            backend.consoleText = "fixture output"
+            tryVerify(() => copy.enabled && clear.enabled)
+            const lineCount = findChild(panel, "customConsoleLineCount")
+            tryCompare(lineCount, "text", "1 行")
+            toast.clear()
+            click(copy)
+            compare(backend.copiedText, "fixture output")
+            compare(Array.from(toast.signalArguments[0]), ["已复制控制台输出", false])
+            panel.displayedTool = Object.assign({}, panel.displayedTool, {id: "custom.third"})
+            backend.consoleText = "fixture output from third"
+            tryCompare(findChild(panel, "customConsoleText"), "text", backend.consoleText)
+            backend.consoleText += "\nsecond line\n"
+            tryCompare(lineCount, "text", "2 行")
+            click(clear)
+            tryVerify(() => !copy.enabled && !clear.enabled)
+            panel.displayedTool = {id: "custom.empty", title: "Empty", parameters: []}
+            tryVerify(() => findChild(panel, "customParameterEmptyState").visible)
+            panel.displayedTool = ({})
+            tryVerify(() => subtitle.visible)
+            compare(subtitle.text, "选择脚本以查看参数、运行状态和输出")
         }
         function test_requiredParameterValidation() {
             const panel = createTemporaryObject(detailPanelComponent, harness, {

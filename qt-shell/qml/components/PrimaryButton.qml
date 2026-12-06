@@ -28,6 +28,7 @@ Item {
     property int labelFontWeight: _visualPalette.glassMode ? Font.Bold : Font.DemiBold
     property real glyphSize: Theme.iconMedium
     property real contentSpacing: compact ? 0 : Theme.controlSpacing
+    property real horizontalPadding: Theme.space16
     property real disabledOpacity: 1
     property bool contentFillWidth: false
     property real contentHorizontalPadding: 0
@@ -53,7 +54,7 @@ Item {
     signal clicked()
 
     implicitHeight: Theme.controlHeight
-    implicitWidth: compact ? Theme.controlHeight : Math.max(Theme.controlHeight, buttonLabel.implicitWidth + (iconName.length > 0 ? glyphSize + contentSpacing : 0) + Theme.space32)
+    implicitWidth: compact ? Theme.controlHeight : Math.max(Theme.controlHeight, buttonLabel.implicitWidth + (iconName.length > 0 || iconComponent !== null ? glyphSize + contentSpacing : 0) + horizontalPadding * 2)
     opacity: enabled ? 1 : disabledOpacity
     radius: Theme.radiusSmall
     readonly property color regularBackground: !enabled ? (_visualPalette.buttonDisabled || _visualPalette.surfaceContainerHigh)

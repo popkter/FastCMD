@@ -31,6 +31,10 @@ fn slate() -> String {
     "slate".into()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn color<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
     Ok(group_color(&Value::deserialize(input)?))
 }
@@ -68,6 +72,8 @@ impl TerminalTabSpec {
 pub struct TerminalGroupSpec {
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default = "default_true")]
+    pub persistent: bool,
     #[serde(default, deserialize_with = "title")]
     pub title: String,
     #[serde(default = "slate", deserialize_with = "color")]
@@ -80,6 +86,7 @@ impl Default for TerminalGroupSpec {
     fn default() -> Self {
         Self {
             collapsed: false,
+            persistent: true,
             title: String::new(),
             color: slate(),
             tabs: Vec::new(),
@@ -89,6 +96,12 @@ impl Default for TerminalGroupSpec {
 
 impl TerminalGroupSpec {
     pub(super) fn restore(group: &Value) -> Option<Self> {
+        let title = short_title(group["title"].as_str().unwrap_or(""));
+        let color = group_color(&group["color"]);
+        let persistent = group
+            .get("persistent")
+            .and_then(Value::as_bool)
+            .unwrap_or(!(title.is_empty() && color == "slate"));
         let tabs = group["tabs"]
             .as_array()?
             .iter()
@@ -108,8 +121,9 @@ impl TerminalGroupSpec {
             .collect::<Vec<_>>();
         Some(Self {
             collapsed: group["collapsed"].as_bool().unwrap_or(false),
-            title: short_title(group["title"].as_str().unwrap_or("")),
-            color: group_color(&group["color"]),
+            persistent,
+            title,
+            color,
             tabs,
         })
     }

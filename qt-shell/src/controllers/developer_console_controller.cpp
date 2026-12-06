@@ -1,6 +1,9 @@
 #include "developer_console_controller.h"
 #include "rust_bridge.h"
 #include <QDir>
+#include <QGuiApplication>
+#include <QClipboard>
+#include <QDesktopServices>
 #include <QFileInfo>
 #include <QSysInfo>
 #include <QUrl>
@@ -15,6 +18,7 @@ const auto groupIdKey = QStringLiteral("groupId");
 const auto titleKey = QStringLiteral("title");
 const auto colorKey = QStringLiteral("color");
 const auto collapsedKey = QStringLiteral("collapsed");
+const auto persistentKey = QStringLiteral("persistent");
 const auto activeKey = QStringLiteral("active");
 const auto runningKey = QStringLiteral("running");
 }
@@ -205,12 +209,15 @@ void DeveloperConsoleController::refreshTabs() {
     const bool wasRunning = running();
     const auto previousDefault = m_defaultGroup;
     bool defaultExists = false;
-    for (const auto &entry : groups) if (entry.toMap().value(groupIdKey).toString() == m_defaultGroup) defaultExists = true;
+    for (const auto &entry : groups) {
+        const auto g = entry.toMap();
+        if (g.value(groupIdKey).toString() == m_defaultGroup && !g.value(persistentKey, true).toBool()) defaultExists = true;
+    }
     if (!defaultExists) {
         m_defaultGroup.clear();
         for (const auto &entry : groups) {
             const auto g = entry.toMap();
-            if (g.value(titleKey).toString().isEmpty() && g.value(colorKey).toString() == QStringLiteral("slate")) {
+            if (!g.value(persistentKey, true).toBool()) {
                 m_defaultGroup = g.value(groupIdKey).toString();
                 break;
             }
@@ -228,21 +235,23 @@ bool DeveloperConsoleController::mutate(const QString &method, const QJsonObject
     else { m_status = result.errorMessage; emit pluginStateChanged(); }
     return result.ok;
 }
-QString DeveloperConsoleController::newGroup(const QString &title) {
-    const auto result = m_bridge->invoke(QStringLiteral("terminal_create_group"), {{titleKey, title}, {colorKey, QStringLiteral("slate")}});
+QString DeveloperConsoleController::newGroup(const QString &title, bool persistent) {
+    const auto result = m_bridge->invoke(QStringLiteral("terminal_create_group"), {{titleKey, title},
+        {colorKey, QStringLiteral("slate")}, {persistentKey, persistent}});
     if (!result.ok) return {};
     refreshTabs();
     return result.stringValue();
 }
 QString DeveloperConsoleController::defaultGroup() {
-    if (!group(m_defaultGroup).isEmpty()) return m_defaultGroup;
+    const auto existing = group(m_defaultGroup);
+    if (!existing.isEmpty() && !existing.value(persistentKey, true).toBool()) return m_defaultGroup;
     for (const auto &value : m_groups) {
         const auto g = value.toMap();
-        if (g.value(titleKey).toString().isEmpty() && g.value(colorKey).toString() == QStringLiteral("slate")) {
+        if (!g.value(persistentKey, true).toBool()) {
             m_defaultGroup = g.value(groupIdKey).toString(); return m_defaultGroup;
         }
     }
-    m_defaultGroup = newGroup({});
+    m_defaultGroup = newGroup({}, false);
     return m_defaultGroup;
 }
 bool DeveloperConsoleController::newTab(const QString &groupId, const QString &directory) {
@@ -257,7 +266,17 @@ void DeveloperConsoleController::ensureStarted() {
     refreshTabs();
     if (m_tabs.isEmpty()) newTab(defaultGroup(), m_initialDir);
     mutate(QStringLiteral("terminal_resume_tabs"));
-    if (m_active.isEmpty() && !m_tabs.isEmpty()) activateTerminalTab(m_tabs.first().toMap().value(tabIdKey).toString());
+    if (m_active.isEmpty() && !m_tabs.isEmpty()) {
+        auto fallback = m_tabs.first().toMap().value(tabIdKey).toString();
+        for (const auto &entry : m_tabs) {
+            const auto t = entry.toMap();
+            if (!group(t.value(groupIdKey).toString()).value(collapsedKey).toBool()) {
+                fallback = t.value(tabIdKey).toString();
+                break;
+            }
+        }
+        activateTerminalTab(fallback);
+    }
     if (!running() && !m_active.isEmpty()) restart();
 }
 bool DeveloperConsoleController::openTerminalAtDirectory(const QString &directory) {
@@ -457,9 +476,48 @@ bool DeveloperConsoleController::saveTerminalOption(const QString &key, const QJ
     config.insert(QStringLiteral("terminal"), terminal);
     return m_bridge->invoke(QStringLiteral("save_config"), {{QStringLiteral("config"), config}}).ok;
 }
+QString DeveloperConsoleController::activeTerminalDirectory() const {
+    if (m_active.isEmpty()) return {};
+    const auto directory = tab(m_active).value(QStringLiteral("directory")).toString();
+    return directory.isEmpty() ? m_initialDir : directory;
+}
+
+int DeveloperConsoleController::activeTerminalTabIndex() const {
+    if (m_active.isEmpty()) return -1;
+    for (int i = 0; i < m_tabs.size(); ++i)
+        if (m_tabs.at(i).toMap().value(tabIdKey).toString() == m_active) return i;
+    return -1;
+}
+
+void DeveloperConsoleController::setTerminalSidebarCollapsed(bool collapsed) {
+    if (m_sidebarCollapsed == collapsed) return;
+    m_sidebarCollapsed = collapsed;
+    emit terminalSidebarCollapsedChanged();
+}
+
+void DeveloperConsoleController::toggleTerminalSidebar() {
+    setTerminalSidebarCollapsed(!m_sidebarCollapsed);
+}
+
+bool DeveloperConsoleController::copyTextToClipboard(const QString &text) const {
+    auto *clipboard = QGuiApplication::clipboard();
+    if (!clipboard) return false;
+    clipboard->setText(text);
+    return true;
+}
+
+bool DeveloperConsoleController::openDirectoryInExplorer(const QString &directory) const {
+    return !directory.trimmed().isEmpty() && QDir(directory).exists()
+        && QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
+}
+
 void DeveloperConsoleController::setTerminalTabLayout(const QString &layout) {
     if ((layout != QStringLiteral("horizontal") && layout != QStringLiteral("vertical")) || layout == m_layout) return;
-    if (saveTerminalOption(QStringLiteral("tab_layout"), layout)) { m_layout = layout; emit terminalTabLayoutChanged(); }
+    if (saveTerminalOption(QStringLiteral("tab_layout"), layout)) {
+        m_layout = layout;
+        emit terminalTabLayoutChanged();
+        if (layout == QStringLiteral("vertical")) setTerminalSidebarCollapsed(false);
+    }
 }
 void DeveloperConsoleController::setTerminalSidebarWidth(int width) {
     width = std::clamp(width, 140, 360);

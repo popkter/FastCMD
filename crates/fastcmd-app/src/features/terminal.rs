@@ -72,6 +72,7 @@ pub struct TerminalGroupState {
     pub title: String,
     pub color: String,
     pub collapsed: bool,
+    pub persistent: bool,
     pub tabs: Vec<TerminalTabState>,
 }
 
@@ -86,6 +87,7 @@ impl TerminalGroupState {
             title: spec.title,
             color: spec.color,
             collapsed: spec.collapsed,
+            persistent: spec.persistent,
             tabs: spec
                 .tabs
                 .into_iter()
@@ -104,6 +106,7 @@ impl TerminalGroupState {
             title: self.title.clone(),
             color: self.color.clone(),
             collapsed: self.collapsed,
+            persistent: self.persistent,
             tabs: self.tabs.iter().map(|t| t.spec.clone()).collect(),
         }
     }
@@ -301,10 +304,16 @@ impl TerminalSessionManager {
         occupation: Weak<ResourceOccupationCoordinator>,
         events: EventSender,
     ) -> AppResult<Self> {
-        let groups = config
-            .load()?
-            .terminal
-            .open_groups
+        let raw_groups = config.load()?.terminal.open_groups;
+        let restored_specs: Vec<TerminalGroupSpec> = raw_groups
+            .iter()
+            .filter(|spec| spec.persistent && !spec.tabs.is_empty())
+            .cloned()
+            .collect();
+        if restored_specs.len() != raw_groups.len() {
+            let _ = config.update(|c| c.terminal.open_groups = restored_specs.clone());
+        }
+        let groups = restored_specs
             .into_iter()
             .map(TerminalGroupState::from_spec)
             .collect();
@@ -336,16 +345,25 @@ impl TerminalSessionManager {
         if s.closed {
             return Err(AppError::Closed);
         }
-        let mut groups = s.groups.clone();
-        let result = f(&mut groups)?;
-        let specs = groups
+        let old_specs = s
+            .groups
             .iter()
+            .filter(|g| g.persistent)
             .map(TerminalGroupState::spec)
             .collect::<Vec<_>>();
-        for spec in &specs {
-            spec.validate()?;
+        let mut groups = s.groups.clone();
+        let result = f(&mut groups)?;
+        for g in &groups {
+            g.spec().validate()?;
         }
-        self.config.update(|c| c.terminal.open_groups = specs)?;
+        let new_specs = groups
+            .iter()
+            .filter(|g| g.persistent)
+            .map(TerminalGroupState::spec)
+            .collect::<Vec<_>>();
+        if new_specs != old_specs {
+            self.config.update(|c| c.terminal.open_groups = new_specs)?;
+        }
         s.groups = groups;
         self.changed();
         Ok(result)
@@ -411,10 +429,20 @@ impl TerminalSessionManager {
     }
 
     pub fn create_group(&self, title: String, color: String) -> AppResult<String> {
+        self.create_group_with_persistence(title, color, true)
+    }
+
+    pub fn create_group_with_persistence(
+        &self,
+        title: String,
+        color: String,
+        persistent: bool,
+    ) -> AppResult<String> {
         self.edit(&mut self.state.lock(), |groups| {
             let g = TerminalGroupState::from_spec(TerminalGroupSpec {
                 title,
                 color,
+                persistent,
                 ..Default::default()
             });
             let id = g.id.clone();
@@ -732,7 +760,7 @@ mod tests {
     use super::*;
     use fastcmd_domain::AppPaths;
     use fastcmd_platform::create_platform_integration;
-    use std::{error::Error, time::Duration};
+    use std::{error::Error, fs, time::Duration};
     use tempfile::tempdir;
 
     struct TestHarness {
@@ -795,6 +823,177 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn ephemeral_group_edits_validate_without_writing_config() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let harness = test_manager(dir.path())?;
+        let manager = &harness.manager;
+        let config_file = AppPaths::new(dir.path()).config_file();
+        let mut original = fs::read(&config_file)?;
+        // A redundant config update would normalize this whitespace, even if
+        // the serialized settings were otherwise identical.
+        original.extend_from_slice(b"\n\n");
+        fs::write(&config_file, &original)?;
+
+        let group_id =
+            manager.create_group_with_persistence(String::new(), "slate".into(), false)?;
+        let first = manager.create_tab(&group_id, TerminalTabSpec::default())?;
+        let second = manager.create_tab(&group_id, TerminalTabSpec::default())?;
+        manager.rename_tab(&first, "Temporary shell".into())?;
+        manager.activate_tab(&first)?;
+        manager.move_tab(&second, &group_id, 0)?;
+        manager.update_group(&group_id, "Temporary group".into(), "blue".into(), true)?;
+        let directory = dir.path().to_string_lossy().into_owned();
+        manager.edit(&mut manager.state.lock(), |groups| {
+            tab(groups, &first)?.spec.directory = directory.clone();
+            Ok(())
+        })?;
+
+        assert!(manager
+            .create_tab(
+                &group_id,
+                TerminalTabSpec {
+                    directory: "invalid\0directory".into(),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        assert!(manager.rename_tab(&first, "x".repeat(61)).is_err());
+        assert!(manager
+            .update_group(&group_id, String::new(), "invalid-color".into(), false)
+            .is_err());
+        let groups = manager.groups();
+        assert_eq!(groups.len(), 1);
+        assert!(!groups[0].persistent);
+        assert_eq!(groups[0].title, "Temporary group");
+        assert_eq!(groups[0].color, "blue");
+        assert_eq!(groups[0].tabs.len(), 2);
+        assert_eq!(groups[0].tabs[1].spec.title, "Temporary shell");
+        assert_eq!(groups[0].tabs[1].spec.directory, directory);
+        assert!(groups[0].tabs[1].spec.active);
+        assert!(manager.config.load()?.terminal.open_groups.is_empty());
+        assert_eq!(fs::read(&config_file)?, original);
+
+        manager.close_tab(&second)?;
+        manager.close_group(&group_id)?;
+        assert!(manager.groups().is_empty());
+        assert_eq!(fs::read(&config_file)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn persists_grouped_tabs_and_moves_across_persistence_boundary() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let harness = test_manager(dir.path())?;
+        let manager = &harness.manager;
+        let temporary =
+            manager.create_group_with_persistence(String::new(), "slate".into(), false)?;
+        let named = manager.create_group("Working".into(), "slate".into())?;
+        let unnamed = manager.create_group_with_persistence(String::new(), "slate".into(), true)?;
+        let named_spec = TerminalTabSpec {
+            title: "Named shell".into(),
+            directory: dir.path().join("named").to_string_lossy().into_owned(),
+            active: false,
+        };
+        let unnamed_spec = TerminalTabSpec {
+            title: "Unnamed group shell".into(),
+            directory: dir.path().join("unnamed").to_string_lossy().into_owned(),
+            active: false,
+        };
+        let temporary_spec = TerminalTabSpec {
+            title: "Temporary shell".into(),
+            directory: dir.path().join("temporary").to_string_lossy().into_owned(),
+            active: false,
+        };
+        let named_tab = manager.create_tab(&named, named_spec.clone())?;
+        manager.create_tab(&unnamed, unnamed_spec.clone())?;
+        let temporary_tab = manager.create_tab(&temporary, temporary_spec.clone())?;
+        let mut expected = vec![
+            TerminalGroupSpec {
+                title: "Working".into(),
+                tabs: vec![named_spec],
+                ..Default::default()
+            },
+            TerminalGroupSpec {
+                tabs: vec![unnamed_spec],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(manager.config.load()?.terminal.open_groups, expected);
+
+        manager.move_tab(&temporary_tab, &named, 0)?;
+        expected[0].tabs.insert(0, temporary_spec);
+        assert_eq!(manager.config.load()?.terminal.open_groups, expected);
+        manager.move_tab(&named_tab, &temporary, 0)?;
+        expected[0].tabs.remove(1);
+        assert_eq!(manager.config.load()?.terminal.open_groups, expected);
+        manager.activate_tab(&named_tab)?;
+        assert_eq!(manager.config.load()?.terminal.open_groups, expected);
+        manager.shutdown();
+        drop(harness);
+
+        let restored = test_manager(dir.path())?;
+        let groups = restored.manager.groups();
+        assert_eq!(
+            groups
+                .iter()
+                .map(TerminalGroupState::spec)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(groups.iter().all(|g| g.persistent));
+        assert!(groups.iter().flat_map(|g| &g.tabs).all(|t| !t.running));
+        assert_eq!(
+            restored.manager.config.load()?.terminal.open_groups,
+            expected
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reload_scrubs_legacy_ungrouped_and_empty_groups() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let paths = AppPaths::new(dir.path());
+        paths.ensure()?;
+        let config_file = paths.config_file();
+        let legacy = serde_json::json!({
+            "schema_version": 2,
+            "terminal": { "open_groups": [
+                { "title": "", "color": "slate", "tabs": [{ "title": "Legacy ungrouped" }] },
+                { "title": "Working", "color": "slate", "tabs": [{ "title": "Named" }] },
+                { "title": "", "color": "blue", "tabs": [{ "title": "Colored" }] },
+                { "title": "", "color": "slate", "persistent": true,
+                  "tabs": [{ "title": "Unnamed persistent" }] },
+                { "title": "Temporary", "color": "blue", "persistent": false,
+                  "tabs": [{ "title": "Explicit ephemeral" }] },
+                { "title": "Empty", "color": "blue", "persistent": true, "tabs": [] }
+            ] }
+        });
+        fs::write(&config_file, serde_json::to_vec_pretty(&legacy)?)?;
+
+        let harness = test_manager(dir.path())?;
+        let groups = harness.manager.groups();
+        assert_eq!(groups.len(), 3);
+        assert!(groups.iter().all(|g| g.persistent && g.tabs.len() == 1));
+        assert_eq!(groups[0].tabs[0].spec.title, "Named");
+        assert_eq!(groups[1].tabs[0].spec.title, "Colored");
+        assert_eq!(groups[2].tabs[0].spec.title, "Unnamed persistent");
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&config_file)?)?;
+        let expected = groups
+            .iter()
+            .map(TerminalGroupState::spec)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            saved["terminal"]["open_groups"],
+            serde_json::to_value(&expected)?
+        );
+        assert_eq!(
+            harness.manager.config.load()?.terminal.open_groups,
+            expected
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn opens_writes_reads_resizes_via_fallback() -> Result<(), Box<dyn Error>> {
         let dir = tempdir()?;
@@ -851,6 +1050,7 @@ mod tests {
                 title: "工作区".into(),
                 color: "blue".into(),
                 collapsed: false,
+                persistent: true,
                 tabs: vec![TerminalTabSpec {
                     title: "终端 1".into(),
                     directory: String::new(),

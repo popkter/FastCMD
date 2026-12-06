@@ -17,6 +17,8 @@ Item {
     property bool terminalTabsVisible: false
     property bool terminalTabsEnabled: true
     signal terminalFocusRequested()
+    signal toastRequested(string message, bool error)
+    readonly property real maxTerminalBarWidth: Math.max(160, controls.x - root.hostWindow.titleBarHeight - 64)
     property bool scriptActionsVisible: false
     property bool scriptActionsEnabled: true
     property bool scriptSelected: false
@@ -62,9 +64,12 @@ Item {
     Binding {
         target: root.hostWindow
         property: "titleBarActionsRect"
-        value: root.terminalTabsVisible && terminalTabsLoader.item
-            ? Qt.rect(terminalTabsLoader.x, terminalTabsLoader.y,
-                terminalTabsLoader.item.interactiveWidth, terminalTabsLoader.height)
+        value: root.terminalTabsVisible && terminalTitleBar.visible
+            ? Qt.rect(terminalTitleBar.x, terminalTitleBar.y,
+                terminalTitleBar.isVertical
+                    ? terminalActionButtons.width
+                    : (terminalTabsLoader.item ? Math.min(root.maxTerminalBarWidth, terminalTabsLoader.item.interactiveWidth) : 0),
+                terminalTitleBar.height)
             : root.videoActionsVisible
             ? Qt.rect(videoActions.x, videoActions.y, videoActions.width, videoActions.height)
             : root.scriptActionsVisible
@@ -93,6 +98,17 @@ Item {
         Accessible.onPressAction: if (enabled) clicked()
     }
 
+    component TerminalChromeAction: ChromeAction {
+        implicitHeight: Theme.captionActionHeight
+        height: Theme.captionActionHeight
+        radius: Theme.radiusSmall
+        horizontalPadding: 8
+        glyphSize: 18
+        contentSpacing: 6
+        showHoverTips: compact
+        Layout.preferredWidth: compact ? Theme.captionActionHeight : implicitWidth
+    }
+
     Image {
         anchors.left: parent.left
         anchors.leftMargin: (Theme.navigationRailWidth - width) / 2
@@ -105,23 +121,133 @@ Item {
         opacity: root.active ? 1 : 0.6
     }
 
-    Loader {
-        id: terminalTabsLoader
-        objectName: "titleBarTerminalTabs"
+    Item {
+        id: terminalTitleBar
+        objectName: "titleBarTerminalActions"
         anchors.left: parent.left
         anchors.leftMargin: root.hostWindow.titleBarHeight
-        anchors.right: controls.left
-        // Keep a reliable caption drag target even when tabs overflow.
-        anchors.rightMargin: 64
         anchors.verticalCenter: parent.verticalCenter
-        height: 32
-        active: root.terminalTabsVisible && root.terminalController !== null
-            && root.terminalController.terminalTabLayout !== "vertical"
-        visible: active
+        height: Theme.captionActionHeight
+        width: isVertical ? terminalActionButtons.implicitWidth : root.maxTerminalBarWidth
+        visible: root.terminalTabsVisible && root.terminalController !== null
         enabled: root.terminalTabsEnabled
-        sourceComponent: TerminalTabBar {
-            controller: root.terminalController
-            onTerminalFocusRequested: root.terminalFocusRequested()
+        readonly property bool isVertical: root.terminalController !== null && root.terminalController.terminalTabLayout === "vertical"
+        readonly property bool sidebarCollapsed: !!root.terminalController?.terminalSidebarCollapsed
+        readonly property string activePath: root.terminalController?.activeTerminalDirectory || ""
+        readonly property bool compactActions: root.hostWindow.width < 1020
+
+        RowLayout {
+            id: terminalActionButtons
+            objectName: "terminalActionButtons"
+            visible: terminalTitleBar.isVertical
+            anchors.verticalCenter: parent.verticalCenter
+            width: implicitWidth
+            height: Theme.captionActionHeight
+            spacing: 4
+
+            TerminalChromeAction {
+                id: sidebarToggle
+                objectName: "titleBarToggleTerminalSidebar"
+                compact: terminalTitleBar.compactActions
+                text: terminalTitleBar.sidebarCollapsed ? "展开侧栏" : "收起侧栏"
+                Accessible.name: text + " (Ctrl+B)"
+                iconName: "keyboard_double_arrow_right"
+                iconComponent: Component {
+                    MaterialIcon {
+                        icon: "keyboard_double_arrow_right"
+                        iconSize: sidebarToggle.glyphSize
+                        color: sidebarToggle.contentColor
+                        rotation: terminalTitleBar.sidebarCollapsed ? 0 : 180
+                        Behavior on rotation { NumberAnimation { duration: Theme.motionStandard; easing.type: Easing.InOutCubic } }
+                    }
+                }
+                onClicked: { root.terminalController.toggleTerminalSidebar(); root.terminalFocusRequested() }
+            }
+            TerminalChromeAction {
+                objectName: "titleBarNewTerminal"
+                compact: terminalTitleBar.compactActions
+                iconName: "add"
+                text: "新建终端"
+                Accessible.name: "新建终端 (Ctrl+Shift+T)"
+                enabled: !!root.terminalController?.canCreateTerminalTab
+                onClicked: { root.terminalController.createTerminalTab(); root.terminalFocusRequested() }
+            }
+            TerminalChromeAction {
+                id: switchTerminalLayout
+                objectName: "titleBarSwitchTerminalLayout"
+                compact: terminalTitleBar.compactActions
+                iconName: ""
+                iconComponent: Component {
+                    Item {
+                        width: 18
+                        height: 18
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 15
+                            height: 12
+                            radius: 2.5
+                            color: "transparent"
+                            border.width: 1.5
+                            border.color: switchTerminalLayout.contentColor
+                            Rectangle {
+                                x: 1.5
+                                y: 1.5
+                                width: parent.width - 3
+                                height: 3
+                                radius: 1
+                                color: Qt.alpha(switchTerminalLayout.contentColor, 0.35)
+                            }
+                            Rectangle {
+                                objectName: "layoutIconHorizontalBar"
+                                x: 1
+                                y: 4.5
+                                width: parent.width - 2
+                                height: 1.5
+                                color: switchTerminalLayout.contentColor
+                            }
+                        }
+                    }
+                }
+                text: "水平标签"
+                Accessible.name: "切换为水平标签栏"
+                onClicked: { root.terminalController.setTerminalTabLayout("horizontal"); root.terminalFocusRequested() }
+            }
+            TerminalChromeAction {
+                objectName: "titleBarOpenTerminalExplorer"
+                compact: terminalTitleBar.compactActions
+                iconName: "open_in_new"
+                text: "打开目录"
+                Accessible.name: "在文件管理器中打开当前路径"
+                enabled: terminalTitleBar.activePath.length > 0
+                onClicked: {
+                    const path = terminalTitleBar.activePath
+                    if (!root.terminalController.openDirectoryInExplorer(path))
+                        root.toastRequested("无法打开目录：" + path, true)
+                    root.terminalFocusRequested()
+                }
+            }
+        }
+        Rectangle {
+            id: terminalTabsDivider
+            objectName: "terminalTabsDivider"
+            visible: false
+            width: 1
+            height: 16
+            color: _visualPalette.navigationBorder
+        }
+        Loader {
+            id: terminalTabsLoader
+            objectName: "titleBarTerminalTabs"
+            active: root.terminalTabsVisible && root.terminalController !== null && !terminalTitleBar.isVertical
+            visible: active
+            width: root.maxTerminalBarWidth
+            height: Theme.captionActionHeight
+            sourceComponent: TerminalTabBar {
+                controller: root.terminalController
+                showStripControls: true
+                onTerminalFocusRequested: root.terminalFocusRequested()
+                onToastRequested: function(msg, err) { root.toastRequested(msg, err) }
+            }
         }
     }
 

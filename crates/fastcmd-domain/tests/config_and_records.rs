@@ -180,6 +180,40 @@ fn pending_updates_validate_portably_before_use() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
+fn terminal_groups_restore_explicit_and_legacy_persistence() -> Result<(), Box<dyn Error>> {
+    assert!(TerminalGroupSpec::default().persistent);
+    assert!(from_value::<TerminalGroupSpec>(json!({}))?.persistent);
+    for (mut group, persistent) in [
+        (json!({"title":"", "color":"slate"}), false),
+        (
+            json!({"title":"", "color":"slate", "persistent":true}),
+            true,
+        ),
+        (json!({"title":"Working", "color":"slate"}), true),
+        (json!({"title":"", "color":"blue"}), true),
+        (
+            json!({"title":"Working", "color":"blue", "persistent":false}),
+            false,
+        ),
+        (
+            json!({"title":"", "color":"slate", "persistent":"true"}),
+            false,
+        ),
+    ] {
+        group["tabs"] = json!([{"title":"Shell", "directory":"/work", "active":true}]);
+        let config = AppConfigSchema::from_json_value(json!({
+            "schema_version":2,
+            "terminal":{"open_groups":[group]}
+        }))?;
+        assert_eq!(config.terminal.open_groups.len(), 1);
+        assert_eq!(config.terminal.open_groups[0].persistent, persistent);
+        assert_eq!(config.terminal.open_groups[0].tabs.len(), 1);
+        assert_eq!(from_value::<AppConfigSchema>(to_value(&config)?)?, config);
+    }
+    Ok(())
+}
+
+#[test]
 fn terminal_titles_count_characters_and_invalid_directories_are_rejected(
 ) -> Result<(), Box<dyn Error>> {
     let group: TerminalGroupSpec = from_value(json!({

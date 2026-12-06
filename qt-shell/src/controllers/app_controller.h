@@ -43,7 +43,7 @@ public:
     QString section() const { return m_section; }
     QString sectionTitle() const;
     QVariantMap selectedTool() const { return toolData(m_selected); }
-    QString consoleText() const { return consoleFor(QString()); }
+    QString consoleText() const { return m_selected.isEmpty() ? QString() : consoleFor(m_selected); }
     bool running() const { return runningFor(m_selected); }
     QString statusText() const { return statusFor(m_selected); }
     QString pythonEnvironmentDirectory() const;
@@ -76,7 +76,8 @@ public:
     Q_INVOKABLE bool moveToolRelative(const QString &id, const QString &anchor, bool after);
     Q_INVOKABLE bool runSelected(const QVariantMap &values) { return runTool(m_selected, values); }
     Q_INVOKABLE void stopExecution() { stopTool(m_selected); }
-    Q_INVOKABLE void clearConsole() { clearToolConsole(QString()); }
+    Q_INVOKABLE void clearConsole() { if (!m_selected.isEmpty()) clearToolConsole(m_selected); }
+    Q_INVOKABLE bool copyTextToClipboard(const QString &text) const;
     Q_INVOKABLE void appendConsoleMessage(const QString &text);
     Q_INVOKABLE void updateScrcpyGeometry(int x, int y, int width, int height, bool visible);
     Q_INVOKABLE bool saveSelected(const QString &title, const QString &description, const QString &kind,
@@ -147,6 +148,7 @@ private:
     void refreshModel();
     void reloadToolData(bool resetSelection);
     void loadConsole(const QString &id);
+    void appendToolConsoleMessage(const QString &toolId, const QString &text);
     void applyConsoleDelta(const QJsonObject &delta);
     void appendLine(Console &console, const QString &line, bool fromRust = true);
     void selectionChanged();
@@ -205,6 +207,7 @@ public:
     QObject *scrcpyDisplays() const { return m_backend->scrcpyDisplays(); }
     Q_INVOKABLE bool runSelected(const QVariantMap &values) { return m_backend->runTool(m_id, values); }
     Q_INVOKABLE void stopExecution() { m_backend->stopTool(m_id); }
+    Q_INVOKABLE bool copyTextToClipboard(const QString &text) const { return m_backend->copyTextToClipboard(text); }
     Q_INVOKABLE void clearConsole() { m_backend->clearToolConsole(m_id); }
     Q_INVOKABLE bool setParameterDefault(const QString &id,const QString &value) { return m_backend->updateDefault(m_id,id,value); }
     Q_INVOKABLE bool saveParameterDefaults(const QVariantMap &values) { return m_backend->saveDefaults(m_id,values); }

@@ -19,6 +19,22 @@ Rectangle {
     required property var displayedTool
     property var missingParameterIds: []
     onDisplayedToolChanged: missingParameterIds = []
+    readonly property string displayedToolId: displayedTool.id || ""
+    onDisplayedToolIdChanged: {
+        consoleMaximized = false
+        runStartedAtMs = 0
+        lastRunDurationText = ""
+    }
+    property bool consoleMaximized: false
+    property real consoleMaximizeProgress: consoleMaximized ? 1 : 0
+    Behavior on consoleMaximizeProgress {
+        enabled: root.splitConsole
+        NumberAnimation {
+            objectName: "customConsoleMaximizeAnimation"
+            duration: Theme.motionStandard
+            easing.type: Easing.InOutCubic
+        }
+    }
     property bool splitConsole: false
     property bool consoleExpanded: decadeCardLayout ? controller.running : !splitConsole || controller.running
     property real consoleReveal: consoleExpanded ? 1 : 0
@@ -32,8 +48,17 @@ Rectangle {
     }
     property real consoleHeightRatio: 0.4
     readonly property real separatorHeight: splitConsole ? Theme.space12 : Theme.space8
+    property double runStartedAtMs: 0
+    property string lastRunDurationText: ""
     readonly property bool executionRunning: !!controller.running
     onExecutionRunningChanged: {
+        if (executionRunning) {
+            runStartedAtMs = Date.now()
+        } else if (runStartedAtMs > 0) {
+            const secs = Math.max(0.01, (Date.now() - runStartedAtMs) / 1000)
+            lastRunDurationText = secs.toFixed(2) + "s"
+            runStartedAtMs = 0
+        }
         if ((splitConsole || decadeCardLayout) && executionRunning)
             consoleExpanded = true
     }
@@ -142,7 +167,9 @@ Rectangle {
         id: formPanel
         objectName: "customParameterPanel"
         width: parent.width
-        height: Math.max(0, consolePanel.y - root.separatorHeight)
+        height: Math.max(0, consolePanel.y - consoleSeparator.height)
+        opacity: root.splitConsole ? 1 - root.consoleMaximizeProgress : 1
+        enabled: !root.splitConsole || !root.consoleMaximized
         radius: Theme.radiusMedium
         color: !_visualPalette.glassMode && root.splitConsole ? _visualPalette.surfaceContainerLow : "transparent"
         GlassSurface {
@@ -172,7 +199,7 @@ Rectangle {
                 Rectangle {
                     Layout.preferredWidth: root.compactLayout ? 32 : 46
                     Layout.preferredHeight: root.compactLayout ? 32 : 46
-                    Layout.alignment: Qt.AlignTop
+                    Layout.alignment: root.splitConsole ? Qt.AlignVCenter : Qt.AlignTop
                     radius: Theme.radiusMedium
                     color: root.kindBackground()
                     MaterialIcon {
@@ -188,18 +215,45 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: Theme.space4
-                    Text {
+                    Row {
                         Layout.fillWidth: true
-                        text: root.displayedTool.title || "请选择脚本"
-                        color: _visualPalette.textPrimary
-                        font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTitleSize
-                            : root.compactLayout ? Theme.fontSectionTitle : Theme.fontDetailTitle
-                        font.weight: Font.Bold
-                        elide: Text.ElideRight
+                        Layout.preferredWidth: 0
+                        Layout.minimumWidth: 0
+                        spacing: Theme.space8
+                        Text {
+                            width: Math.max(0, Math.min(implicitWidth, parent.width
+                                - (inlineKindBadge.visible ? inlineKindBadge.width + parent.spacing : 0)))
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.displayedTool.title || "请选择脚本"
+                            color: _visualPalette.textPrimary
+                            font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTitleSize
+                                : root.compactLayout ? Theme.fontSectionTitle : Theme.fontDetailTitle
+                            font.weight: Font.Bold
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            id: inlineKindBadge
+                            objectName: root.splitConsole ? "customScriptKindBadge" : ""
+                            visible: root.splitConsole && root.kindLabel().length > 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            implicitWidth: badgeText.implicitWidth + 16
+                            implicitHeight: 22
+                            radius: height / 2
+                            color: root.kindBackground()
+                            Text {
+                                id: badgeText
+                                anchors.centerIn: parent
+                                text: root.kindLabel()
+                                color: root.kindColor()
+                                font.pixelSize: Theme.fontSmall
+                            }
+                        }
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: root.displayedTool.description || "选择脚本以查看参数、运行状态和输出"
+                        objectName: "customScriptDescription"
+                        text: root.displayedTool.id ? (root.displayedTool.description || "").trim() : "选择脚本以查看参数、运行状态和输出"
+                        visible: text.length > 0
                         color: _visualPalette.textSecondary
                         font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTextSize
                             : root.compactLayout ? Theme.fontSupporting : Theme.fontBody
@@ -210,8 +264,8 @@ Rectangle {
                 }
 
                 Rectangle {
-                    objectName: "customScriptKindBadge"
-                    visible: root.kindLabel().length > 0
+                    objectName: root.splitConsole ? "" : "customScriptKindBadge"
+                    visible: !root.splitConsole && root.kindLabel().length > 0
                     implicitWidth: root.compactLayout ? 76 : 98
                     implicitHeight: 22
                     Layout.alignment: Qt.AlignTop
@@ -224,6 +278,34 @@ Rectangle {
                         color: root.kindColor()
                         font.pixelSize: Theme.fontSmall
                     }
+                }
+                PrimaryButton {
+                    objectName: "customHeaderPythonCheckButton"
+                    visible: root.splitConsole && !!root.displayedTool.executor
+                        && root.displayedTool.executor.kind === "python"
+                        && typeof root.controller.checkSelectedPythonDependencies === "function"
+                    enabled: !root.controller.running && !root.controller.pythonDoctorChecking && !root.controller.pythonRuntimeBusy
+                    text: "检查依赖"
+                    iconName: "fact_check"
+                    tonal: true
+                    implicitHeight: Theme.controlHeightSmall
+                    labelFontSize: Theme.fontSupporting
+                    glyphSize: 18
+                    compact: root.width < 520
+                    onClicked: root.controller.checkSelectedPythonDependencies()
+                }
+                PrimaryButton {
+                    objectName: "customHeaderRunButton"
+                    visible: root.splitConsole
+                    enabled: !!root.displayedTool.id
+                    text: root.controller.running ? "停止运行" : "运行脚本"
+                    iconName: root.controller.running ? "stop" : "play_arrow"
+                    dangerStyle: root.controller.running
+                    implicitHeight: Theme.controlHeightSmall
+                    labelFontSize: Theme.fontSupporting
+                    glyphSize: 18
+                    compact: root.width < 380
+                    onClicked: root.runSelectedTool()
                 }
             }
             Rectangle {
@@ -244,7 +326,7 @@ Rectangle {
             anchors.top: header.bottom
             anchors.topMargin: header.visible ? (root.compactLayout ? Theme.space8 : Theme.space12) : 0
             width: parent.width - root.panelPadding * 2
-            height: Math.max(0, actionArea.y - y - Theme.space8)
+            height: Math.max(0, actionArea.y - y - (root.actionsInTitleBar ? (root.splitConsole ? 0 : root.panelPadding) : Theme.space8))
             clip: true
             contentWidth: width
             contentHeight: parameterColumn.height
@@ -257,10 +339,77 @@ Rectangle {
                 width: parameterArea.width
                 spacing: Theme.space8
 
+                RowLayout {
+                    id: paramSectionHeader
+                    objectName: "customParameterSectionHeader"
+                    width: parent.width
+                    visible: root.splitConsole && (root.displayedTool.parameters || []).length > 0
+                    height: visible ? 28 : 0
+                    Text {
+                        text: "运行参数"
+                        font.pixelSize: Theme.fontCaption
+                        font.weight: Font.DemiBold
+                        color: _visualPalette.textPrimary
+                    }
+                    Rectangle {
+                        implicitWidth: countText.implicitWidth + 12
+                        implicitHeight: countText.implicitHeight + 4
+                        radius: height / 2
+                        color: _visualPalette.surfaceContainerHigh
+                        Text {
+                            id: countText
+                            anchors.centerIn: parent
+                            text: (root.displayedTool.parameters || []).length
+                            color: _visualPalette.textSecondary
+                            font.pixelSize: Theme.fontSmall
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    PrimaryButton {
+                        objectName: "customParameterResetButton"
+                        visible: parameterForm.hasDirtyParameters && !root.controller.running
+                        text: "恢复默认"
+                        iconName: ""
+                        implicitHeight: 26
+                        radius: Theme.radiusTiny
+                        labelFontSize: Theme.fontSmall
+                        tonal: true
+                        onClicked: parameterForm.resetToDefaults()
+                    }
+                    Text {
+                        text: "Enter 运行"
+                        color: _visualPalette.textSecondary
+                        font.pixelSize: Theme.fontSmall
+                    }
+                }
+                Rectangle {
+                    id: paramEmptyState
+                    objectName: "customParameterEmptyState"
+                    width: parent.width
+                    visible: root.splitConsole && !!root.displayedTool.id
+                        && (root.displayedTool.parameters || []).length === 0 && !inlineDeviceSelector.visible
+                    height: visible ? Theme.inputHeight : 0
+                    radius: Theme.radiusSmall
+                    color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
+                    border.width: _visualPalette.glassMode ? 0 : 1
+                    border.color: _visualPalette.outlineVariant
+                    Text {
+                        anchors.fill: parent
+                        anchors.margins: Theme.space8
+                        anchors.leftMargin: Theme.space12
+                        anchors.rightMargin: Theme.space12
+                        verticalAlignment: Text.AlignVCenter
+                        text: "该脚本无需配置运行参数，可直接点击右上角「运行脚本」执行。"
+                        color: _visualPalette.textSecondary
+                        font.pixelSize: Theme.fontCaption
+                        elide: Text.ElideRight
+                    }
+                }
                 ParameterForm {
                     id: parameterForm
                     objectName: "customParameterForm"
                     width: parent.width
+                    visible: parameters.length > 0
                     parameters: root.displayedTool.parameters || []
                     controller: root.controller
                     parameterValues: root.parameterValues
@@ -273,6 +422,7 @@ Rectangle {
                         root.parameterValues[parameterId] = parameterForm.parameterValues[parameterId]
                         root.missingParameterIds = root.missingParameterIds.filter(id => id !== parameterId)
                     }
+                    onParametersReset: root.missingParameterIds = []
                     onDefaultSaved: (parameterId, ok) => root.toastRequested(
                         ok ? "已设为默认值" : "保存默认值失败", !ok)
                     onSubmitRequested: {
@@ -282,6 +432,7 @@ Rectangle {
                 }
 
                 DeviceSelector {
+                    id: inlineDeviceSelector
                     width: parent.width
                     visible: !!root.displayedTool.uses_android_device && !root.deviceInTitleBar
                     controller: root.androidBackend
@@ -292,6 +443,19 @@ Rectangle {
             }
         }
 
+        Rectangle {
+            anchors.left: parameterArea.left
+            anchors.right: parameterArea.right
+            anchors.bottom: parameterArea.bottom
+            height: 22
+            visible: root.splitConsole && !_visualPalette.glassMode
+                && parameterArea.contentHeight > parameterArea.height + 4
+                && parameterArea.contentY + parameterArea.height < parameterArea.contentHeight - 4
+            gradient: Gradient {
+                GradientStop { position: 0; color: "transparent" }
+                GradientStop { position: 1; color: _visualPalette.surfaceContainerLow }
+            }
+        }
         Item {
             id: actionArea
             objectName: "customActionArea"
@@ -315,7 +479,7 @@ Rectangle {
                 readonly property real halfButtonWidth: (width - spacing) / 2
 
                 PrimaryButton {
-                    visible: root.allowManagement && root.displayedTool.executor
+                    visible: root.allowManagement && !!root.displayedTool.executor
                         && root.displayedTool.executor.kind === "python"
                         && typeof root.controller.checkSelectedPythonDependencies === "function"
                     enabled: visible && !root.controller.running && !root.controller.pythonDoctorChecking
@@ -409,15 +573,17 @@ Rectangle {
     Item {
         id: consoleSeparator
         objectName: "customConsoleSeparator"
-        visible: root.splitConsole
+        visible: root.splitConsole && root.consoleMaximizeProgress < 0.99
         width: parent.width
         y: formPanel.height
-        height: root.separatorHeight
+        height: root.splitConsole ? root.separatorHeight * (1 - root.consoleMaximizeProgress) : root.separatorHeight
+        opacity: 1 - root.consoleMaximizeProgress
 
         Rectangle {
             anchors.centerIn: parent
-            width: 40
-            height: 3
+            width: separatorMouse.containsMouse || separatorMouse.pressed ? 64 : 40
+            height: separatorMouse.containsMouse || separatorMouse.pressed ? 4 : 3
+            Behavior on width { NumberAnimation { duration: Theme.motionStandard } }
             radius: height / 2
             color: separatorMouse.containsMouse || separatorMouse.pressed
                 ? _visualPalette.primary : _visualPalette.outline
@@ -427,23 +593,76 @@ Rectangle {
             id: separatorMouse
             objectName: "customConsoleResizeHandle"
             anchors.fill: parent
-            enabled: root.consoleExpanded && root.consoleReveal === 1
+            enabled: !root.consoleMaximized && root.consoleMaximizeProgress === 0
+                && root.consoleExpanded && root.consoleReveal === 1
             hoverEnabled: true
             cursorShape: Qt.SizeVerCursor
             property real startY: 0
             property real startHeight: 0
+            property real dragOvershoot: 0
+            property bool dragSnapped: false
             onPressed: function(mouse) {
+                dragOvershoot = 0
+                dragSnapped = false
                 startY = mapToItem(root, mouse.x, mouse.y).y
                 startHeight = consolePanel.height
             }
+            onReleased: {
+                dragOvershoot = 0
+                dragSnapped = false
+            }
+            onCanceled: {
+                dragOvershoot = 0
+                dragSnapped = false
+            }
             onPositionChanged: function(mouse) {
-                if (!pressed)
+                if (!pressed || dragSnapped)
                     return
                 const delta = startY - mapToItem(root, mouse.x, mouse.y).y
-                const requested = Math.max(consolePanel.minimumSplitHeight,
-                    Math.min(consolePanel.maximumSplitHeight, startHeight + delta))
-                root.consoleHeightRatio = requested / Math.max(1, root.height)
+                const requested = startHeight + delta
+                const overshoot = Math.max(0, requested - consolePanel.maximumSplitHeight)
+                if (overshoot > 48) {
+                    dragSnapped = true
+                    dragOvershoot = 0
+                    root.consoleMaximized = true
+                    root.consoleExpanded = true
+                    root.toastRequested("已磁吸切换为「控制台最大化」，点击「还原」恢复分栏", false)
+                    return
+                }
+                dragOvershoot = overshoot
+                root.consoleHeightRatio = Math.max(consolePanel.minimumSplitHeight,
+                    Math.min(consolePanel.maximumSplitHeight, requested)) / Math.max(1, root.height)
             }
+        }
+    }
+
+    Rectangle {
+        id: dragHintPill
+        objectName: "customConsoleDragHintPill"
+        z: 50
+        anchors.horizontalCenter: consoleSeparator.horizontalCenter
+        y: Math.max(Theme.space8, consoleSeparator.y - height - Theme.space8)
+        opacity: root.splitConsole && separatorMouse.pressed && separatorMouse.dragOvershoot > 2 ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
+        width: Math.min(root.width - Theme.space24, dragHintText.implicitWidth + Theme.space20)
+        height: dragHintText.implicitHeight + Theme.space12
+        radius: Theme.radiusSmall
+        color: _visualPalette.popupSurface
+        border.width: 1
+        border.color: _visualPalette.primary
+        Text {
+            id: dragHintText
+            objectName: "customConsoleDragHintText"
+            anchors.centerIn: parent
+            width: parent.width - Theme.space16
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            font.pixelSize: Theme.fontCaption
+            color: _visualPalette.textPrimary
+            text: separatorMouse.dragOvershoot > 26
+                ? "继续上拖将磁吸最大化控制台（不裁剪参数）"
+                : "已达防裁剪下限 · 完整保留第 1 个参数"
         }
     }
 
@@ -452,9 +671,14 @@ Rectangle {
         objectName: "customConsolePanel"
         x: root.splitConsole ? 0 : root.panelPadding
         width: parent.width - x * 2
+        readonly property real minimumSplitFormHeight: (header.visible ? header.height : 0)
+            + (header.visible ? (root.compactLayout ? Theme.space8 : Theme.space12) : 0)
+            + (root.actionsInTitleBar ? root.panelPadding : actionArea.height + root.panelPadding + Theme.space8)
+            + (paramSectionHeader.visible ? paramSectionHeader.height + parameterColumn.spacing : 0)
+            + ((root.displayedTool.parameters || []).length > 0 ? Math.max(Theme.inputHeight, parameterForm.firstItemHeight)
+                : inlineDeviceSelector.visible ? inlineDeviceSelector.height : paramEmptyState.visible ? paramEmptyState.height : 0)
         readonly property real maximumSplitHeight: Math.max(Theme.consoleHeaderHeight,
-            root.height - header.height - actionArea.height
-            - root.panelPadding * 2 - Theme.inputHeight - root.separatorHeight)
+            root.height - minimumSplitFormHeight - root.separatorHeight)
         readonly property real minimumSplitHeight: Math.min(140, maximumSplitHeight)
         readonly property real formReservedHeight: Math.max(root.minimumFormReservedHeight,
             parameterArea.y + Math.min(parameterColumn.height, Theme.detailFormMaximumVisibleHeight)
@@ -467,11 +691,12 @@ Rectangle {
                            Math.max(Theme.consoleHeaderHeight, root.height - parameterArea.y
                                - actionArea.height - root.panelPadding * 2)),
                            root.height - formReservedHeight))
-        height: Theme.consoleHeaderHeight
+        readonly property real normalHeight: Theme.consoleHeaderHeight
             + (expandedHeight - Theme.consoleHeaderHeight) * root.consoleReveal
+        height: root.splitConsole ? normalHeight + (root.height - normalHeight) * root.consoleMaximizeProgress : normalHeight
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.splitConsole ? 0 : root.panelPadding
-        radius: Theme.radiusSmall
+        radius: root.splitConsole ? Theme.radiusMedium : Theme.radiusSmall
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
@@ -492,11 +717,14 @@ Rectangle {
         onHeightChanged: Qt.callLater(scrollConsoleToBottom)
 
         Rectangle {
+            id: consoleHeader
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             height: Theme.consoleHeaderHeight
-            radius: Theme.radiusSmall
+            radius: root.splitConsole ? Theme.radiusMedium : Theme.radiusSmall
+            bottomLeftRadius: root.splitConsole ? 0 : radius
+            bottomRightRadius: root.splitConsole ? 0 : radius
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleHeaderBackground
             GlassSurface {
                 anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
@@ -534,55 +762,62 @@ Rectangle {
                 }
                 Text {
                     visible: !root.decadeCardLayout && root.showConsoleStatusText
+                    Layout.maximumWidth: root.splitConsole ? (root.compactConsoleActions ? 74 : 140) : implicitWidth
+                    elide: Text.ElideRight
                     text: root.controller.statusText
                     color: root.consoleStatusColor
                     font.pixelSize: Theme.fontCaption
                 }
-                Item { Layout.fillWidth: true }
-                PrimaryButton {
-                    objectName: "customConsoleRunButton"
-                    showHoverTips: !root.decadeCardLayout && compact
-                    visible: root.splitConsole
-                    enabled: !!root.displayedTool.id
-                    implicitWidth: root.compactConsoleActions ? 30 : 90
-                    implicitHeight: 30
-                    radius: Theme.radiusTiny
-                    text: root.controller.running ? "停止运行" : "运行脚本"
-                    iconName: root.controller.running ? "stop" : "play_arrow"
-                    compact: root.compactConsoleActions
-                    Accessible.name: text
-                    tonal: true
-                    color: hovered ? _visualPalette.consoleBackground : "transparent"
-                    border.width: 0
-                    foregroundColor: root.controller.running ? _visualPalette.consoleError : _visualPalette.success
-                    labelFontSize: 12
-                    labelFontWeight: Font.Normal
-                    glyphSize: 16
-                    contentSpacing: 4
-                    onClicked: root.runSelectedTool()
+                Rectangle {
+                    implicitWidth: lineCountText.implicitWidth + 10
+                    implicitHeight: lineCountText.implicitHeight + 4
+                    radius: height / 2
+                    color: Qt.alpha(_visualPalette.consoleMuted, 0.12)
+                    objectName: "customConsoleLineCount"
+                    readonly property int consoleLineCount: consoleText.consoleLineCount
+                    visible: !root.decadeCardLayout && !root.compactConsoleActions && consoleLineCount > 0
+                    property alias text: lineCountText.text
+                    Text {
+                        id: lineCountText
+                        anchors.centerIn: parent
+                        text: parent.consoleLineCount + " 行"
+                            + (root.lastRunDurationText.length > 0 ? " · " + root.lastRunDurationText : "")
+                        color: _visualPalette.consoleMuted
+                        font.pixelSize: Theme.fontSmall
+                    }
                 }
+                Item { Layout.fillWidth: true }
                 PrimaryButton {
                     objectName: "customConsoleCopyButton"
                     showHoverTips: !root.decadeCardLayout && compact
                     visible: !root.decadeCardLayout
-                    implicitWidth: root.compactConsoleActions ? 30 : 82
+                    implicitWidth: root.compactConsoleActions ? 30 : 62
                     implicitHeight: 30
                     radius: Theme.radiusTiny
-                    text: "复制输出"
+                    text: "复制"
+                    enabled: consoleText.text.length > 0
+                    disabledOpacity: 0.55
                     iconName: "content_copy"
                     compact: root.compactConsoleActions
                     Accessible.name: "复制控制台输出"
                     tonal: true
-                    color: "transparent"
+                    color: hovered ? _visualPalette.consoleBackground : "transparent"
                     border.width: 0
                     foregroundColor: hovered ? _visualPalette.consoleText : _visualPalette.consoleMuted
                     labelFontSize: 12
                     labelFontWeight: Font.Normal
-                    glyphSize: 15
+                    glyphSize: 16
                     contentSpacing: 4
-                    onClicked: { consoleText.selectAll(); consoleText.copy(); consoleText.deselect() }
+                    onClicked: {
+                        if (typeof root.controller.copyTextToClipboard === "function") {
+                            if (!root.controller.copyTextToClipboard(consoleText.text))
+                                return
+                        } else {
+                            consoleText.selectAll(); consoleText.copy(); consoleText.deselect()
+                        }
+                        root.toastRequested("已复制控制台输出", false)
+                    }
                 }
-                Item { visible: !root.compactConsoleActions; Layout.preferredWidth: 8 }
                 PrimaryButton {
                     objectName: "customConsoleClearButton"
                     showHoverTips: !root.decadeCardLayout && compact
@@ -591,18 +826,58 @@ Rectangle {
                     implicitHeight: 30
                     radius: Theme.radiusTiny
                     text: "清空"
+                    enabled: consoleText.text.length > 0
+                    disabledOpacity: 0.55
                     iconName: root.decadeCardLayout ? "delete_outline" : "delete_sweep"
                     compact: root.compactConsoleActions
                     Accessible.name: "清空控制台输出"
                     tonal: true
-                    color: "transparent"
+                    color: hovered ? _visualPalette.consoleBackground : "transparent"
                     border.width: 0
                     foregroundColor: hovered ? _visualPalette.consoleText : _visualPalette.consoleMuted
                     labelFontSize: 12
                     labelFontWeight: Font.Normal
-                    glyphSize: 15
+                    glyphSize: 16
                     contentSpacing: 4
-                    onClicked: root.controller.clearConsole()
+                    onClicked: {
+                        root.controller.clearConsole()
+                        root.lastRunDurationText = ""
+                    }
+                }
+                Rectangle {
+                    visible: root.splitConsole
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 16
+                    color: _visualPalette.consoleBorder
+                }
+                PrimaryButton {
+                    objectName: "customConsoleMaximizeButton"
+                    showHoverTips: !root.decadeCardLayout && compact
+                    visible: root.splitConsole
+                    implicitWidth: root.compactConsoleActions ? 30 : 76
+                    implicitHeight: 30
+                    radius: Theme.radiusTiny
+                    text: root.consoleMaximized ? "还原" : "最大化"
+                    iconName: root.consoleMaximized ? "fullscreen_exit" : "fullscreen"
+                    compact: root.compactConsoleActions
+                    Accessible.name: root.consoleMaximized ? "还原控制台输出" : "最大化控制台输出"
+                    tonal: true
+                    color: hovered ? _visualPalette.consoleBackground : "transparent"
+                    foregroundColor: _visualPalette.consoleText
+                    border.width: 0
+                    labelFontSize: 12
+                    labelFontWeight: Font.Normal
+                    glyphSize: 16
+                    contentSpacing: 4
+                    onClicked: {
+                        root.consoleMaximized = !root.consoleMaximized
+                        if (root.consoleMaximized) {
+                            root.consoleExpanded = true
+                            root.toastRequested("已最大化控制台，点击「还原」恢复分栏", false)
+                        } else {
+                            root.toastRequested("已还原脚本详情分栏", false)
+                        }
+                    }
                 }
                 PrimaryButton {
                     objectName: "customConsoleToggle"
@@ -624,8 +899,18 @@ Rectangle {
                     labelFontWeight: Font.Normal
                     glyphSize: 16
                     contentSpacing: 4
-                    onClicked: root.consoleExpanded = !root.consoleExpanded
+                    onClicked: {
+                        root.consoleMaximized = false
+                        root.consoleExpanded = !root.consoleExpanded
+                    }
                 }
+            }
+            Rectangle {
+                visible: root.splitConsole
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: _visualPalette.consoleBorder
             }
         }
 
@@ -643,9 +928,10 @@ Rectangle {
             opacity: root.consoleReveal
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: root.decadeCardLayout ? Theme.consoleHeaderHeight + Theme.space8 : 51
-            anchors.bottom: footer.top
+            anchors.top: consoleHeader.bottom
+            anchors.topMargin: Theme.space8
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.space12
             anchors.leftMargin: Theme.space12
             anchors.rightMargin: Theme.space12
             clip: true
@@ -660,13 +946,36 @@ Rectangle {
                 // every batch resets layout and the viewport before tail scrolling.
                 property string output: root.controller.consoleText
                 property string renderedOutput: ""
+                property int renderedNewlineCount: 0
+                readonly property int consoleLineCount: renderedNewlineCount
+                    + (renderedOutput.length > 0 && !renderedOutput.endsWith("\n") ? 1 : 0)
+                function countNewlines(value) {
+                    let count = 0
+                    for (let i = value.indexOf("\n"); i >= 0; i = value.indexOf("\n", i + 1))
+                        ++count
+                    return count
+                }
+                property string renderedToolId: ""
+                property string toolId: root.displayedToolId
+                onToolIdChanged: updateOutput()
                 function updateOutput() {
+                    if (toolId !== renderedToolId) {
+                        text = output
+                        renderedNewlineCount = countNewlines(output)
+                        renderedOutput = output
+                        renderedToolId = toolId
+                        return
+                    }
                     if (output === renderedOutput)
                         return
-                    if (output.startsWith(renderedOutput))
-                        insert(length, output.slice(renderedOutput.length))
-                    else
+                    if (output.startsWith(renderedOutput)) {
+                        const appended = output.slice(renderedOutput.length)
+                        insert(length, appended)
+                        renderedNewlineCount += countNewlines(appended)
+                    } else {
                         text = output // Clear or bounded-history truncation.
+                        renderedNewlineCount = countNewlines(output)
+                    }
                     renderedOutput = output
                 }
                 onOutputChanged: updateOutput()
@@ -687,21 +996,32 @@ Rectangle {
             }
         }
 
-        Rectangle {
-            id: footer
-            radius: Theme.radiusSmall
-            visible: !root.decadeCardLayout && consolePanel.height > Theme.consoleHeaderHeight + height
-            opacity: root.consoleReveal
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: root.decadeCardLayout ? 0 : Theme.consoleFooterHeight
-            color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
-            GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 }
-            border.color: _visualPalette.consoleBorder
-            border.width: _visualPalette.glassMode ? 0 : 1
-            Text { anchors.left: parent.left; anchors.leftMargin: 15; anchors.verticalCenter: parent.verticalCenter; text: "脚本输出"; color: _visualPalette.consoleMuted; font.pixelSize: Theme.fontSmall }
-            Text { anchors.right: parent.right; anchors.rightMargin: 15; anchors.verticalCenter: parent.verticalCenter; text: root.controller.statusText; color: _visualPalette.consoleMuted; font.pixelSize: Theme.fontSmall }
+        Column {
+            anchors.centerIn: consoleScroll
+            spacing: Theme.space6
+            visible: root.consoleExpanded && consoleText.text.length === 0 && consoleScroll.height > implicitHeight
+            MaterialIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                icon: "terminal"
+                iconSize: 28
+                color: _visualPalette.consoleMuted
+                opacity: 0.65
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "暂无脚本输出"
+                color: _visualPalette.consoleMuted
+                font.pixelSize: Theme.fontSupporting
+                font.weight: Font.Medium
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.splitConsole && consoleScroll.height > 96
+                text: "点击右上角「运行脚本」或在参数框按 Enter 执行"
+                color: _visualPalette.consoleMuted
+                opacity: 0.78
+                font.pixelSize: Theme.fontSmall
+            }
         }
     }
 

@@ -21,6 +21,33 @@ Column {
     property var displayedParameters: []
     onParametersChanged: if (!savingDefault) displayedParameters = parameters
     Component.onCompleted: displayedParameters = parameters
+    property int valueRevision: 0
+    readonly property real firstItemHeight: {
+        const _deps = displayedParameters
+        return parameterRepeater.count > 0 && parameterRepeater.itemAt(0)
+            ? parameterRepeater.itemAt(0).height : 0
+    }
+    readonly property bool hasDirtyParameters: {
+        const revision = valueRevision
+        return parameters.some(param => {
+            const value = parameterValues[param.id] === undefined ? param.default : parameterValues[param.id]
+            return normalizedValue(param, value) !== normalizedValue(param, param.default)
+        })
+    }
+    function normalizedValue(param, value) {
+        return param.kind === "boolean" ? value === true || String(value).toLowerCase() === "true" : String(value ?? "")
+    }
+    function resetToDefaults() {
+        for (const param of parameters)
+            parameterValues[param.id] = param.default
+        displayedParameters = []
+        displayedParameters = parameters
+        ++valueRevision
+        for (const param of parameters)
+            parameterEdited(param.id)
+        parametersReset()
+    }
+    signal parametersReset()
     signal submitRequested()
     signal parameterEdited(string parameterId)
     signal defaultSaved(string parameterId, bool ok)
@@ -81,9 +108,16 @@ Column {
                     objectName: "customParameterLabelCell_" + parameterItem.modelData.id
                     x: 1
                     y: 1
-                    width: Math.max(0, (parameterRow.width - 2)
-                        * (root.decadeCardLayout ? 0.30 : root.compactLayout ? 0.34 : 0.25))
+                    width: root.decadeCardLayout ? Math.max(0, (parameterRow.width - 2) * 0.30)
+                        : Math.max(108, Math.min(136, (parameterRow.width - 2) * (root.compactLayout ? 0.34 : 0.24)))
                     height: parameterInput.height
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        radius: Theme.radiusTiny
+                        visible: !root.decadeCardLayout
+                        color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
+                    }
                     MouseArea {
                         id: labelPointer
                         anchors.fill: parent
@@ -94,8 +128,8 @@ Column {
                         anchors.fill: undefined
                         anchors.left: parent.left
                         anchors.leftMargin: Theme.space12
-                        anchors.right: requiredLabel.left
-                        anchors.rightMargin: requiredLabel.visible ? Theme.space4 : 0
+                        width: Math.max(0, Math.min(parameterLabelText.implicitWidth,
+                            parent.width - Theme.space12 - Theme.space8 - (requiredLabel.visible ? requiredLabel.width + Theme.space4 : 0)))
                         anchors.verticalCenter: parent.verticalCenter
                         height: parameterLabelText.implicitHeight
                         expansionDirection: Qt.Horizontal
@@ -115,15 +149,23 @@ Column {
                             elide: Text.ElideRight
                         }
                     }
-                    Text {
+                    Rectangle {
                         id: requiredLabel
-                        anchors.right: parent.right
-                        anchors.rightMargin: Theme.space8
+                        x: Theme.space12 + Math.min(parameterLabelText.implicitWidth,
+                            Math.max(0, parent.width - Theme.space12 - Theme.space8 - width - Theme.space4)) + Theme.space4
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !!parameterItem.modelData.required && !root.decadeCardLayout
-                        text: visible ? "必填" : ""
-                        color: parameterRow.isMissing ? _visualPalette.errorColor : _visualPalette.textSecondary
-                        font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTextSize : Theme.fontCaption
+                        width: requiredText.implicitWidth + 8
+                        height: requiredText.implicitHeight + 4
+                        radius: height / 2
+                        color: _visualPalette.errorContainer
+                        Text {
+                            id: requiredText
+                            anchors.centerIn: parent
+                            text: "必填"
+                            color: _visualPalette.errorColor
+                            font.pixelSize: Theme.fontSmall
+                        }
                     }
                 }
 
@@ -137,6 +179,15 @@ Column {
                     color: _visualPalette.outlineVariant
                 }
 
+                Rectangle {
+                    visible: root.inlineLabels && !root.decadeCardLayout
+                    x: parameterInput.x + 1
+                    y: 2
+                    width: Math.max(0, parameterInput.width - 3)
+                    height: Math.max(0, parameterInput.height - 2)
+                    radius: Theme.radiusTiny
+                    color: _visualPalette.glassMode ? "transparent" : _visualPalette.surface
+                }
                 ParameterField {
                     id: parameterInput
                     objectName: "customParameterInput_" + parameterItem.modelData.id
@@ -153,6 +204,7 @@ Column {
                     onSubmitRequested: root.submitRequested()
                     onValueEdited: parameterId => {
                         root.parameterValues[parameterId] = parameterInput.parameterValues[parameterId]
+                        ++root.valueRevision
                         root.parameterEdited(parameterId)
                     }
                     onDefaultSaveStarted: root.savingDefault = true

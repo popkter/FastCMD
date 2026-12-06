@@ -9,6 +9,7 @@ Menu {
     implicitWidth: Theme.menuWidth
     padding: Theme.space8
     overlap: 0
+    delegate: AppMenuItem {}
 
     background: AppPopupSurface {
         cornerRadius: Theme.radiusMedium

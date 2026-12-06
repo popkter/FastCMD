@@ -73,21 +73,32 @@ Loader {
         objectName: "parameterDefaultButton"
         showHoverTips: !root.decadeCardLayout
         enabled: !root.controller.running
-        width: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 30
-        height: width
-        compact: true
+        readonly property real targetWidth: compact
+            ? (root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 30)
+            : Math.max(88, implicitWidth)
+        width: targetWidth
+        Behavior on width {
+            enabled: !root.decadeCardLayout
+            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+        }
+        height: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 28
+        compact: !root.dirty || root.decadeCardLayout
         text: "设为默认值"
         iconName: "save"
-        glyphSize: 19
+        labelFontSize: Theme.fontSmall
+        labelFontWeight: Font.Medium
+        glyphSize: 16
+        contentSpacing: 4
         tonal: true
-        foregroundColor: root.dirty ? _visualPalette.primary : _visualPalette.textSecondary
-        border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
-        border.color: LauncherStyle.decadeCardActionBorder
+        visible: true
+        foregroundColor: root.dirty ? _visualPalette.primaryText : _visualPalette.textSecondary
+        border.width: root.dirty ? 1 : root.decadeCardLayout ? Theme.borderWidthThin : 0
+        border.color: root.dirty ? _visualPalette.primary : LauncherStyle.decadeCardActionBorder
         radius: Theme.radiusSmall
         // Keep the button above the text edit menu's input overlay.
         z: 201
-        color: root.dirty ? _visualPalette.primaryContainer : _visualPalette.runtimeBadge
-        opacity: root.dirty || hovered ? 1.0 : 0.72
+        color: root.dirty ? _visualPalette.primaryContainer : hovered ? _visualPalette.surfaceContainerHigh : "transparent"
+        opacity: root.dirty ? 1.0 : hovered || (root.item && root.item.activeFocus) ? 0.85 : 0.26
     }
 
     sourceComponent: root.parameter.kind === "choice"
@@ -114,8 +125,8 @@ Loader {
             font.pixelSize: Theme.fontBody
             leftPadding: root.contentLeftPadding
             rightPadding: root.decadeCardLayout
-                ? (pathPickerVisible ? LauncherStyle.decadeCardFieldActionSize * 2 + 14 : LauncherStyle.decadeCardFieldActionSize + 12)
-                : pathPickerVisible ? 81 : 45
+                ? textDefaultButton.width + (pathPickerVisible ? pathPickerButton.width + 14 : 12)
+                : textDefaultButton.width + (pathPickerVisible ? 48 : 14)
             validator: root.parameter.kind === "integer" ? integerValidator
                 : root.parameter.kind === "number" ? numberValidator : null
             RegularExpressionValidator {
@@ -139,14 +150,15 @@ Loader {
             AppTextEditMenu { target: parameterTextField }
 
             ParameterDefaultButton {
+                id: textDefaultButton
                 anchors.right: parent.right
-                anchors.rightMargin: parameterTextField.pathPickerVisible
-                    ? (root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize + 12 : 42) : 6
+                anchors.rightMargin: parameterTextField.pathPickerVisible ? pathPickerButton.width + 12 : 6
                 anchors.verticalCenter: parent.verticalCenter
                 onClicked: root.saveDefault(parameterTextField.text)
             }
 
             PrimaryButton {
+                id: pathPickerButton
                 showHoverTips: !root.decadeCardLayout
                 anchors.right: parent.right
                 anchors.rightMargin: 6
@@ -158,7 +170,7 @@ Loader {
                 text: root.parameter.kind === "directory"
                     ? "选择文件夹" : "选择文件"
                 iconName: "folder_open"
-                glyphSize: 19
+                glyphSize: 18
                 tonal: true
                 foregroundColor: _visualPalette.primaryText
                 border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
@@ -196,7 +208,7 @@ Loader {
             color: _visualPalette.textPrimary
             font.pixelSize: Theme.fontBody
             leftPadding: root.contentLeftPadding
-            rightPadding: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize + 12 : 45
+            rightPadding: multilineDefaultButton.width + (root.decadeCardLayout ? 12 : 14)
             wrapMode: TextEdit.Wrap
             background: null
             onTextChanged: root.storeValue(text)
@@ -208,6 +220,7 @@ Loader {
             }
             AppTextEditMenu { target: parameterTextArea }
             ParameterDefaultButton {
+                id: multilineDefaultButton
                 anchors.right: parent.right
                 anchors.rightMargin: 6
                 anchors.top: parent.top

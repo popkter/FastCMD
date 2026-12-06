@@ -1,12 +1,20 @@
 import QtQuick
 import QtTest
+import QtQuick.Layouts
 import "../qml/components"
+import "../qml/theme"
 
 Item {
     id: harness
-    width: 800
+    width: 1200
     height: 400
     property var bar
+
+    // Match the icon font registered by the desktop entry point.
+    FontLoader {
+        id: materialIconFont
+        source: "../../resources/fonts/MaterialIconsRound-Regular.otf"
+    }
 
     QtObject {
         id: controller
@@ -15,6 +23,37 @@ Item {
         property string activeTerminalTabId: "first"
         property bool canCreateTerminalTab: true
         property string closedTabId: ""
+        property string terminalTabLayout: "vertical"
+        property bool terminalSidebarCollapsed: false
+        property int terminalSidebarWidth: 216
+        property string terminalName: "PowerShell 7"
+        property string activeTerminalDirectory: "D:/Code/FastCmd"
+        property string openedDirectory: ""
+        property int openDirectoryCalls: 0
+        property bool openDirectoryResult: true
+        property bool powerShellHistoryListViewEnabled: false
+        property bool running: true
+        signal terminalData(string tabId, string data)
+        signal terminalSnapshotData(string tabId, string data)
+        signal terminalResetRequested(string tabId)
+        signal terminalSessionRemoved(string tabId)
+        function setTerminalTabLayout(layout) { terminalTabLayout = layout }
+        function setTerminalSidebarWidth(width) { terminalSidebarWidth = width }
+        function toggleTerminalSidebar() { terminalSidebarCollapsed = !terminalSidebarCollapsed }
+        function openDirectoryInExplorer(path) {
+            openedDirectory = path
+            ++openDirectoryCalls
+            return openDirectoryResult
+        }
+        function configureTerminalSyntaxColors(colors) {}
+        function ensureStarted() {}
+        function terminalReady() {}
+        function terminalDetached() {}
+        property int createdTabs: 0
+        property string createdInGroup: ""
+        function createTerminalTab() { ++createdTabs; return true }
+        function createTerminalTabInGroup(groupId) { createdInGroup = groupId; return true }
+        function toggleTerminalGroup(groupId) {}
         signal terminalGroupCreatedByDrop(string groupId)
         function closeTerminalTab(tabId) {
             closedTabId = tabId
@@ -28,21 +67,483 @@ Item {
         id: barComponent
         TerminalTabBar {
             width: 780
-            height: vertical ? 380 : 32
+            height: vertical ? 380 : implicitHeight
         }
+    }
+
+    Component {
+        id: consoleComponent
+        DeveloperConsole {
+            width: 780
+            height: 380
+            parentWindow: null
+        }
+    }
+
+    Component {
+        id: menuComponent
+        AppMenu {
+            x: 20
+            y: 40
+            AppMenu {
+                title: "将标签加入分组"
+                AppMenuItem { text: "新建分组" }
+            }
+        }
+    }
+
+    QtObject {
+        id: titleHost
+        property int width: 1200
+        property int titleBarHeight: 32
+        property int captionControlWidth: 47
+        property bool modernCaptionControls: true
+        property bool active: true
+        property int flags: Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint | Qt.WindowCloseButtonHint
+        property int visibility: 2
+        property int minimumWidth: 0
+        property int maximumWidth: 16777215
+        property int minimumHeight: 0
+        property int maximumHeight: 16777215
+        property int captionHovered: -1
+        property int captionPressed: -1
+        property rect titleBarActionsRect
+        property QtObject chromeController: QtObject {
+            signal systemMenuRequested(real x, real y)
+        }
+    }
+
+    Component {
+        id: titleBarComponent
+        WindowTitleBar {
+            width: titleHost.width
+            height: titleHost.titleBarHeight
+            hostWindow: titleHost
+            terminalController: controller
+            terminalTabsVisible: true
+        }
+    }
+
+    SignalSpy {
+        id: terminalFocusSpy
+        target: harness.bar || null
+        signalName: "terminalFocusRequested"
+    }
+
+    Component {
+        id: toastSpyComponent
+        SignalSpy { signalName: "toastRequested" }
     }
 
     TestCase {
         name: "TerminalTabClose"
         when: windowShown
+        function initTestCase() {
+            tryCompare(materialIconFont, "status", FontLoader.Ready)
+        }
+        function cleanup() {
+            ThemeConfig.resetToDefault(false)
+        }
         function init() {
+            failOnWarning(/Binding loop/)
+            titleHost.width = 1200
             controller.closedTabId = ""
+            controller.createdTabs = 0
+            controller.createdInGroup = ""
+            controller.canCreateTerminalTab = true
+            controller.activeTerminalDirectory = "D:/Code/FastCmd"
+            controller.openedDirectory = ""
+            controller.openDirectoryCalls = 0
+            controller.openDirectoryResult = true
+            controller.terminalTabGroups = []
+            controller.terminalTabLayout = "vertical"
+            controller.terminalSidebarCollapsed = false
+            controller.terminalSidebarWidth = 216
             controller.activeTerminalTabId = "first"
             controller.terminalTabs = [
                 { tabId: "first", title: "First", active: true, groupId: "" },
                 { tabId: "second", title: "Second", active: false, groupId: "" }
             ]
             harness.bar = createTemporaryObject(barComponent, harness, { controller: controller })
+            terminalFocusSpy.clear()
+        }
+        function test_nestedSubmenuTheme_data() {
+            return [
+                { tag: "light", theme: "material3", dark: false },
+                { tag: "dark", theme: "material3", dark: true },
+                { tag: "glass-light", theme: "glass", dark: false },
+                { tag: "glass-dark", theme: "glass", dark: true }
+            ]
+        }
+        function test_nestedSubmenuTheme(data) {
+            bar.visible = false
+            let config = ThemeConfig.defaultConfig
+            if (data.theme === "glass") {
+                const xhr = new XMLHttpRequest()
+                xhr.open("GET", Qt.resolvedUrl("../qml/theme/configs/glass.json"), false)
+                xhr.send()
+                verify(xhr.status === 200 || xhr.status === 0)
+                config = JSON.parse(xhr.responseText)
+            }
+            verify(ThemeConfig.applyTheme(data.theme, data.dark, config))
+            const menu = createTemporaryObject(menuComponent, harness)
+            verify(menu)
+            menu.open()
+            tryCompare(menu, "opened", true)
+            const item = menu.itemAt(0)
+            verify(item instanceof AppMenuItem)
+            compare(item.subMenu, menu.menuAt(0))
+            menu.currentIndex = 0
+            tryCompare(item, "highlighted", true)
+            compare(item.background.color, item._visualPalette.popupHover)
+            compare(item.background.radius, Theme.radiusSmall)
+            verify(item.arrow.visible)
+            compare(item.arrow.icon, "chevron_right")
+            compare(item.rightPadding, Theme.space32)
+            verify(item.contentItem.x + item.contentItem.width <= item.arrow.x)
+            menu.close()
+        }
+        function test_titleBarLayoutActions_data() {
+            return [
+                { tag: "horizontal-wide", layout: "horizontal", width: 1200, compact: true },
+                { tag: "horizontal-narrow", layout: "horizontal", width: 800, compact: true },
+                { tag: "vertical-wide", layout: "vertical", width: 1200, compact: false },
+                { tag: "vertical-narrow", layout: "vertical", width: 800, compact: true }
+            ]
+        }
+        function test_titleBarLayoutActions(data) {
+            bar.visible = false
+            controller.terminalTabLayout = data.layout
+            titleHost.width = data.width
+            const titleBar = createTemporaryObject(titleBarComponent, harness)
+            verify(titleBar)
+            waitForRendering(titleBar)
+            const actions = findChild(titleBar, "titleBarTerminalActions")
+            const actionButtons = findChild(titleBar, "terminalActionButtons")
+            const loader = findChild(titleBar, "titleBarTerminalTabs")
+            const divider = findChild(titleBar, "terminalTabsDivider")
+            verify(actions && actionButtons && loader && divider)
+            compare(actions.x, titleHost.titleBarHeight)
+            compare(actions.height, 28)
+            compare(actionButtons.visible, data.layout === "vertical")
+            compare(loader.visible, data.layout === "horizontal")
+            compare(divider.visible, false)
+            const names = ["titleBarToggleTerminalSidebar", "titleBarNewTerminal",
+                "titleBarSwitchTerminalLayout", "titleBarOpenTerminalExplorer"]
+            const labels = ["收起侧栏", "新建终端", "水平标签", "打开目录"]
+            for (let i = 0; i < names.length; ++i) {
+                const button = findChild(titleBar, names[i])
+                verify(button)
+                compare(button.visible, data.layout === "vertical")
+                if (data.layout !== "vertical")
+                    continue
+                compare(button.compact, data.compact)
+                compare(button.showHoverTips, data.compact)
+                compare(button.text, labels[i])
+                compare(button.height, 28)
+                compare(button.radius, Theme.radiusSmall)
+                compare(button.horizontalPadding, 8)
+                if (i > 0) {
+                    const previous = findChild(titleBar, names[i - 1])
+                    verify(button.x >= previous.x + previous.width)
+                }
+                if (data.compact)
+                    compare(button.width, 28)
+                else
+                    verify(button.width > 28)
+                const tip = findChild(button, "primaryButtonHoverTip")
+                verify(tip)
+                compare(tip.available, data.compact)
+                compare(tip.text, labels[i])
+            }
+            if (data.layout === "vertical") {
+                compare(titleHost.titleBarActionsRect,
+                    Qt.rect(actions.x, actions.y, actionButtons.width, actions.height))
+                const switchButton = findChild(titleBar, "titleBarSwitchTerminalLayout")
+                const horizontalBar = findChild(switchButton, "layoutIconHorizontalBar")
+                verify(horizontalBar && horizontalBar.visible)
+                compare(horizontalBar.color, switchButton.contentColor)
+                verify(horizontalBar.width > horizontalBar.height)
+                compare(findChild(switchButton, "layoutIconVerticalBar"), null)
+                mouseClick(switchButton)
+                compare(controller.terminalTabLayout, "horizontal")
+                tryCompare(loader, "visible", true)
+                tryCompare(actionButtons, "visible", false)
+            } else {
+                verify(loader.item)
+                compare(loader.x, 0)
+                compare(loader.width, titleBar.maxTerminalBarWidth)
+                compare(loader.height, 28)
+                compare(loader.item.showStripControls, true)
+                const trailing = findChild(loader.item, "terminalHorizontalTrailingActions")
+                verify(trailing && trailing.visible)
+                compare(titleHost.titleBarActionsRect, Qt.rect(actions.x, actions.y,
+                    Math.min(titleBar.maxTerminalBarWidth, loader.item.interactiveWidth), actions.height))
+                verify(titleHost.titleBarActionsRect.width < loader.width)
+                const toastSpy = createTemporaryObject(toastSpyComponent, harness, { target: titleBar })
+                verify(toastSpy && toastSpy.valid)
+                controller.openDirectoryResult = false
+                mouseClick(findChild(loader.item, "terminalOpenExplorerButton"))
+                compare(controller.openedDirectory, controller.activeTerminalDirectory)
+                compare(toastSpy.count, 1)
+                compare(toastSpy.signalArguments[0][0], "无法打开目录：" + controller.activeTerminalDirectory)
+                compare(toastSpy.signalArguments[0][1], true)
+                mouseClick(findChild(loader.item, "terminalSwitchVerticalButton"))
+                compare(controller.terminalTabLayout, "vertical")
+                tryCompare(actionButtons, "visible", true)
+                tryCompare(loader, "visible", false)
+            }
+        }
+        function test_horizontalTrailingActions_data() {
+            return [
+                { tag: "empty", width: 780, tabCount: 0, overflowing: false },
+                { tag: "normal", width: 780, tabCount: 2, overflowing: false },
+                { tag: "fitted", width: 620, tabCount: 3, overflowing: false },
+                { tag: "narrow", width: 500, tabCount: 2, overflowing: false },
+                { tag: "narrow-overflow", width: 200, tabCount: 2, overflowing: true },
+                { tag: "wide-overflow", width: 780, tabCount: 10, overflowing: true }
+            ]
+        }
+        function test_horizontalTrailingActions(data) {
+            bar.vertical = false
+            bar.width = data.width
+            const tabs = controller.terminalTabs.slice(0, data.tabCount)
+            for (let i = tabs.length; i < data.tabCount; ++i)
+                tabs.push({ tabId: "tab" + i, title: "Shell " + i, groupId: "" })
+            controller.terminalTabs = tabs
+            controller.terminalTabLayout = "horizontal"
+            waitForRendering(bar)
+            const trailing = findChild(bar, "terminalHorizontalTrailingActions")
+            const tabRow = findChild(bar, "terminalTabs")
+            const flick = findChild(bar, "terminalTabFlick")
+            const backward = findChild(bar, "terminalTabsScrollBackward")
+            const forward = findChild(bar, "terminalTabsScrollForward")
+            verify(trailing && tabRow && flick && backward && forward)
+            verify(trailing.visible)
+            compare(trailing.width, 92)
+            compare(trailing.spacing, 4)
+            compare(bar.trailingControlsReservedWidth, 92)
+            compare(bar.tabsOverflowing, data.overflowing)
+            compare(backward.visible, data.overflowing)
+            compare(forward.visible, data.overflowing)
+            compare(trailing.x, data.tabCount === 0 ? 0 : data.overflowing
+                ? bar.width - trailing.width : tabRow.implicitWidth + tabRow.spacing)
+            compare(bar.interactiveWidth, trailing.x + trailing.width)
+            verify(trailing.x + trailing.width <= bar.width)
+            const names = ["terminalTabAddButton", "terminalSwitchVerticalButton", "terminalOpenExplorerButton"]
+            const labels = ["新建终端", "垂直标签", "打开目录"]
+            for (let i = 0; i < names.length; ++i) {
+                const action = findChild(bar, names[i])
+                verify(action && action.visible)
+                compare(action.parent, trailing)
+                compare(action.x, i * 32)
+                compare(action.width, 28)
+                compare(action.height, 28)
+                compare(action.compact, true)
+                compare(action.showHoverTips, true)
+                compare(action.text, labels[i])
+                compare(action.radius, Theme.radiusSmall)
+                const tip = findChild(action, "primaryButtonHoverTip")
+                verify(tip)
+                compare(tip.available, true)
+                compare(tip.text, labels[i])
+            }
+            const button = findChild(bar, "terminalSwitchVerticalButton")
+            compare(button.iconName, "")
+            const layoutBar = findChild(button, "layoutIconVerticalBar")
+            verify(layoutBar && layoutBar.visible)
+            compare(layoutBar.color, button.contentColor)
+            verify(layoutBar.height > layoutBar.width)
+            if (!data.overflowing) {
+                verify(flick.contentWidth <= flick.width + 0.5)
+            } else {
+                verify(flick.contentWidth > flick.width)
+                verify(flick.x + flick.width <= forward.x)
+                verify(forward.x + forward.width <= trailing.x)
+                mouseClick(forward)
+                tryVerify(function() { return flick.contentX > 0 })
+                compare(trailing.x, bar.width - trailing.width)
+            }
+            mouseClick(button)
+            compare(controller.terminalTabLayout, "vertical")
+            compare(terminalFocusSpy.count, 1)
+            bar.vertical = true
+            tryCompare(button, "visible", false)
+        }
+        function test_horizontalOpenDirectory_data() {
+            return [
+                { tag: "fitted", tabCount: 2, success: true },
+                { tag: "overflow", tabCount: 10, success: true },
+                { tag: "failure", tabCount: 2, success: false }
+            ]
+        }
+        function test_horizontalOpenDirectory(data) {
+            const tabs = controller.terminalTabs.slice()
+            for (let i = tabs.length; i < data.tabCount; ++i)
+                tabs.push({ tabId: "tab" + i, title: "Shell " + i, groupId: "" })
+            controller.terminalTabs = tabs
+            controller.openDirectoryResult = data.success
+            const toastSpy = createTemporaryObject(toastSpyComponent, harness, { target: bar })
+            verify(toastSpy && toastSpy.valid)
+            waitForRendering(bar)
+            const button = findChild(bar, "terminalOpenExplorerButton")
+            verify(button && button.enabled && button.visible)
+            mouseClick(button)
+            compare(controller.openDirectoryCalls, 1)
+            compare(controller.openedDirectory, controller.activeTerminalDirectory)
+            compare(terminalFocusSpy.count, 1)
+            compare(toastSpy.count, data.success ? 0 : 1)
+            if (!data.success) {
+                compare(toastSpy.signalArguments[0][0], "无法打开目录：" + controller.activeTerminalDirectory)
+                compare(toastSpy.signalArguments[0][1], true)
+            }
+            controller.activeTerminalDirectory = ""
+            tryCompare(button, "enabled", false)
+            mouseClick(button)
+            compare(controller.openDirectoryCalls, 1)
+        }
+        function test_horizontalWithoutStripControls_data() {
+            return [
+                { tag: "fitted", width: 780, tabCount: 2, overflowing: false },
+                { tag: "overflow", width: 200, tabCount: 2, overflowing: true },
+                { tag: "empty", width: 780, tabCount: 0, overflowing: false }
+            ]
+        }
+        function test_horizontalWithoutStripControls(data) {
+            bar.vertical = false
+            bar.showStripControls = false
+            bar.width = data.width
+            controller.terminalTabLayout = "horizontal"
+            controller.terminalTabs = controller.terminalTabs.slice(0, data.tabCount)
+            waitForRendering(bar)
+            const add = findChild(bar, "terminalTabAddButton")
+            const switchLayout = findChild(bar, "terminalSwitchVerticalButton")
+            const explorer = findChild(bar, "terminalOpenExplorerButton")
+            const trailing = findChild(bar, "terminalHorizontalTrailingActions")
+            const flick = findChild(bar, "terminalTabFlick")
+            verify(add && switchLayout && explorer && trailing && flick)
+            compare(add.visible, false)
+            compare(switchLayout.visible, false)
+            compare(explorer.visible, false)
+            compare(trailing.visible, false)
+            compare(bar.availableTabWidth, bar.width)
+            compare(bar.tabsOverflowing, data.overflowing)
+            // Horizontal contentWidth is the tab row's implicitWidth.
+            compare(bar.interactiveWidth,
+                Math.min(bar.width, bar.tabsOverflowing ? bar.width : flick.contentWidth))
+            if (!bar.tabsOverflowing)
+                compare(flick.width, bar.width)
+        }
+        function test_sidebarCollapseAndReset() {
+            bar.visible = false
+            controller.terminalSidebarCollapsed = false
+            controller.terminalSidebarWidth = 270
+            const consolePage = createTemporaryObject(consoleComponent, harness, { controller: controller })
+            verify(consolePage)
+            const sidebar = findChild(consolePage, "verticalTerminalTabs")
+            const divider = findChild(consolePage, "terminalSidebarDivider")
+            const footer = findChild(sidebar, "terminalVerticalFooter")
+            const flick = findChild(sidebar, "terminalTabFlick")
+            const add = findChild(sidebar, "terminalTabAddButton")
+            verify(sidebar && divider && footer && flick && add)
+            tryCompare(sidebar, "width", 270)
+            compare(add.visible, false)
+            compare(footer.width, 270)
+            compare(flick.width, 258)
+            compare(flick.y, 6)
+            controller.toggleTerminalSidebar()
+            tryCompare(consolePage, "sidebarReveal", 0)
+            tryCompare(sidebar, "visible", false)
+            tryCompare(divider, "visible", false)
+            compare(sidebar.Layout.preferredWidth, 0)
+            controller.toggleTerminalSidebar()
+            tryCompare(consolePage, "sidebarReveal", 1)
+            tryCompare(sidebar, "visible", true)
+            tryCompare(sidebar, "width", 270)
+            mouseDoubleClickSequence(divider, divider.width / 2, divider.height / 2)
+            tryCompare(controller, "terminalSidebarWidth", 216)
+            tryCompare(sidebar, "width", 216)
+            compare(footer.width, 216)
+            compare(flick.width, 204)
+        }
+        function test_sidebarContentKeepsStableWidthDuringCollapse() {
+            bar.visible = false
+            controller.terminalSidebarWidth = 270
+            const consolePage = createTemporaryObject(consoleComponent, harness, { controller: controller })
+            verify(consolePage)
+            const sidebar = findChild(consolePage, "verticalTerminalTabs")
+            const footer = findChild(sidebar, "terminalVerticalFooter")
+            const flick = findChild(sidebar, "terminalTabFlick")
+            const add = findChild(sidebar, "terminalTabAddButton")
+            verify(sidebar && footer && flick && add)
+            tryCompare(sidebar, "width", 270)
+            compare(sidebar.stableVerticalWidth, 270)
+            compare(add.visible, false)
+            compare(footer.width, 270)
+            compare(sidebar.clip, true)
+
+            // Hold a reproducible intermediate reveal instead of racing the animation clock.
+            controller.toggleTerminalSidebar()
+            consolePage.sidebarReveal = 0.5
+            tryCompare(consolePage, "sidebarReveal", 0.5)
+            tryCompare(sidebar, "width", 135)
+            waitForRendering(consolePage)
+            compare(sidebar.stableVerticalWidth, 270)
+            compare(footer.width, 270)
+            compare(flick.width, 258)
+            compare(footer.x, sidebar.width - 270)
+            compare(flick.x, footer.x + 6)
+            verify(footer.x < 0)
+            consolePage.sidebarReveal = 0
+            tryCompare(consolePage, "sidebarReveal", 0)
+        }
+        function test_smartDirectoryTitle_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_smartDirectoryTitle(data) {
+            bar.vertical = data.vertical
+            controller.terminalTabs = [
+                { tabId: "first", title: "PowerShell", directory: "D:\\Code\\FastCmd", active: true, groupId: "" },
+                { tabId: "second", title: "Custom", hasCustomTitle: true, directory: "C:\\Work", groupId: "" }
+            ]
+            waitForRendering(bar)
+            compare(bar.tabDisplayTitle(controller.terminalTabs[0]), "FastCmd")
+            compare(bar.tabDisplayTitle(controller.terminalTabs[1]), "Custom")
+            const tabTip = findChild(findChild(bar, "terminalTab_first"), "terminalTabHoverTip")
+            compare(tabTip.text, data.vertical ? "FastCmd · D:\\Code\\FastCmd" : "FastCmd")
+            compare(tabTip.available, false)
+        }
+        function test_noVerticalSidebarSearchBox() {
+            bar.vertical = true
+            controller.terminalTabGroups = [{ groupId: "g", title: "Group", color: "blue", collapsed: true }]
+            const tabs = []
+            for (let i = 0; i < 7; ++i)
+                tabs.push({ tabId: "tab" + i, title: "Shell " + i, groupId: i < 2 ? "g" : "" })
+            controller.terminalTabs = tabs
+            waitForRendering(bar)
+            verify(findChild(bar, "terminalTabSearchBox") === null)
+            verify(findChild(bar, "terminalVerticalHeader") === null)
+            verify(findChild(bar, "terminalSearchEmptyState") === null)
+            compare(findChild(bar, "terminalTabFlick").y, 6)
+            compare(findChild(bar, "terminalTab_tab0").visible, false)
+            compare(findChild(bar, "terminalTab_tab1").visible, false)
+            compare(findChild(bar, "terminalTab_tab2").visible, true)
+            compare(controller.terminalTabGroups[0].collapsed, true)
+        }
+        function test_blankAndGroupAdd() {
+            bar.vertical = true
+            controller.terminalTabGroups = [{ groupId: "g", title: "Group", color: "blue", collapsed: false }]
+            controller.terminalTabs = [{ tabId: "first", title: "First", active: true, groupId: "g" }]
+            waitForRendering(bar)
+            const flick = findChild(bar, "terminalTabFlick")
+            mouseDoubleClickSequence(flick, flick.width / 2, flick.height - 10)
+            compare(controller.createdTabs, 1)
+            const group = findChild(bar, "terminalGroup_g")
+            const add = findChild(group, "terminalGroupAdd_g")
+            mouseMove(group, 10, group.height / 2)
+            tryCompare(add, "enabled", true)
+            mouseClick(add)
+            compare(controller.createdInGroup, "g")
         }
         function test_clickClose_data() {
             return [
@@ -63,6 +564,40 @@ Item {
             mouseClick(button, button.width / 2, button.height / 2)
             compare(controller.closedTabId, data.tabId)
             compare(controller.terminalTabs.length, 1)
+        }
+        function test_closeTooltip() {
+            bar.vertical = false
+            controller.terminalTabs = [
+                { tabId: "first", title: "A very long terminal title that must be truncated", active: true, groupId: "" },
+                { tabId: "second", title: "Second", active: false, groupId: "" }
+            ]
+            waitForRendering(bar)
+            const tab = findChild(bar, "terminalTab_first")
+            const button = findChild(tab, "terminalTabClose_first")
+            const tabTip = findChild(tab, "terminalTabHoverTip")
+            const tip = findChild(button, "primaryButtonHoverTip")
+            verify(tab && button && tabTip && tip)
+            const foreground = findChild(tip, "hoverTipControlContent")
+            verify(foreground)
+            compare(button.width, button.height)
+            const row = foreground.children[0]
+            verify(row)
+            compare(row.x, (button.width - row.width) / 2)
+            compare(row.y, (button.height - row.height) / 2)
+            mouseMove(tab, 10, tab.height / 2)
+            tryCompare(tabTip, "canShow", true)
+            mouseMove(button, button.width / 2, button.height / 2)
+            tryCompare(button, "hovered", true)
+            compare(tabTip.available, false)
+            compare(tabTip.canShow, false)
+            tryCompare(tip, "opened", true, 3000)
+            verify(tip.resolvedDirection === "right" || tip.resolvedDirection === "left")
+            // Locate the pill through its reparented foreground rather than another tab's overlay.
+            const pill = foreground.parent
+            compare(pill.objectName, "hoverTipReveal")
+            compare(pill.height, tip.controlBounds.height)
+            compare(pill.y, tip.controlBounds.y)
+            compare(tabTip.reveal, 0)
         }
         function test_tabBody_data() {
             return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]

@@ -44,11 +44,11 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
             [this](quint32 pid, const QString &title, const QString &message) {
         m_projectionError = message;
         setToolStatus(scrcpyToolId, message);
-        appendConsoleMessage(message + QLatin1Char('\n'));
+        appendToolConsoleMessage(scrcpyToolId, message + QLatin1Char('\n'));
         m_bridge->invokeAsync(QStringLiteral("stop_scrcpy_window_session"),
             {{QStringLiteral("pid"), static_cast<qint64>(pid)}, {QStringLiteral("title"), title}},
             this, [this](const RustResult &result) {
-                if (!result.ok) appendConsoleMessage(result.errorMessage + QLatin1Char('\n'));
+                if (!result.ok) appendToolConsoleMessage(scrcpyToolId, result.errorMessage + QLatin1Char('\n'));
             });
     });
     connect(bridge,&RustBridge::appEventReceived,this,[this](const QString &type,const QJsonValue &payload) {
@@ -152,6 +152,7 @@ void AppController::reloadToolData(bool resetSelection) {
     for (auto it=m_console.begin();it!=m_console.end();) {
         if (!it.key().isEmpty() && !m_raw.contains(it.key())) it=m_console.erase(it); else ++it;
     }
+    if (!m_selected.isEmpty()) loadConsole(m_selected);
     refreshModel();
     if (resetSelection) selectionChanged(); else emit selectedToolDataChanged();
     emit toolsChanged(); emit customToolsChanged(); emit recentToolsChanged();
@@ -361,7 +362,7 @@ void AppController::dispatchProjection(ProjectionRequest request) {
         if (!result.ok) {
             m_projectionError = result.errorMessage;
             setToolStatus(scrcpyToolId, result.errorMessage);
-            appendConsoleMessage(result.errorMessage + QLatin1Char('\n'));
+            appendToolConsoleMessage(scrcpyToolId, result.errorMessage + QLatin1Char('\n'));
         }
         refreshScrcpyWindowSession();
         updateRunningIndicators();
@@ -398,7 +399,7 @@ void AppController::applyConsoleDelta(const QJsonObject &delta) {
     if (!m_console.contains(id) && !delta.value(QStringLiteral("reset")).toBool()) {
         loadConsole(id);
         if (m_console.contains(id)) {
-            emit toolConsoleChanged(id); if (id.isEmpty()) emit consoleTextChanged(); return;
+            emit toolConsoleChanged(id); if (!m_selected.isEmpty() && id==m_selected) emit consoleTextChanged(); return;
         }
     }
     auto &c=m_console[id];
@@ -418,7 +419,7 @@ void AppController::applyConsoleDelta(const QJsonObject &delta) {
         if (seq<=c.lastSeq) continue;
         appendLine(c,l.value(QStringLiteral("text")).toString()+QLatin1Char('\n')); c.lastSeq=seq;
     }
-    emit toolConsoleChanged(id); if (id.isEmpty()) emit consoleTextChanged();
+    emit toolConsoleChanged(id); if (!m_selected.isEmpty() && id==m_selected) emit consoleTextChanged();
 }
 QString AppController::consoleFor(const QString &id) const {
     const auto it=m_console.constFind(id); if (it==m_console.cend()) return {};
@@ -431,8 +432,19 @@ void AppController::clearToolConsole(const QString &id) {
     if (!r.ok) setToolStatus(id,r.errorMessage); // The Rust reset event is authoritative.
 }
 void AppController::appendConsoleMessage(const QString &text) {
-    loadConsole(QString()); appendLine(m_console[QString()],text,false);
-    emit consoleTextChanged();
+    appendToolConsoleMessage(m_selected,text);
+}
+void AppController::appendToolConsoleMessage(const QString &toolId,const QString &text) {
+    loadConsole(toolId);
+    appendLine(m_console[toolId],text,false);
+    emit toolConsoleChanged(toolId);
+    if (!m_selected.isEmpty() && toolId==m_selected) emit consoleTextChanged();
+}
+bool AppController::copyTextToClipboard(const QString &text) const {
+    auto *clipboard=QGuiApplication::clipboard();
+    if (!clipboard) return false;
+    clipboard->setText(text);
+    return true;
 }
 void AppController::setMainWindow(QWindow *window) {
     m_projection->setHostWindow(window);
@@ -515,10 +527,7 @@ bool AppController::saveDefaults(const QString &toolId,const QVariantMap &values
         message=QStringLiteral("默认值保存失败：%1").arg(r.errorMessage);
     }
     setToolStatus(toolId,message);
-    loadConsole(toolId);
-    appendLine(m_console[toolId],message+QLatin1Char('\n'),false);
-    emit toolConsoleChanged(toolId);
-    appendConsoleMessage(message+QLatin1Char('\n'));
+    appendToolConsoleMessage(toolId,message+QLatin1Char('\n'));
     return r.ok;
 }
 bool AppController::deleteSelected() {

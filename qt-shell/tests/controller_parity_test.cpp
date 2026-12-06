@@ -12,6 +12,7 @@
 #include "platform/single_instance.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -20,6 +21,7 @@
 #include <QFile>
 #include <QProcess>
 #include <QQuickImageProvider>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -135,13 +137,33 @@ void terminal() {
     DeveloperConsoleController console(&w.bridge, w.directory.path());
     CHECK(console.requestTerminalAccess());
     CHECK(!console.cancelPowerShellPluginInstall()); // Idle cancellation is a no-op.
+    CHECK(console.activeTerminalDirectory().isEmpty());
+    CHECK(console.activeTerminalTabIndex() == -1);
+    CHECK(!console.terminalSidebarCollapsed());
+    console.toggleTerminalSidebar();
+    CHECK(console.terminalSidebarCollapsed());
+    console.setTerminalSidebarCollapsed(false);
+    CHECK(!console.terminalSidebarCollapsed());
+    console.setTerminalSidebarCollapsed(true);
+    console.setTerminalTabLayout(QStringLiteral("horizontal"));
+    CHECK(console.terminalTabLayout() == QStringLiteral("horizontal"));
+    CHECK(console.terminalSidebarCollapsed());
+    console.setTerminalTabLayout(QStringLiteral("vertical"));
+    CHECK(console.terminalTabLayout() == QStringLiteral("vertical"));
+    CHECK(!console.terminalSidebarCollapsed());
+    CHECK(console.copyTextToClipboard(w.directory.path()));
+    CHECK(QApplication::clipboard()->text() == w.directory.path());
+    CHECK(!console.openDirectoryInExplorer(QString()));
     console.ensureStarted();
     WAIT(console.running());
     const auto first = console.activeTerminalTabId();
     CHECK(!first.isEmpty());
+    CHECK(console.activeTerminalTabIndex() == 0);
+    CHECK(QDir::cleanPath(console.activeTerminalDirectory()) == QDir::cleanPath(w.directory.path()));
     CHECK(console.createTerminalTab());
     const auto second = console.activeTerminalTabId();
     CHECK(first != second);
+    CHECK(console.activeTerminalTabIndex() == 1);
     CHECK(console.createTerminalTab());
     const auto third = console.activeTerminalTabId();
     const auto group = console.createTerminalGroup({first});
@@ -184,6 +206,117 @@ void terminal() {
     CHECK(console.closeTerminalTab(first));
     CHECK(console.terminalTabs().isEmpty());
     console.shutdown();
+}
+void terminalPersistence() {
+    Workspace w;
+    const auto namedDirectory = w.directory.filePath("named workspace");
+    const auto unnamedDirectory = w.directory.filePath("unnamed workspace");
+    CHECK(QDir().mkpath(namedDirectory));
+    CHECK(QDir().mkpath(unnamedDirectory));
+    const auto savedGroups = [&] {
+        const auto document = QJsonDocument::fromJson(readFile(w.directory.filePath("config.json")));
+        CHECK(document.isObject());
+        return document.object()["terminal"].toObject()["open_groups"].toArray();
+    };
+    {
+        DeveloperConsoleController console(&w.bridge, w.directory.path());
+        console.ensureStarted();
+        WAIT(console.running());
+        const auto ungrouped = console.activeTerminalTabId();
+        CHECK(console.renameTerminalTab(ungrouped, "Ephemeral first"));
+        CHECK(savedGroups().isEmpty());
+
+        CHECK(console.openTerminalAtDirectory(namedDirectory));
+        const auto namedTab = console.activeTerminalTabId();
+        CHECK(console.renameTerminalTab(namedTab, "Named shell"));
+        const auto namedGroup = console.createTerminalGroup({namedTab});
+        CHECK(!namedGroup.isEmpty());
+        console.editTerminalGroup(namedGroup, "Working", "blue");
+        console.toggleTerminalGroup(namedGroup);
+        CHECK(row(console.terminalTabGroups(), "groupId", namedGroup).value("collapsed").toBool());
+
+        CHECK(console.openTerminalAtDirectory(unnamedDirectory));
+        const auto unnamedTab = console.activeTerminalTabId();
+        CHECK(console.renameTerminalTab(unnamedTab, "Unnamed group shell"));
+        const auto unnamedGroup = console.createTerminalGroup({unnamedTab});
+        CHECK(!unnamedGroup.isEmpty());
+        console.editTerminalGroup(unnamedGroup, "", "slate");
+        CHECK(row(console.terminalTabGroups(), "groupId", unnamedGroup).value("persistent").toBool());
+        CHECK(row(console.terminalTabs(), "tabId", unnamedTab).value("groupId") == unnamedGroup);
+
+        CHECK(console.createTerminalTab());
+        CHECK(console.renameTerminalTab(console.activeTerminalTabId(), "Ephemeral second"));
+        CHECK(console.activateTerminalTab(ungrouped));
+        CHECK(console.terminalTabs().size() == 4);
+        CHECK(console.terminalTabGroups().size() == 2);
+        CHECK(row(console.terminalTabs(), "tabId", ungrouped).value("groupId").toString().isEmpty());
+        const auto stored = savedGroups();
+        CHECK(stored.size() == 2);
+        for (const auto &entry : stored) {
+            const auto group = entry.toObject();
+            CHECK(group["persistent"].toBool());
+            CHECK(group["tabs"].toArray().size() == 1);
+            CHECK(!group["tabs"].toArray().first().toObject()["active"].toBool());
+        }
+        console.shutdown();
+    }
+    w.bridge.shutdown();
+    {
+        RustBridge bridge;
+        QString error;
+        CHECK_INFO(bridge.initialize(w.resourceDirectory, w.directory.path(), &error), error);
+        DeveloperConsoleController console(&bridge, w.directory.path());
+        CHECK(console.activeTerminalTabId().isEmpty());
+        console.ensureStarted();
+        WAIT(console.running());
+        CHECK(console.terminalTabs().size() == 2);
+        CHECK(console.terminalTabGroups().size() == 2);
+        const auto namedTab = row(console.terminalTabs(), "title", "Named shell");
+        const auto unnamedTab = row(console.terminalTabs(), "title", "Unnamed group shell");
+        CHECK(!namedTab.isEmpty() && !unnamedTab.isEmpty());
+        CHECK(QDir::cleanPath(namedTab.value("directory").toString()) == QDir::cleanPath(namedDirectory));
+        CHECK(QDir::cleanPath(unnamedTab.value("directory").toString()) == QDir::cleanPath(unnamedDirectory));
+        CHECK(!namedTab.value("groupId").toString().isEmpty());
+        CHECK(!unnamedTab.value("groupId").toString().isEmpty());
+        const auto namedGroup = row(console.terminalTabGroups(), "groupId", namedTab.value("groupId").toString());
+        const auto unnamedGroup = row(console.terminalTabGroups(), "groupId", unnamedTab.value("groupId").toString());
+        CHECK(namedGroup.value("title") == "Working" && namedGroup.value("color") == "blue");
+        CHECK(namedGroup.value("collapsed").toBool());
+        CHECK(unnamedGroup.value("title").toString().isEmpty() && unnamedGroup.value("color") == "slate");
+        CHECK(namedGroup.value("persistent").toBool() && unnamedGroup.value("persistent").toBool());
+        // The formerly active ungrouped tab is gone; prefer the visible group.
+        CHECK(console.activeTerminalTabId() == unnamedTab.value("tabId").toString());
+        CHECK(unnamedTab.value("running").toBool());
+        console.ensureStarted();
+        CHECK(console.terminalTabs().size() == 2);
+        const auto groups = console.terminalTabGroups();
+        for (const auto &entry : groups)
+            CHECK(console.closeTerminalGroup(entry.toMap().value("groupId").toString()));
+        CHECK(console.terminalTabs().isEmpty() && console.terminalTabGroups().isEmpty());
+        CHECK(savedGroups().isEmpty());
+        console.shutdown();
+        bridge.shutdown();
+    }
+    {
+        RustBridge bridge;
+        QString error;
+        CHECK_INFO(bridge.initialize(w.resourceDirectory, w.directory.path(), &error), error);
+        DeveloperConsoleController console(&bridge, w.directory.path());
+        CHECK(console.terminalTabs().isEmpty());
+        console.ensureStarted();
+        WAIT(console.running());
+        CHECK(console.terminalTabs().size() == 1);
+        CHECK(console.terminalTabGroups().isEmpty());
+        const auto fresh = console.terminalTabs().first().toMap();
+        CHECK(fresh.value("groupId").toString().isEmpty());
+        CHECK(fresh.value("title") == "PowerShell");
+        CHECK(console.activeTerminalTabId() == fresh.value("tabId").toString());
+        CHECK(QDir::cleanPath(console.activeTerminalDirectory()) == QDir::cleanPath(w.directory.path()));
+        CHECK(savedGroups().isEmpty());
+        console.shutdown();
+        bridge.shutdown();
+    }
+    CHECK(savedGroups().isEmpty());
 }
 void scripts() {
     Workspace w;
@@ -255,9 +388,40 @@ void scripts() {
     CHECK(session->runSelected({}));
     WAIT(session->consoleText().contains("persisted-parity"));
     WAIT(!session->running() && session->usageCount() >= 1);
+    app.selectTool(id);
+    CHECK(app.consoleText().contains("persisted-parity"));
+    CHECK(app.runSelected({}));
+    WAIT(!app.running() && app.consoleText().count(QStringLiteral("── ")) == 2);
+    const QRegularExpression runHeader(QStringLiteral("(?m)^── \\d{2}:\\d{2}:\\d{2} · .* ──$"));
+    auto headers = runHeader.globalMatch(app.consoleText());
+    CHECK(headers.hasNext());
+    headers.next();
+    CHECK(headers.hasNext());
+    const auto secondHeader = headers.next();
+    CHECK(!headers.hasNext());
+    CHECK(app.consoleText().left(secondHeader.capturedStart()).endsWith(QStringLiteral("\n\n")));
+    const auto firstOutput = app.consoleText();
+    app.selectTool(other);
+    CHECK(app.consoleText().isEmpty());
+    app.appendConsoleMessage(QStringLiteral("secondary diagnostic\n"));
+    CHECK(app.consoleText() == QStringLiteral("secondary diagnostic\n"));
+    CHECK(session->consoleText() == firstOutput);
+    CHECK(app.runSelected({}));
+    WAIT(app.consoleText().contains("secondary\n"));
+    WAIT(!app.running());
+    app.clearConsole();
+    WAIT(app.consoleText().isEmpty());
+    app.selectTool(id);
+    CHECK(app.consoleText() == firstOutput);
+    app.clearToolSelection();
+    app.appendConsoleMessage(QStringLiteral("unselected diagnostic\n"));
+    CHECK(app.consoleText().isEmpty());
+    app.clearConsole();
+    app.selectTool(id);
+    CHECK(app.consoleText() == firstOutput);
     session->clearConsole();
     WAIT(session->consoleText().isEmpty());
-    app.selectTool(id);
+    WAIT(app.consoleText().isEmpty());
     CHECK(app.exportSelectedScriptToClipboard());
     CHECK(app.importScriptFromClipboard().value("status") == "duplicate");
     CHECK(app.confirmScriptImportReplacement().value("status") == "success");
@@ -868,7 +1032,7 @@ int main(int argc, char **argv) {
     }
     int failures = 0;
     for (const auto &[name, test] : QList<QPair<const char *, void(*)()>>{
-        {"terminal", terminal}, {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
+        {"terminal", terminal}, {"terminalPersistence", terminalPersistence}, {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
         {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
         try { test(); std::fprintf(stderr, "PASS %s\n", name); }
         catch (const std::exception &error) { std::fprintf(stderr, "FAIL %s: %s\n", name, error.what()); ++failures; }

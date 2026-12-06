@@ -12,7 +12,19 @@ MenuItem {
 
     implicitHeight: Theme.menuItemHeight
     leftPadding: Theme.space12
-    rightPadding: Theme.space12
+    rightPadding: control.subMenu !== null ? Theme.space32 : Theme.space12
+
+    arrow: MaterialIcon {
+        x: control.mirrored ? control.padding : control.width - width - Theme.space8
+        y: (control.height - height) / 2
+        width: 16
+        height: 16
+        visible: control.subMenu !== null
+        icon: "chevron_right"
+        iconSize: 16
+        color: _visualPalette.textSecondary
+        opacity: control.enabled ? 0.9 : 0.42
+    }
 
     contentItem: Text {
         text: control.text

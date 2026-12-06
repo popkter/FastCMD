@@ -473,6 +473,7 @@ ApplicationWindow {
             terminalTabsVisible: window.developerSelected && !window.settingsSelected
             terminalTabsEnabled: !window.applicationOverlayVisible
             onTerminalFocusRequested: Qt.callLater(terminalPage.focusTerminal)
+            onToastRequested: function(message, error) { customTransferToast.showMessage(message, error) }
             scriptActionsVisible: !window.settingsSelected && !window.developerSelected
                 && appController.section === "custom"
             scriptActionsEnabled: !window.applicationOverlayVisible

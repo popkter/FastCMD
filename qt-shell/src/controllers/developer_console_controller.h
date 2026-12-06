@@ -12,6 +12,9 @@ class DeveloperConsoleController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString output READ output NOTIFY outputChanged)
     Q_PROPERTY(QString terminalTabLayout READ terminalTabLayout NOTIFY terminalTabLayoutChanged)
+    Q_PROPERTY(bool terminalSidebarCollapsed READ terminalSidebarCollapsed NOTIFY terminalSidebarCollapsedChanged)
+    Q_PROPERTY(QString activeTerminalDirectory READ activeTerminalDirectory NOTIFY terminalTabsChanged)
+    Q_PROPERTY(int activeTerminalTabIndex READ activeTerminalTabIndex NOTIFY terminalTabsChanged)
     Q_PROPERTY(int terminalSidebarWidth READ terminalSidebarWidth NOTIFY terminalSidebarWidthChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QVariantList terminalTabs READ terminalTabs NOTIFY terminalTabsChanged)
@@ -33,6 +36,9 @@ public:
     explicit DeveloperConsoleController(RustBridge *bridge, const QString &initialWorkingDir = QString(), QObject *parent = nullptr);
     QString output() const;
     QString terminalTabLayout() const { return m_layout; }
+    bool terminalSidebarCollapsed() const { return m_sidebarCollapsed; }
+    QString activeTerminalDirectory() const;
+    int activeTerminalTabIndex() const;
     int terminalSidebarWidth() const { return m_sidebarWidth; }
     bool running() const;
     QVariantList terminalTabs() const;
@@ -57,6 +63,10 @@ public:
     Q_INVOKABLE bool installPowerShellPlugin();
     Q_INVOKABLE bool cancelPowerShellPluginInstall();
     Q_INVOKABLE void setTerminalTabLayout(const QString &layout);
+    Q_INVOKABLE void setTerminalSidebarCollapsed(bool collapsed);
+    Q_INVOKABLE void toggleTerminalSidebar();
+    Q_INVOKABLE bool copyTextToClipboard(const QString &text) const;
+    Q_INVOKABLE bool openDirectoryInExplorer(const QString &directory) const;
     Q_INVOKABLE void setTerminalSidebarWidth(int width);
     Q_INVOKABLE bool setPowerShellHistoryListViewEnabled(bool enabled);
     Q_INVOKABLE void configureTerminalSyntaxColors(const QVariantMap &colors);
@@ -106,13 +116,14 @@ signals:
     void powerShellHistoryListViewEnabledChanged();
     void terminalTabLayoutChanged();
     void terminalSidebarWidthChanged();
+    void terminalSidebarCollapsedChanged();
 private:
     void refreshTabs();
     void refreshPlugin();
     bool mutate(const QString &method, const QJsonObject &args = {});
     bool saveTerminalOption(const QString &key, const QJsonValue &value);
     QString defaultGroup();
-    QString newGroup(const QString &title);
+    QString newGroup(const QString &title, bool persistent = true);
     bool newTab(const QString &groupId, const QString &directory);
     QVariantMap tab(const QString &id) const;
     QVariantMap group(const QString &id) const;
@@ -129,6 +140,7 @@ private:
     };
     QHash<QString, TerminalHistory> m_pendingOutput;
     QSet<QString> m_customTitles;
+    bool m_sidebarCollapsed = false;
     int m_sidebarWidth = 200, m_progress = 0;
     bool m_installed = false, m_installing = false, m_history = false, m_attached = false, m_closed = false;
 };

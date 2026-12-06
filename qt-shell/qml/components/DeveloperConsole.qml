@@ -21,6 +21,39 @@ Item {
     readonly property real sidebarWidth: Math.max(140, Math.min(360, width - 320,
         pendingSidebarWidth > 0 ? pendingSidebarWidth : controller.terminalSidebarWidth))
 
+    readonly property bool sidebarCollapsed: verticalTabs && !!controller.terminalSidebarCollapsed
+    property real sidebarReveal: sidebarCollapsed ? 0 : 1
+    Behavior on sidebarReveal {
+        enabled: root.verticalTabs
+        NumberAnimation { objectName: "terminalSidebarRevealAnimation"; duration: Theme.motionStandard; easing.type: Easing.InOutCubic }
+    }
+    property real animatedSidebarWidth: sidebarWidth
+    Behavior on animatedSidebarWidth {
+        enabled: (!resizeHandle.pressed || resizeHandle.resetOnRelease) && root.sidebarReveal === 1
+        NumberAnimation { duration: Theme.motionStandard; easing.type: Easing.InOutCubic }
+    }
+    Shortcut { sequence: "Ctrl+B"; context: Qt.WindowShortcut; enabled: root.visible && root.verticalTabs; onActivated: { root.controller.toggleTerminalSidebar(); root.focusTerminal() } }
+
+    readonly property bool hiddenSidebarShortcuts: root.visible && root.verticalTabs && root.sidebarReveal <= 0.01
+    Shortcut { sequence: "Ctrl+Shift+T"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts && root.controller.canCreateTerminalTab; onActivated: { root.controller.createTerminalTab(); root.focusTerminal() } }
+    Shortcut { sequence: "Ctrl+Shift+W"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.closeTerminalTab(root.controller.activeTerminalTabId); root.focusTerminal() } }
+    Shortcut { sequence: "Ctrl+Tab"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.activateRelativeTerminalTab(1); root.focusTerminal() } }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.activateRelativeTerminalTab(-1); root.focusTerminal() } }
+    readonly property var collapsedVisibleTabs: tabs.filter(info => !(controller.terminalTabGroups || []).some(group => group.groupId === info.groupId && group.collapsed))
+    Repeater {
+        model: 9
+        delegate: Item {
+            id: collapsedNumberShortcut
+            required property int index
+            Shortcut {
+                sequence: "Ctrl+" + (collapsedNumberShortcut.index + 1)
+                context: Qt.WindowShortcut
+                enabled: root.hiddenSidebarShortcuts && root.collapsedVisibleTabs.length > collapsedNumberShortcut.index
+                onActivated: { root.controller.activateTerminalTab(root.collapsedVisibleTabs[collapsedNumberShortcut.index].tabId); root.focusTerminal() }
+            }
+        }
+    }
+
     function focusTerminal() { terminalView.forceActiveFocus() }
 
     function copySelectionOrInterrupt() {
@@ -122,10 +155,14 @@ Item {
 
                     TerminalTabBar {
                         objectName: "verticalTerminalTabs"
-                        Layout.preferredWidth: root.sidebarWidth
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: root.animatedSidebarWidth * root.sidebarReveal
+                        opacity: root.sidebarReveal
+                        clip: true
                         Layout.fillHeight: true
-                        visible: root.verticalTabs
+                        visible: root.verticalTabs && root.sidebarReveal > 0.01
                         vertical: true
+                        stableVerticalWidth: root.animatedSidebarWidth
                         controller: root.controller
                         onTerminalFocusRequested: root.focusTerminal()
                         Rectangle {
@@ -133,7 +170,9 @@ Item {
                             anchors.fill: parent
                             z: -1
                             radius: Theme.radiusMedium
-                            color: _visualPalette.glassMode ? "transparent" : _visualPalette.terminalBackground
+                            color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
+                            border.width: _visualPalette.glassMode ? 0 : 1
+                            border.color: _visualPalette.outlineVariant
                             GlassSurface {
                                 anchors.fill: parent; cornerRadius: parent.radius
                             }
@@ -142,17 +181,25 @@ Item {
 
                     Item {
                         objectName: "terminalSidebarDivider"
-                        Layout.preferredWidth: 12
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 10 * root.sidebarReveal
+                        opacity: root.sidebarReveal
                         Layout.fillHeight: true
-                        visible: root.verticalTabs
+                        visible: root.verticalTabs && root.sidebarReveal > 0.01
                         Rectangle {
                             objectName: "terminalSidebarGrip"
                             anchors.horizontalCenter: parent.horizontalCenter
-                            y: Math.max(8, Math.min(parent.height - height - 8,
-                                resizeHandle.mouseY - height / 2))
-                            width: 4; height: 40; radius: width / 2
-                            visible: resizeHandle.containsMouse || resizeHandle.pressed
-                            color: resizeHandle.pressed ? _visualPalette.primary : _visualPalette.terminalMuted
+                            anchors.verticalCenter: parent.verticalCenter
+                            readonly property bool engaged: resizeHandle.containsMouse || resizeHandle.pressed
+                            width: engaged ? 3 : 1
+                            height: engaged ? 48 : 36
+                            radius: width / 2
+                            opacity: engaged ? 1 : 0.7
+                            color: resizeHandle.pressed ? _visualPalette.primary : engaged ? _visualPalette.primaryText : _visualPalette.outlineVariant
+                            Behavior on width { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
+                            Behavior on height { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
+                            Behavior on opacity { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
+                            Behavior on color { ColorAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
                         }
                         MouseArea {
                             id: resizeHandle
@@ -161,18 +208,25 @@ Item {
                             cursorShape: Qt.SplitHCursor
                             property real startX: 0
                             property real startWidth: 0
+                            property bool resetOnRelease: false
                             onPressed: function(mouse) {
                                 startX = mapToItem(root, mouse.x, mouse.y).x
-                                startWidth = root.sidebarWidth
+                                startWidth = root.animatedSidebarWidth
+                                resetOnRelease = false
                             }
                             onPositionChanged: function(mouse) {
-                                if (pressed)
+                                if (pressed && !resetOnRelease)
                                     root.pendingSidebarWidth = Math.max(140, Math.min(360,
                                         root.width - 320, startWidth + mapToItem(root, mouse.x, mouse.y).x - startX))
                             }
                             onReleased: {
-                                root.controller.setTerminalSidebarWidth(Math.round(root.sidebarWidth))
+                                root.controller.setTerminalSidebarWidth(resetOnRelease ? 216 : Math.round(root.sidebarWidth))
                                 root.pendingSidebarWidth = 0
+                            }
+                            onDoubleClicked: {
+                                resetOnRelease = true
+                                root.pendingSidebarWidth = 0
+                                root.controller.setTerminalSidebarWidth(216)
                             }
                             onCanceled: root.pendingSidebarWidth = 0
                         }
@@ -185,6 +239,8 @@ Item {
                         radius: Theme.radiusMedium
                         color: root.verticalTabs && !_visualPalette.glassMode
                             ? _visualPalette.terminalBackground : "transparent"
+                        border.width: root.verticalTabs && !_visualPalette.glassMode ? 1 : 0
+                        border.color: _visualPalette.outlineVariant
                         GlassSurface {
                             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
                             visible: _visualPalette.glassMode && root.verticalTabs
