@@ -8,6 +8,7 @@ AppDialog {
     readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
+    animatePresentation: true
     objectName: "runtimeEnvironmentDialog"
     required property var backend
     property string pluginId: ""

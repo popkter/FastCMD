@@ -8,6 +8,7 @@ AppDialog {
     readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
+    animatePresentation: true
 
     required property var controller
     property string victimTitle: ""
@@ -57,8 +58,10 @@ AppDialog {
                 iconName: "close"
                 tonal: true
                 onClicked: {
-                    root.controller.cancelExecutionReplacement()
+                    if (root.closing)
+                        return
                     root.close()
+                    root.controller.cancelExecutionReplacement()
                 }
             }
             DialogActionButton {
@@ -67,8 +70,10 @@ AppDialog {
                 primaryAction: true
                 iconName: "play_arrow"
                 onClicked: {
-                    root.controller.confirmExecutionReplacement()
+                    if (root.closing)
+                        return
                     root.close()
+                    root.controller.confirmExecutionReplacement()
                 }
             }
         }

@@ -57,6 +57,7 @@ set(QOBJECT_HEADERS
 
 qt6_wrap_cpp(FASTCMD_MOC_SOURCES ${QOBJECT_HEADERS})
 qt6_wrap_cpp(FASTCMD_SCRCPY_MOC src/platform/scrcpy_window_host.h)
+qt6_wrap_cpp(FASTCMD_MOTION_MOC src/platform/ui_motion_preferences.h)
 
 set(FASTCMD_CONTROLLER_SOURCES
     src/rust_bridge.cpp
@@ -82,12 +83,15 @@ set(FASTCMD_CONTROLLER_SOURCES
     ${FASTCMD_MOC_SOURCES}
 )
 
-set(APP_SOURCES src/main.cpp ${FASTCMD_CONTROLLER_SOURCES})
+set(APP_SOURCES src/main.cpp src/platform/ui_motion_preferences.cpp ${FASTCMD_MOTION_MOC} ${FASTCMD_CONTROLLER_SOURCES})
 set(APP_HEADERS "${FASTCMD_FFI_INCLUDE_DIR}/fastcmd_ffi.h")
 foreach(_hdr IN LISTS QOBJECT_HEADERS)
     list(APPEND APP_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/${_hdr}")
 endforeach()
-list(APPEND APP_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/scrcpy_window_host.h")
+list(APPEND APP_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/scrcpy_window_host.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/ui_motion_preferences.h"
+)
 
 # Chinese-locale MSVC emits /showIncludes in CP936 while CMake writes rules.ninja
 # in UTF-8, causing Ninja to miss header edits. Track project headers explicitly

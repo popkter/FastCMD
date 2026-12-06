@@ -59,6 +59,7 @@ QtObject {
     readonly property color chromeForeground: ThemeConfig.colorToken("chromeForeground", textPrimary)
     readonly property int captionControlWidth: 47
     readonly property int captionGlyphSize: iconMedium
+    readonly property int windowControlGlyphSize: 10
     readonly property int captionActionHeight: 28
     readonly property int tooltipDelay: 1000
     readonly property int tooltipMotionDuration: 140
@@ -288,7 +289,14 @@ QtObject {
     readonly property int detailFormMaximumVisibleHeight: 240
     readonly property int motionFast: 120
     readonly property int motionStandard: 180
+    readonly property int motionDialog: 250
     readonly property int motionSpinner: 750
+    readonly property list<real> motionEaseOut: [0.23, 1, 0.32, 1, 1, 1]
+    readonly property list<real> motionEaseInOut: [0.77, 0, 0.175, 1, 1, 1]
+    // The desktop supplies the live OS preference source; component tests can
+    // supply an equivalent QObject without changing the animation settings.
+    property var motionPreferences: typeof uiMotionPreferences !== "undefined" ? uiMotionPreferences : null
+    readonly property bool reducedMotion: !!motionPreferences && motionPreferences.reducedMotion
     readonly property real scriptCardScale: 5 / 7
     readonly property real floatingIdleOpacity: 0.55
 }

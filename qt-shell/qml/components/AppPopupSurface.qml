@@ -12,6 +12,7 @@ Item {
     property color outlineColor: _visualPalette.outlineVariant
     property int cornerRadius: Theme.radiusMedium
     property bool dialogSurface: false
+    property bool resizableShadow: false
     // Hosts without an isolated optical texture (e.g. floating cards) need an
     // almost opaque popup so controls below it cannot bleed through.
     property real minimumOpacity: 0.97
@@ -32,16 +33,32 @@ Item {
             && root.hostWindow.glassBackgroundReady === undefined
     }
 
-    MultiEffect {
-        visible: glassLens.effectsAvailable
+    Loader {
         anchors.fill: surface
-        source: surface
-        autoPaddingEnabled: true
-        shadowEnabled: true
-        shadowColor: root.dialogSurface ? _visualPalette.dialogShadow : _visualPalette.popupShadow
-        shadowBlur: root.dialogSurface ? 0.9 : 0.65
-        shadowVerticalOffset: root.dialogSurface ? 18 : 10
-        shadowHorizontalOffset: 0
+        active: glassLens.effectsAvailable && (!root.resizableShadow || !_visualPalette.glassMode)
+        sourceComponent: root.resizableShadow ? roundedShadow : surfaceShadow
+    }
+    Component {
+        id: roundedShadow
+        // Resizing the dialog only updates geometry and shader uniforms.
+        RectangularShadow {
+            radius: root.cornerRadius
+            blur: 32
+            offset.y: 18
+            color: root._visualPalette.dialogShadow
+        }
+    }
+    Component {
+        id: surfaceShadow
+        MultiEffect {
+            source: surface
+            autoPaddingEnabled: true
+            shadowEnabled: true
+            shadowColor: root.dialogSurface ? root._visualPalette.dialogShadow : root._visualPalette.popupShadow
+            shadowBlur: root.dialogSurface ? 0.9 : 0.65
+            shadowVerticalOffset: root.dialogSurface ? 18 : 10
+            shadowHorizontalOffset: 0
+        }
     }
 
     GlassSurface {

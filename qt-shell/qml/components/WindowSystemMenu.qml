@@ -11,10 +11,13 @@ AppMenu {
     implicitWidth: 232
     readonly property bool maximized: hostWindow.visibility === Window.Maximized
     readonly property bool minimized: hostWindow.visibility === Window.Minimized
-    function showAt(x, y) {
+    function showAt(x, y, fromPointer) {
         menu.x = Math.max(8, Math.min(x, parent.width - width - 8))
         menu.y = Math.max(8, Math.min(y, parent.height - implicitHeight - 8))
-        open()
+        if (fromPointer)
+            openFromPointer()
+        else
+            open()
     }
     component WindowAction: AppMenuItem {
         id: action

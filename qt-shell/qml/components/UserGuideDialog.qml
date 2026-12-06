@@ -9,6 +9,7 @@ AppDialog {
 
     id: root
     objectName: "userGuideDialog"
+    animatePresentation: true
     required property var controller
     required property var parentWindow
     property int sectionIndex: 0
@@ -54,20 +55,75 @@ AppDialog {
                 onClicked: root.finishGuide()
             }
         }
-        Flow {
-            Layout.fillWidth: true; spacing: Theme.space8
-            Repeater {
-                model: root.sections
-                delegate: DialogActionButton {
-                    required property var modelData
-                    required property int index
-                    objectName: "guideSection_" + modelData.id
-                    text: modelData.title; iconName: modelData.icon
-                    implicitHeight: Theme.controlHeightSmall; labelFontSize: Theme.fontSupporting
-                    tonal: true
-                    color: root.sectionIndex === index ? _visualPalette.primaryContainer : _visualPalette.surfaceContainerLow
-                    foregroundColor: root.sectionIndex === index ? _visualPalette.primaryText : _visualPalette.textSecondary
-                    onClicked: root.sectionIndex = index
+        Item {
+            id: sectionStrip
+            property bool pointerSelecting: false
+            Layout.fillWidth: true
+            implicitHeight: sectionOptions.implicitHeight
+
+            Item { id: sectionBaseLayer; anchors.fill: parent }
+
+            SlidingSelection {
+                id: sectionSelection
+                objectName: "guideSectionSelectionBackground"
+                currentItem: sectionOptions.children.find(item => item.index === root.sectionIndex) ?? null
+                animateChange: sectionStrip.pointerSelecting
+                color: _visualPalette.glassMode ? "transparent" : _visualPalette.primaryContainer
+                border.width: _visualPalette.glassMode ? 0 : 1
+                border.color: _visualPalette.outlineVariant
+                GlassSurface {
+                    anchors.fill: parent
+                    cornerRadius: sectionSelection.radius
+                    tintColor: _visualPalette.primaryContainer
+                    elevated: true
+                }
+            }
+
+            Flow {
+                id: sectionOptions
+                width: parent.width
+                spacing: Theme.space8
+                Repeater {
+                    model: root.sections
+                    delegate: DialogActionButton {
+                        id: sectionButton
+                        required property var modelData
+                        required property int index
+                        objectName: "guideSection_" + modelData.id
+                        text: modelData.title; iconName: modelData.icon
+                        implicitHeight: Theme.controlHeightSmall; labelFontSize: Theme.fontSupporting
+                        tonal: true
+                        color: "transparent"
+                        border.width: activeFocus ? 2 : 0
+                        foregroundColor: sectionSelection.covers(sectionButton) ? _visualPalette.primaryText : _visualPalette.textSecondary
+                        Accessible.role: Accessible.PageTab
+                        Accessible.selected: root.sectionIndex === index
+                        onClicked: {
+                            sectionStrip.pointerSelecting = pointerActivating
+                            root.sectionIndex = index
+                            sectionStrip.pointerSelecting = false
+                        }
+
+                        Rectangle {
+                            parent: sectionBaseLayer
+                            x: sectionButton.x; y: sectionButton.y
+                            width: sectionButton.width; height: sectionButton.height
+                            radius: sectionButton.radius
+                            color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
+                            border.width: _visualPalette.glassMode ? 0 : 1
+                            border.color: _visualPalette.outlineVariant
+                            GlassSurface {
+                                anchors.fill: parent
+                                cornerRadius: sectionButton.radius
+                                tintColor: _visualPalette.surfaceContainerLow
+                                interactive: true
+                                elevated: true
+                                hovered: sectionButton.hovered
+                                pressed: sectionButton.pressed
+                                focused: sectionButton.activeFocus
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -55,6 +55,8 @@ Rectangle {
             ListView {
                 id: toolList
                 objectName: "presetToolList"
+                property bool pointerSelecting: false
+                readonly property string selectedToolId: model?.selectedToolId ?? ""
                 anchors.fill: parent
                 anchors.margins: root.listInset
                 model: root.controller.toolsModel
@@ -69,6 +71,22 @@ Rectangle {
                     policy: ScrollBar.AsNeeded
                 }
 
+                SlidingSelection {
+                    id: toolSelection
+                    objectName: "presetToolSelectionBackground"
+                    parent: toolList.contentItem
+                    z: -1
+                    currentItem: toolList.contentItem.children.find(item => item.toolId === toolList.selectedToolId) ?? null
+                    animateChange: toolList.pointerSelecting
+                    visible: currentItem !== null && !currentItem.selectionInHoverTip
+                    color: _visualPalette.glassMode ? "transparent" : _visualPalette.primaryContainer
+                    GlassListHighlight {
+                        anchors.fill: parent
+                        cornerRadius: toolSelection.radius
+                        selected: true
+                    }
+                }
+
                 delegate: Item {
                     id: toolRow
                     required property string toolId
@@ -76,6 +94,9 @@ Rectangle {
                     required property string description
                     required property string iconName
                     required property bool selected
+                    readonly property bool selectionInHoverTip: selected && tip.inOverlay
+                    readonly property bool activeForeground: toolSelection.covers(toolRow)
+                    objectName: "presetTool_" + toolId
                     width: toolList.width
                     Accessible.role: Accessible.Button
                     Accessible.name: title
@@ -101,13 +122,13 @@ Rectangle {
                             radius: Theme.radiusSmall
                             color: _visualPalette.glassMode
                                 ? "transparent"
-                                : toolRow.selected ? _visualPalette.primaryContainer
-                                : (toolMouse.containsMouse ? _visualPalette.surfaceContainer : "transparent")
+                                : toolRow.selectionInHoverTip ? _visualPalette.primaryContainer
+                                : (!toolRow.selected && toolMouse.containsMouse ? _visualPalette.surfaceContainer : "transparent")
                             GlassListHighlight {
                                 anchors.fill: parent
                                 cornerRadius: parent.radius
-                                selected: toolRow.selected
-                                hovered: toolMouse.containsMouse
+                                selected: toolRow.selectionInHoverTip
+                                hovered: !toolRow.selected && toolMouse.containsMouse
                             }
                         }
                         foreground: Item {
@@ -129,16 +150,16 @@ Rectangle {
                                     radius: Theme.radiusSmall
                                     color: _visualPalette.glassMode ? "transparent" : _visualPalette.surface
                                     GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surface; z: -0.5 }
-                                    MaterialIcon { anchors.fill: parent; icon: toolRow.iconName || "terminal"; iconSize: 18; color: toolRow.selected ? _visualPalette.primary : _visualPalette.secondary }
+                                    MaterialIcon { anchors.fill: parent; icon: toolRow.iconName || "terminal"; iconSize: 18; color: toolRow.activeForeground ? _visualPalette.primary : _visualPalette.secondary }
                                 }
                                 ColumnLayout {
                                     id: titleColumn
                                     Layout.fillWidth: true
                                     spacing: 1
-                                    Text { id: titleText; Layout.fillWidth: true; text: toolRow.title; color: toolRow.selected ? _visualPalette.primary : _visualPalette.textPrimary; font.pixelSize: Theme.fontBody; font.weight: toolRow.selected ? Font.Bold : Font.Normal; elide: Text.ElideRight }
+                                    Text { id: titleText; Layout.fillWidth: true; text: toolRow.title; color: toolRow.activeForeground ? _visualPalette.primary : _visualPalette.textPrimary; font.pixelSize: Theme.fontBody; font.weight: toolRow.selected ? Font.Bold : Font.Normal; elide: Text.ElideRight }
                                     Text { id: descriptionText; Layout.fillWidth: true; text: toolRow.description; color: _visualPalette.textSecondary; font.pixelSize: Theme.fontMicro; elide: Text.ElideRight }
                                 }
-                                MaterialIcon { icon: "chevron_right"; iconSize: 18; color: toolRow.selected ? _visualPalette.primary : _visualPalette.textSecondary }
+                                MaterialIcon { icon: "chevron_right"; iconSize: 18; color: toolRow.activeForeground ? _visualPalette.primary : _visualPalette.textSecondary }
                             }
                         }
                     }
@@ -148,7 +169,14 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.controller.selectTool(toolRow.toolId)
+                        onClicked: {
+                            toolList.pointerSelecting = true
+                            try {
+                                root.controller.selectTool(toolRow.toolId)
+                            } finally {
+                                toolList.pointerSelecting = false
+                            }
+                        }
                     }
                 }
             }

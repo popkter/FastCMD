@@ -10,7 +10,7 @@ RowLayout {
     id: root
     property var backend: null
     property bool captionAction: false
-    readonly property bool popupVisible: screenPopup.opened
+    readonly property bool popupVisible: screenPopup.visible
     property string lastSelectedId: ""
     property string lastSerial: ""
     spacing: 4
@@ -31,7 +31,7 @@ RowLayout {
         const point = root.mapToItem(Overlay.overlay, 0, root.height)
         screenPopup.x = Math.max(8, Math.min(point.x, Overlay.overlay.width - screenPopup.width - 8))
         screenPopup.y = point.y + 6
-        screenPopup.open()
+        screenPresentation.openFromPointer()
     }
     Component.onCompleted: {
         syncSelection()
@@ -92,6 +92,12 @@ RowLayout {
         width: Math.min(320, Overlay.overlay ? Overlay.overlay.width - 16 : 320)
         padding: 8
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        transformOrigin: Popup.TopLeft
+        enter: screenPresentation.enter
+        PopupPresentation {
+            id: screenPresentation
+            popup: screenPopup
+        }
         background: AppPopupSurface { }
         contentItem: ColumnLayout {
             spacing: 6

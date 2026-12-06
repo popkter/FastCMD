@@ -14,11 +14,20 @@ Item {
     readonly property bool scriptDeviceVisible: scriptActionsVisible && androidBackend !== null
     readonly property bool compactScriptActions: scriptDeviceVisible && hostWindow.width < 1100
     property var terminalController: null
+    property var createVerticalTab: null
     property bool terminalTabsVisible: false
     property bool terminalTabsEnabled: true
     signal terminalFocusRequested()
     signal toastRequested(string message, bool error)
     readonly property real maxTerminalBarWidth: Math.max(160, controls.x - root.hostWindow.titleBarHeight - 64)
+    function createHorizontalTab(pointer) {
+        if (terminalTabsLoader.item)
+            terminalTabsLoader.item.createTab(pointer)
+        else {
+            terminalController.createTerminalTab()
+            terminalFocusRequested()
+        }
+    }
     property bool scriptActionsVisible: false
     property bool scriptActionsEnabled: true
     property bool scriptSelected: false
@@ -59,7 +68,7 @@ Item {
     }
     Connections {
         target: root.hostWindow.chromeController
-        function onSystemMenuRequested(x, y) { windowMenu.showAt(x, y) }
+        function onSystemMenuRequested(x, y, fromPointer) { windowMenu.showAt(x, y, fromPointer) }
     }
 
     Binding {
@@ -170,7 +179,14 @@ Item {
                 text: "新建终端"
                 Accessible.name: "新建终端 (Ctrl+Shift+T)"
                 enabled: !!root.terminalController?.canCreateTerminalTab
-                onClicked: { root.terminalController.createTerminalTab(); root.terminalFocusRequested() }
+                onClicked: {
+                    if (root.createVerticalTab)
+                        root.createVerticalTab(pointerActivating)
+                    else {
+                        root.terminalController.createTerminalTab()
+                        root.terminalFocusRequested()
+                    }
+                }
             }
             TerminalChromeAction {
                 id: switchTerminalLayout
@@ -458,15 +474,13 @@ Item {
                     id: glyph
                     objectName: "captionGlyph"
                     anchors.centerIn: parent
-                    width: Theme.captionGlyphSize
-                    height: Theme.captionGlyphSize
+                    width: Theme.windowControlGlyphSize
+                    height: Theme.windowControlGlyphSize
                     onPaint: {
                         const ctx = getContext("2d")
                         ctx.reset()
-                        const glyphScale = glyph.width / 10
-                        ctx.scale(glyphScale, glyphScale)
                         ctx.strokeStyle = button.foreground
-                        ctx.lineWidth = 1 / glyphScale
+                        ctx.lineWidth = 1
                         ctx.lineJoin = "round"
                         ctx.beginPath()
                         if (button.index === 0) {

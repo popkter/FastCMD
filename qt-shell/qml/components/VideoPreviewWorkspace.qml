@@ -320,50 +320,11 @@ Item {
             radius: Theme.radiusSmall
         }
     }
-    Popup {
+    StatusToast {
         id: captureToast
         objectName: "videoCaptureToast"
-        parent: Overlay.overlay
-        property string message: ""
-        property bool error: false
-        function showMessage(value, isError) {
-            message = value
-            error = isError
-            open()
-            captureToastTimer.restart()
-        }
-        x: Math.round((parent.width - width) / 2)
         y: 18
-        width: Math.min(320, parent.width - 24)
-        height: 54
-        padding: Theme.space16
-        modal: false
-        focus: false
-        closePolicy: Popup.NoAutoClose
-        background: AppPopupSurface {
-            fillColor: captureToast.error ? _visualPalette.errorContainer : _visualPalette.popupSurface
-            outlineColor: captureToast.error ? _visualPalette.errorColor : _visualPalette.outlineVariant
-        }
-        contentItem: RowLayout {
-            spacing: Theme.space12
-            MaterialIcon {
-                icon: captureToast.error ? "error" : "check_circle"
-                iconSize: 22
-                color: captureToast.error ? _visualPalette.errorColor : _visualPalette.success
-            }
-            Text {
-                Layout.fillWidth: true
-                text: captureToast.message
-                color: _visualPalette.textPrimary
-                font.pixelSize: Theme.fontBody
-                elide: Text.ElideRight
-            }
-        }
-        Timer {
-            id: captureToastTimer
-            interval: 2400
-            onTriggered: captureToast.close()
-        }
+        width: parent ? Math.min(320, parent.width - 24) : 320
     }
     Popup {
         id: listDrawer
@@ -590,9 +551,15 @@ Item {
                     showHoverTips: false; border.width: 0
                     color: hovered ? Qt.alpha(_visualPalette.errorColor, 0.14) : "transparent"
                     foregroundColor: hovered ? _visualPalette.errorColor : _visualPalette.textSecondary
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 650
-                    ToolTip.text: "清空播放列表"
+                    HoverHandler {
+                        id: clearTipHover
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                    }
+                    AppToolTip {
+                        requested: clearTipHover.hovered
+                        delay: 650
+                        text: "清空播放列表"
+                    }
                     onClicked: if (root.controller) root.controller.clearPlaylist()
                 }
                 PrimaryButton {
@@ -723,10 +690,15 @@ Item {
                         visible: listDrawer.dragSourceIndex >= 0 && listDrawer.dropTargetIndex === row.index
                             && listDrawer.dragSourceIndex !== row.index
                     }
-                    ToolTip.visible: rowPointer.containsMouse && !remove.hovered && !row.dragging
-                        && (row.modelData.path || row.modelData.name || "").length > 0
-                    ToolTip.delay: 650
-                    ToolTip.text: row.modelData.path || row.modelData.name
+                    HoverHandler {
+                        id: rowTipHover
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                    }
+                    AppToolTip {
+                        requested: rowTipHover.hovered && !remove.hovered && !row.dragging && text.length > 0
+                        delay: 650
+                        text: row.modelData.path || row.modelData.name || ""
+                    }
                     MouseArea {
                         id: rowPointer
                         property real pressY: 0

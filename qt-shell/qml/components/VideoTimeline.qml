@@ -474,6 +474,10 @@ ColumnLayout {
                 : Math.abs(mouseX - playhead.x) < 12 ? Qt.OpenHandCursor : Qt.PointingHandCursor
             property real dragX: 0
             property real dragStart: 0
+            HoverHandler {
+                id: previewHover
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+            }
             onEntered: { root.hovering = true; root.updateHover(mouseX) }
             onExited: if (!pressed) root.endHover()
             onPressed: mouse => {
@@ -553,8 +557,17 @@ ColumnLayout {
         padding: 8
         modal: false; dim: false; focus: false
         closePolicy: Popup.NoAutoClose
-        visible: root.hovering && !pointer.pressed && root.visible && root.duration > 0
+        visible: previewHover.hovered && root.hovering && !pointer.pressed && root.visible && root.duration > 0
             && height >= 90
+        enter: previewPresentation.enter
+        // Hide at once on press so scrubbing retains the timeline's pointer grab.
+        PopupPresentation {
+            id: previewPresentation
+            popup: preview
+            animateOpening: true
+            duration: Theme.tooltipMotionDuration
+            collapsedScale: 1
+        }
         x: Math.max(8, Math.min(parent.width - width - 8, root.previewPoint.x - width / 2))
         y: Math.max(8, root.previewPoint.y - height - 10)
         background: AppPopupSurface {

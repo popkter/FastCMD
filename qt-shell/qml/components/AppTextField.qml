@@ -30,7 +30,12 @@ TextField {
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
         Accessible.name: "清空输入"
+        PressFeedback {
+            id: pressFeedback
+            pressed: clearButton.pressed
+        }
         background: Rectangle {
+            scale: pressFeedback.scale
             radius: Theme.radiusSmall
             color: !_visualPalette.glassMode && clearButton.hovered ? _visualPalette.primaryContainerHover : "transparent"
             GlassSurface {
@@ -45,6 +50,7 @@ TextField {
             }
         }
         contentItem: MaterialIcon {
+            scale: pressFeedback.scale
             icon: "close"
             iconSize: 16
             color: clearButton.hovered ? _visualPalette.primary : _visualPalette.textSecondary

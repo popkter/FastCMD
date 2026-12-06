@@ -24,7 +24,7 @@ public slots:
     void syncTitleBarTheme();
 
 signals:
-    void systemMenuRequested(qreal x, qreal y);
+    void systemMenuRequested(qreal x, qreal y, bool fromPointer);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -36,7 +36,7 @@ private:
     void resetButtons();
     void extendFrame();
     int hitTest(int x, int y) const;
-    void requestMenu(int x, int y);
+    void requestMenu(int x, int y, bool fromPointer);
     QPointer<QWindow> m_window;
     quintptr m_hwnd = 0;
     int m_pressed = -1;

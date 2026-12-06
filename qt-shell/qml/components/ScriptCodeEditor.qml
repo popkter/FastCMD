@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
@@ -11,6 +12,22 @@ ColumnLayout {
     property int editorFontSize: Theme.fontSupporting
     property bool wordWrap: false
     onWordWrapChanged: if (wordWrap) viewport.contentX = 0
+    property bool holdDocumentGeometry: false
+    property size _heldViewportSize
+    // Null outside an expand/collapse. Keep the original intent across reversals.
+    property var _cursorVisibleBeforeResize: null
+    onHoldDocumentGeometryChanged: {
+        if (holdDocumentGeometry)
+            _heldViewportSize = Qt.size(viewport.width, viewport.height)
+    }
+    readonly property size _documentViewportSize: holdDocumentGeometry
+        ? _heldViewportSize : Qt.size(viewport.width, viewport.height)
+    Connections {
+        target: root.Window.window
+        enabled: root._cursorVisibleBeforeResize !== null && !root.holdDocumentGeometry
+        function onFrameSwapped() { Qt.callLater(root.finishViewportResize) }
+    }
+    onVisibleChanged: if (!visible) _cursorVisibleBeforeResize = null
     property alias textArea: commandArea
     property alias text: commandArea.text
     property bool findBarOpen: false
@@ -125,10 +142,25 @@ ColumnLayout {
         editorFontSize = delta === 0 ? Theme.fontSupporting : Math.max(10, Math.min(24, editorFontSize + delta))
     }
 
+    function beginViewportResize() {
+        if (_cursorVisibleBeforeResize !== null) return
+        const cursor = commandArea.cursorRectangle
+        _cursorVisibleBeforeResize = cursor.y + cursor.height > viewport.contentY
+            && cursor.y < viewport.contentY + viewport.height
+            && cursor.x + cursor.width > viewport.contentX
+            && cursor.x < viewport.contentX + viewport.width
+    }
+
+    function finishViewportResize() {
+        if (holdDocumentGeometry || _cursorVisibleBeforeResize === null) return
+        if (_cursorVisibleBeforeResize) revealSelection()
+        _cursorVisibleBeforeResize = null
+    }
+
     function revealSelection() {
         if (commandArea.cursorPosition < 0 || commandArea.cursorPosition > commandArea.length)
             return
-        const rect = commandArea.positionToRectangle(commandArea.cursorPosition)
+        const rect = commandArea.cursorRectangle
         if (rect.y < viewport.contentY)
             viewport.contentY = Math.max(0, rect.y)
         else if (rect.y + rect.height > viewport.contentY + viewport.height)
@@ -338,6 +370,7 @@ ColumnLayout {
         Layout.fillHeight: true
         spacing: 0
         Rectangle {
+            id: lineNumberGutter
             Layout.fillHeight: true
             Layout.preferredWidth: Math.max(40, String(root.lineStarts.length).length * root.editorFontSize + 12)
             color: _visualPalette.surfaceContainer
@@ -354,16 +387,18 @@ ColumnLayout {
                     required property int index
                     required property int modelData
                     objectName: "scriptEditorLineNumber_" + (index + 1)
-                    // Reevaluate after wrapping, font changes and document relayout.
+                    // A horizontal resize changes the line positions only when wrapping is on.
                     readonly property rect lineRect: {
-                        const layoutHeight = commandArea.contentHeight
-                        const layoutWidth = commandArea.width
+                        if (root.wordWrap) {
+                            const layoutHeight = commandArea.contentHeight
+                            const layoutWidth = commandArea.width
+                        }
                         const fontSize = commandArea.font.pixelSize
                         const wrapMode = commandArea.wrapMode
                         return commandArea.positionToRectangle(Math.min(modelData, commandArea.length))
                     }
                     y: lineRect.y - viewport.contentY
-                    width: parent.width - 8
+                    width: lineNumberGutter.width - 8
                     height: lineRect.height
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
@@ -379,26 +414,26 @@ ColumnLayout {
         Flickable {
             id: viewport
             objectName: "scriptEditorViewport"
+            onWidthChanged: if (root._cursorVisibleBeforeResize === true) root.revealSelection()
+            onHeightChanged: if (root._cursorVisibleBeforeResize === true) root.revealSelection()
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             acceptedButtons: Qt.NoButton
             boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.AutoFlickIfNeeded
-            // Own the text geometry instead of letting TextArea.flickable resize it.
-            // In NoWrap, contentWidth measures the natural (unwrapped) text width.
-            contentWidth: root.wordWrap ? width : Math.max(width,
-                commandArea.contentWidth + commandArea.leftPadding + commandArea.rightPadding)
-            contentHeight: Math.max(height,
-                commandArea.contentHeight + commandArea.topPadding + commandArea.bottomPadding)
+            flickableDirection: root.wordWrap ? Flickable.VerticalFlick : Flickable.AutoFlickIfNeeded
+            contentWidth: Math.max(width, commandArea.width)
+            contentHeight: Math.max(height, commandArea.height)
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             ScrollBar.horizontal: ScrollBar { policy: root.wordWrap ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded }
 
             TextArea {
                 id: commandArea
                 objectName: "commandEditorScriptText"
-                width: viewport.contentWidth
-                height: viewport.contentHeight
+                // The viewport can resize and clip the document without relaying out its text on every frame.
+                width: root.wordWrap ? root._documentViewportSize.width : Math.max(root._documentViewportSize.width,
+                    contentWidth + leftPadding + rightPadding)
+                height: Math.max(root._documentViewportSize.height, contentHeight + topPadding + bottomPadding)
                 leftPadding: 12
                 rightPadding: 12
                 topPadding: 10
@@ -437,7 +472,8 @@ ColumnLayout {
                     onExtractParameterRequested: root.extractParameterRequested()
                 }
                 onTextChanged: if (root.findBarOpen) root.refreshMatches(false)
-                onCursorRectangleChanged: if (activeFocus && !selectionPointer.active) root.revealSelection()
+                onCursorRectangleChanged: if (activeFocus && !selectionPointer.active
+                    && root._cursorVisibleBeforeResize !== false) root.revealSelection()
                 Keys.onPressed: event => {
                     const ctrl = event.modifiers & Qt.ControlModifier
                     const shift = event.modifiers & Qt.ShiftModifier

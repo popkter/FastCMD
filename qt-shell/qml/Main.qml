@@ -476,6 +476,7 @@ ApplicationWindow {
             androidBackend: androidController
             selectedScript: appController.selectedTool
             terminalController: developerConsoleController
+            createVerticalTab: fromPointer => terminalPage.createTab(fromPointer)
             terminalTabsVisible: window.developerSelected && !window.settingsSelected
             terminalTabsEnabled: !window.applicationOverlayVisible
             onTerminalFocusRequested: Qt.callLater(terminalPage.focusTerminal)
@@ -521,6 +522,8 @@ ApplicationWindow {
             spacing: 0
 
             Rectangle {
+                id: navigationRail
+                property bool _pointerSelecting: false
                 Layout.preferredWidth: window.primaryNavWidth
                 Layout.minimumWidth: window.primaryNavWidth
                 Layout.maximumWidth: window.primaryNavWidth
@@ -529,11 +532,30 @@ ApplicationWindow {
                 clip: false
                 z: 2
 
+                function selectFromPointer(selectPage) {
+                    _pointerSelecting = true
+                    try {
+                        selectPage()
+                    } finally {
+                        _pointerSelecting = false
+                    }
+                }
+
+                NavigationIndicator {
+                    id: primaryNavigationBackground
+                    objectName: "primaryNavigationIndicator"
+                    currentItem: terminalNav.selected ? terminalNav : customNav.selected ? customNav
+                        : presetNav.selected ? presetNav : settingsNav.selected ? settingsNav : null
+                    animateChange: navigationRail._pointerSelecting
+                }
+
                 ColumnLayout {
                     anchors.fill: parent
+                    z: 1
                     spacing: 0
 
                     NavItem {
+                        id: terminalNav
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         visible: true
@@ -543,9 +565,12 @@ ApplicationWindow {
                         compact: window.compactPrimaryNav
                         dense: window.compactHeight
                         selected: window.developerSelected && !window.settingsSelected
-                        onClicked: window.openTerminalPage()
+                        sharedSelectionBackground: true
+                        selectedForeground: primaryNavigationBackground.covers(terminalNav)
+                        onClicked: navigationRail.selectFromPointer(window.openTerminalPage)
                     }
                     NavItem {
+                        id: customNav
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         label: "自定义"
@@ -555,10 +580,13 @@ ApplicationWindow {
                         dense: window.compactHeight
                         selected: !window.developerSelected && !window.settingsSelected
                             && appController.section === "custom"
-                        onClicked: window.openCustomScriptsPage()
+                        sharedSelectionBackground: true
+                        selectedForeground: primaryNavigationBackground.covers(customNav)
+                        onClicked: navigationRail.selectFromPointer(window.openCustomScriptsPage)
                     }
 
                     NavItem {
+                        id: presetNav
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         label: "预设"
@@ -568,10 +596,13 @@ ApplicationWindow {
                         dense: window.compactHeight
                         selected: !window.developerSelected && !window.settingsSelected
                             && appController.section === "preset"
-                        onClicked: window.openPresetFunctionsPage()
+                        sharedSelectionBackground: true
+                        selectedForeground: primaryNavigationBackground.covers(presetNav)
+                        onClicked: navigationRail.selectFromPointer(window.openPresetFunctionsPage)
                     }
 
                     NavItem {
+                        id: settingsNav
                         objectName: "settingsNavButton"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -581,7 +612,9 @@ ApplicationWindow {
                         compact: window.compactPrimaryNav
                         dense: window.compactHeight
                         selected: window.settingsSelected
-                        onClicked: window.openSettingsDialog()
+                        sharedSelectionBackground: true
+                        selectedForeground: primaryNavigationBackground.covers(settingsNav)
+                        onClicked: navigationRail.selectFromPointer(window.openSettingsDialog)
                     }
 
                     NavItem {
@@ -672,6 +705,7 @@ ApplicationWindow {
                         controller: developerConsoleController
                         parentWindow: window
                         tabsInTitleBar: window.customTitleBar
+                        createTitleBarTab: fromPointer => titleBar.createHorizontalTab(fromPointer)
                         onCreateScriptRequested: function(command, kind) {
                             window.openCommandEditorForCreate(command, kind)
                         }
@@ -722,59 +756,17 @@ ApplicationWindow {
         }
     }
 
-    Popup {
+    StatusToast {
         id: customTransferToast
-        parent: Overlay.overlay
-        property string message: ""
-        property bool error: false
-
-        function showMessage(value, isError) {
-            message = value
-            error = isError
-            open()
-            closeTimer.restart()
-        }
-
-        x: Math.round((Overlay.overlay.width - width) / 2)
-        y: Overlay.overlay.height - height - Theme.space40
-        width: Math.min(440, Overlay.overlay.width - 24)
-        height: 54
-        padding: Theme.space16
-        modal: false
-        closePolicy: Popup.NoAutoClose
-        background: AppPopupSurface {
-            fillColor: customTransferToast.error
-                       ? Theme.errorContainer : Theme.popupSurface
-            outlineColor: customTransferToast.error
-                          ? Theme.errorColor : Theme.outlineVariant
-        }
-        contentItem: RowLayout {
-            spacing: Theme.space12
-            MaterialIcon {
-                icon: customTransferToast.error ? "error" : "check_circle"
-                iconSize: 22
-                color: customTransferToast.error ? Theme.errorColor : Theme.success
-            }
-            Text {
-                Layout.fillWidth: true
-                text: customTransferToast.message
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontBody
-                elide: Text.ElideRight
-            }
-        }
-        Timer {
-            id: closeTimer
-            interval: 2400
-            onTriggered: customTransferToast.close()
-        }
+        y: parent ? parent.height - height - Theme.space40 : 0
+        width: parent ? Math.min(440, parent.width - 24) : 440
     }
 
     PowerShellPluginDialog {
         id: powershellPluginDialog
         controller: developerConsoleController
         parentWindow: window
-        onClosed: {
+        onAboutToHide: {
             if (!developerConsoleController.pluginInstalled) {
                 window.terminalEnablePending = false
                 window.terminalOpenPending = false
@@ -992,7 +984,8 @@ ApplicationWindow {
             window.queueUpdateDialog()
         }
         function onBackgroundDownloadFinished() {
-            if (!updateDialogLoader.item || !updateDialogLoader.item.visible)
+            const dialog = updateDialogLoader.item
+            if (!dialog || !dialog.visible || dialog.closing)
                 window.queueUpdateDialog()
         }
     }

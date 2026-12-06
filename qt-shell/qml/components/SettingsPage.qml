@@ -20,7 +20,7 @@ Rectangle {
     signal updateDialogRequested()
     color: "transparent"
 
-    function scrollToBottom() {
+    function scrollToBottom() {     
         settingsFlick.contentY = Math.max(0, settingsFlick.contentHeight - settingsFlick.height)
     }
 
@@ -277,58 +277,22 @@ Rectangle {
                         objectName: "themeChoiceRow"
                         label: "主题"
                         stacked: true
-                        GridLayout {
-                            columns: Math.min(3, Math.max(1, themeRepeater.count))
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            columnSpacing: Theme.space8
-                            rowSpacing: Theme.space8
-                            Repeater {
-                                id: themeRepeater
-                                model: root.controller.themeStyles.filter(theme => theme.id !== "glass")
-                                delegate: PrimaryButton {
-                                    required property var modelData
-                                    objectName: "themeStyleChoice_" + modelData.id
-                                    readonly property bool chosen: modelData.id === "material3"
-                                        ? root.isDefaultTheme : root.controller.themeStyle === modelData.id
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 0
-                                    Layout.minimumWidth: 0
-                                    implicitHeight: 32
-                                    text: {
-                                        switch (modelData.id) {
-                                        case "material3": return "Material"
-                                        case "mario": return "热烈"
-                                        case "winxp": return "经典"
-                                        default: return modelData.name
-                                        }
-                                    }
-                                    iconName: {
-                                        switch (modelData.id) {
-                                        case "material3": return "palette"
-                                        case "mario": return "whatshot"
-                                        case "winxp": return "history"
-                                        default: return "style"
-                                        }
-                                    }
-                                    glyphSize: 18
-                                    contentSpacing: Theme.space4
-                                    labelFontSize: Theme.fontSupporting
-                                    labelFontWeight: Font.Normal
-                                    radius: Theme.radiusSmall
-                                    tonal: true
-                                    border.width: chosen ? 1 : 0
-                                    border.color: _visualPalette.primary
-                                    color: chosen
-                                        ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
-                                    foregroundColor: chosen
-                                        ? _visualPalette.primaryText : _visualPalette.textPrimary
-                                    Accessible.name: text + "主题"
-                                    onClicked: {
-                                        if (modelData.id !== "material3" || !root.isDefaultTheme)
-                                            root.controller.saveThemeStyle(modelData.id)
-                                    }
+                        SettingsChoiceGroup {
+                            columns: Math.min(3, options.length)
+                            currentValue: root.isDefaultTheme ? "material3" : root.controller.themeStyle
+                            optionNamePrefix: "themeStyleChoice_"
+                            accessibleSuffix: "主题"
+                            options: root.controller.themeStyles.filter(theme => theme.id !== "glass").map(theme => {
+                                switch (theme.id) {
+                                case "material3": return {value: theme.id, label: "Material", icon: "palette"}
+                                case "mario": return {value: theme.id, label: "热烈", icon: "whatshot"}
+                                case "winxp": return {value: theme.id, label: "经典", icon: "history"}
+                                default: return {value: theme.id, label: theme.name, icon: "style"}
                                 }
+                            })
+                            onChoiceSelected: function(value) {
+                                if (value !== "material3" || !root.isDefaultTheme)
+                                    root.controller.saveThemeStyle(value)
                             }
                         }
                     }
@@ -338,39 +302,16 @@ Rectangle {
                         enabled: root.isDefaultTheme
                         opacity: enabled ? 1 : 0.48
                         stacked: true
-                        Repeater {
-                            model: [
+                        SettingsChoiceGroup {
+                            currentValue: root.isDefaultTheme ? root.controller.themeMode : "light"
+                            optionNamePrefix: "themeChoice_"
+                            accessibleSuffix: "主题"
+                            options: [
                                 {label: "浅色", value: "light", icon: "light_mode"},
                                 {label: "深色", value: "dark", icon: "dark_mode"},
                                 {label: "系统", value: "system", icon: "computer"}
                             ]
-                            delegate: PrimaryButton {
-                                required property var modelData
-                                objectName: "themeChoice_" + modelData.value
-                                enabled: root.isDefaultTheme
-                                readonly property bool chosen: root.isDefaultTheme
-                                    ? root.controller.themeMode === modelData.value : modelData.value === "light"
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 0
-                                Layout.minimumWidth: 0
-                                implicitHeight: 32
-                                text: modelData.label
-                                iconName: modelData.icon
-                                glyphSize: 18
-                                contentSpacing: Theme.space4
-                                labelFontSize: Theme.fontSupporting
-                                labelFontWeight: Font.Normal
-                                radius: Theme.radiusSmall
-                                tonal: true
-                                border.width: chosen ? 1 : 0
-                                border.color: enabled ? _visualPalette.primary : _visualPalette.outline
-                                color: !enabled ? (chosen ? _visualPalette.surfaceContainerHigh : "transparent") : chosen
-                                    ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
-                                foregroundColor: !enabled ? _visualPalette.textSecondary : chosen
-                                    ? _visualPalette.primaryText : _visualPalette.textPrimary
-                                Accessible.name: modelData.label + "主题"
-                                onClicked: if (enabled) root.controller.saveThemeMode(modelData.value)
-                            }
+                            onChoiceSelected: function(value) { root.controller.saveThemeMode(value) }
                         }
                     }
                     ToggleRow {
@@ -381,43 +322,20 @@ Rectangle {
                         onToggled: function(value) { root.controller.saveThemeStyle(value ? "glass" : "material3") }
                     }
                     SettingRow {
+                        objectName: "launcherStyleRow"
                         label: "悬浮窗样式"
                         stacked: true
-                        Repeater {
-                            model: [
+                        SettingsChoiceGroup {
+                            currentValue: root.controller.floatingLauncherEnabled ? root.controller.floatingLauncherStyle : "off"
+                            optionNamePrefix: "launcherStyleChoice_"
+                            accessibleSuffix: "悬浮窗样式"
+                            options: [
                                 {label: "关闭", value: "off", icon: "block"},
                                 {label: "默认", value: "default", icon: "widgets"},
                                 {label: "Decade", value: "decade", icon: "style"},
                                 {label: "ZIO", value: "zio", icon: "watch"}
                             ]
-                            delegate: PrimaryButton {
-                                required property var modelData
-                                objectName: "launcherStyleChoice_" + modelData.value
-                                readonly property bool chosen: modelData.value === "off"
-                                    ? !root.controller.floatingLauncherEnabled
-                                    : root.controller.floatingLauncherEnabled
-                                        && root.controller.floatingLauncherStyle === modelData.value
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 0
-                                Layout.minimumWidth: 0
-                                implicitHeight: 32
-                                text: modelData.label
-                                iconName: modelData.icon
-                                glyphSize: 18
-                                contentSpacing: Theme.space4
-                                labelFontSize: Theme.fontSupporting
-                                labelFontWeight: Font.Normal
-                                radius: Theme.radiusSmall
-                                tonal: true
-                                border.width: chosen ? 1 : 0
-                                border.color: _visualPalette.primary
-                                color: chosen
-                                    ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
-                                foregroundColor: chosen
-                                    ? _visualPalette.primaryText : _visualPalette.textPrimary
-                                Accessible.name: modelData.label + "悬浮窗样式"
-                                onClicked: root.controller.saveFloatingLauncherStyle(modelData.value)
-                            }
+                            onChoiceSelected: function(value) { root.controller.saveFloatingLauncherStyle(value) }
                         }
                     }
                 }
@@ -518,38 +436,17 @@ Rectangle {
                         objectName: "updateFrequencyChoice"
                         label: "检查频率"
                         stacked: true
-                        Repeater {
-                            model: [
+                        SettingsChoiceGroup {
+                            currentValue: root.updateBackend.updateCheckFrequency
+                            optionNamePrefix: "updateFrequency_"
+                            accessibleSuffix: "检查更新"
+                            options: [
                                 {label: "手动", value: "never", icon: "touch_app"},
                                 {label: "每天", value: "daily", icon: "today"},
                                 {label: "每周", value: "weekly", icon: "date_range"},
                                 {label: "每次启动", value: "startup", icon: "power_settings_new"}
                             ]
-                            delegate: PrimaryButton {
-                                required property var modelData
-                                objectName: "updateFrequency_" + modelData.value
-                                readonly property bool chosen: root.updateBackend.updateCheckFrequency === modelData.value
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 0
-                                Layout.minimumWidth: 0
-                                implicitHeight: 32
-                                text: modelData.label
-                                iconName: modelData.icon
-                                glyphSize: 18
-                                contentSpacing: Theme.space4
-                                labelFontSize: Theme.fontSupporting
-                                labelFontWeight: Font.Normal
-                                radius: Theme.radiusSmall
-                                tonal: true
-                                border.width: chosen ? 1 : 0
-                                border.color: _visualPalette.primary
-                                color: chosen
-                                    ? _visualPalette.primaryContainer : hovered ? _visualPalette.navigationHover : "transparent"
-                                foregroundColor: chosen
-                                    ? _visualPalette.primaryText : _visualPalette.textPrimary
-                                Accessible.name: modelData.label + "检查更新"
-                                onClicked: root.updateBackend.setUpdateCheckFrequency(modelData.value)
-                            }
+                            onChoiceSelected: function(value) { root.updateBackend.setUpdateCheckFrequency(value) }
                         }
                     }
                     SettingsAction {

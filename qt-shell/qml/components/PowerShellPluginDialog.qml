@@ -8,6 +8,7 @@ AppDialog {
     readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
+    animatePresentation: true
     required property var controller
     required property var parentWindow
     property bool cancelRequested: false
@@ -16,11 +17,12 @@ AppDialog {
     closePolicy: controller.pluginInstalling ? Popup.NoAutoClose : Popup.CloseOnEscape
 
     function cancel() {
+        if (closing) return
         if (!controller.pluginInstalling) { close(); return }
         if (!cancelRequested && controller.cancelPowerShellPluginInstall())
             cancelRequested = true
     }
-    onOpened: cancelRequested = false
+    onAboutToShow: cancelRequested = false
     onClosed: cancelRequested = false
     Connections {
         target: root.controller
@@ -77,7 +79,7 @@ AppDialog {
                 text: root.controller.pluginInstalling ? "安装中…" : root.controller.pluginInstalled ? "已安装" : "安装使用"; iconName: ""
                 primaryAction: true
                 enabled: !root.controller.pluginInstalling && !root.controller.pluginInstalled
-                onClicked: root.controller.installPowerShellPlugin()
+                onClicked: if (!root.closing) root.controller.installPowerShellPlugin()
             }
         }
     }

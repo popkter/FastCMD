@@ -10,6 +10,7 @@ Item {
     property bool hovered: false
     property bool available: true
     property Item activationSource: null
+    property real controlScale: 1
     property int maximumWidth: 360
     // Keep legacy bindings compatible; reveals are always horizontal.
     property int expansionDirection: Qt.Horizontal
@@ -47,7 +48,9 @@ Item {
             _visualPalette.darkMode ? 0.88 : 0.84)
     readonly property real edgeMargin: 8
     readonly property real gap: 6
+    property int boundsRevision: 0
     readonly property rect controlBounds: {
+        const _rev = boundsRevision
         if (!hostLayer)
             return Qt.rect(0, 0, width, height)
         // Track ancestor geometry and scale as well as the control itself.
@@ -81,7 +84,12 @@ Item {
     readonly property bool inOverlay: reveal > 0 && visible && !!hostLayer
     readonly property color resolvedPillColor: hasCustomPillColor ? pillColor : _visualPalette.navigationHover
 
-    onHoveredChanged: if (!hovered) dismissed = false
+    onHoveredChanged: {
+        if (hovered)
+            ++boundsRevision
+        else
+            dismissed = false
+    }
     onCanShowChanged: {
         if (canShow)
             showDelay.restart()
@@ -125,6 +133,7 @@ Item {
         id: showDelay
         interval: Theme.tooltipDelay
         onTriggered: {
+            ++root.boundsRevision
             motion.to = 1
             motion.restart()
         }
@@ -153,6 +162,7 @@ Item {
         id: surface
         objectName: "hoverTipSurface"
         anchors.fill: parent
+        scale: root.controlScale
         visible: !root.inOverlay
 
         Rectangle {
@@ -172,6 +182,7 @@ Item {
         y: root.inOverlay ? root.controlBounds.y - expandingPill.y : 0
         width: root.width
         height: root.height
+        scale: root.inOverlay ? 1 : root.controlScale
         // Reparenting bypasses the control's scaled card/window ancestors.
         // Retain the mapped size while keeping the original layout dimensions.
         transform: Scale {

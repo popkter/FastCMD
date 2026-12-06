@@ -37,6 +37,11 @@ Item {
     property bool captionSelected: false
     readonly property bool hovered: mouseArea.containsMouse
     readonly property bool pressed: mouseArea.pressed
+    readonly property bool pointerActivating: mouseArea.pointerActivating
+    PressFeedback {
+        id: pressFeedback
+        pressed: root.enabled && root.pressed
+    }
     readonly property bool captionHighlight: captionAction && _visualPalette.glassMode
         && enabled && (hovered || pressed || captionSelected)
     readonly property color contentColor: foregroundColor.a > 0 ? foregroundColor
@@ -70,13 +75,12 @@ Item {
         textColor: _visualPalette.textPrimary
         hovered: root.hovered
         activationSource: root
+        controlScale: pressFeedback.scale
         available: root.showHoverTips && (root.compact || buttonLabel.truncated)
         text: root.text
         background: Rectangle {
             id: buttonBackground
             anchors.fill: parent
-            scale: _visualPalette.glassMode && root.pressed ? 0.965 : 1.0
-            Behavior on scale { enabled: _visualPalette.glassMode; NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
             color: _visualPalette.glassMode && root.color.a > 0 ? "transparent" : root.color.a === 0 && root.hovered && tip.available && root.enabled
                 ? _visualPalette.surfaceContainer : root.color
             border.width: root.pressed ? Theme.borderWidthMedium : Theme.borderWidthThin
@@ -161,10 +165,18 @@ Item {
 
     MouseArea {
         id: mouseArea
+        property bool pointerActivating: false
         anchors.fill: parent
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: root.clicked()
+        onClicked: {
+            pointerActivating = true
+            try {
+                root.clicked()
+            } finally {
+                pointerActivating = false
+            }
+        }
     }
 }

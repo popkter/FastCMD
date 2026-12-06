@@ -15,6 +15,7 @@ Item {
     required property var parentWindow
     signal createScriptRequested(string command, string kind)
     property bool tabsInTitleBar: false
+    property var createTitleBarTab: null
     readonly property bool verticalTabs: controller.terminalTabLayout === "vertical"
     readonly property var tabs: controller.terminalTabs
     property real pendingSidebarWidth: 0
@@ -55,6 +56,19 @@ Item {
     }
 
     function focusTerminal() { terminalView.forceActiveFocus() }
+
+    function createTab(pointer) {
+        if (verticalTabs && verticalTabBar.visible)
+            verticalTabBar.createTab(pointer)
+        else if (!verticalTabs && horizontalTabBar.visible)
+            horizontalTabBar.createTab(pointer)
+        else if (!verticalTabs && createTitleBarTab)
+            createTitleBarTab(pointer)
+        else {
+            controller.createTerminalTab()
+            focusTerminal()
+        }
+    }
 
     function copySelectionOrInterrupt() {
         if (terminalView.hasSelection) terminalView.copySelection()
@@ -141,6 +155,7 @@ Item {
                 spacing: 0
 
                 TerminalTabBar {
+                    id: horizontalTabBar
                     Layout.fillWidth: true
                     Layout.preferredHeight: _visualPalette.terminalToolbarHeight
                     visible: !root.tabsInTitleBar && !root.verticalTabs
@@ -154,6 +169,7 @@ Item {
                     spacing: 0
 
                     TerminalTabBar {
+                        id: verticalTabBar
                         objectName: "verticalTerminalTabs"
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: root.animatedSidebarWidth * root.sidebarReveal
@@ -248,7 +264,7 @@ Item {
                             anchors.fill: parent
                             visible: root.tabs.length === 0
                             acceptedButtons: Qt.RightButton
-                            onClicked: function(mouse) { terminalContextMenu.popup(this, mouse.x, mouse.y) }
+                            onClicked: function(mouse) { terminalContextMenu.popupFromPointer(this, mouse.x, mouse.y) }
                         }
 
                         TerminalView {
@@ -282,7 +298,7 @@ Item {
                             onInputGenerated: function(tabId, data) { root.controller.writeInputToTab(tabId, data) }
                             onTerminalSizeChanged: function(columns, rows) { root.controller.resizeTerminal(columns, rows) }
                             onTerminalTitleChanged: function(tabId, title) { root.controller.updateTerminalTitle(tabId, title) }
-                            onContextMenuRequested: function(x, y) { terminalContextMenu.popup(x, y) }
+                            onContextMenuRequested: function(x, y) { terminalContextMenu.popupFromPointer(terminalView, x, y) }
                         }
 
                         ColumnLayout {
@@ -309,7 +325,7 @@ Item {
                             PrimaryButton {
                                 Layout.alignment: Qt.AlignHCenter
                                 text: "新建终端"; iconName: "add"
-                                onClicked: root.controller.createTerminalTab()
+                                onClicked: root.createTab(pointerActivating)
                             }
                         }
 

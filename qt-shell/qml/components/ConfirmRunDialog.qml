@@ -8,6 +8,7 @@ AppDialog {
     readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
+    animatePresentation: true
     required property var controller
     required property var parentWindow
     property var pendingValues: ({})
@@ -34,7 +35,12 @@ AppDialog {
                 implicitHeight: Theme.controlHeight; radius: Theme.radiusSmall
                 text: "继续运行"; iconName: ""
                 primaryAction: true
-                onClicked: { root.close(); root.controller.runSelected(root.pendingValues) }
+                onClicked: {
+                    if (root.closing)
+                        return
+                    root.close()
+                    root.controller.runSelected(root.pendingValues)
+                }
             }
         }
     }

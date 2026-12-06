@@ -51,13 +51,32 @@ Item {
         function terminalDetached() {}
         property int createdTabs: 0
         property string createdInGroup: ""
-        function createTerminalTab() { ++createdTabs; return true }
+        property bool appendOnCreate: false
+        function createTerminalTab() {
+            ++createdTabs
+            if (appendOnCreate) {
+                activeTerminalTabId = "new" + createdTabs
+                terminalTabs = terminalTabs.map(tab => Object.assign({}, tab, { active: false })).concat([
+                    { tabId: activeTerminalTabId, title: "New terminal", groupId: "", active: true }
+                ])
+            }
+            return true
+        }
         function createTerminalTabInGroup(groupId) { createdInGroup = groupId; return true }
         function toggleTerminalGroup(groupId) {}
         signal terminalGroupCreatedByDrop(string groupId)
         function closeTerminalTab(tabId) {
             closedTabId = tabId
-            terminalTabs = terminalTabs.filter(tab => tab.tabId !== tabId)
+            const remaining = terminalTabs.filter(tab => tab.tabId !== tabId)
+            if (activeTerminalTabId === tabId)
+                activeTerminalTabId = remaining[0]?.tabId ?? ""
+            terminalTabs = remaining.map(tab => Object.assign({}, tab, { active: tab.tabId === activeTerminalTabId }))
+            return true
+        }
+        function closeOtherTerminalTabs(tabId) {
+            const others = terminalTabs.filter(tab => tab.tabId !== tabId)
+            for (const tab of others)
+                closeTerminalTab(tab.tabId)
             return true
         }
         function activateTerminalTab(tabId) { activeTerminalTabId = tabId }
@@ -109,7 +128,7 @@ Item {
         property int captionPressed: -1
         property rect titleBarActionsRect
         property QtObject chromeController: QtObject {
-            signal systemMenuRequested(real x, real y)
+            signal systemMenuRequested(real x, real y, bool fromPointer)
         }
     }
 
@@ -150,6 +169,7 @@ Item {
             controller.closedTabId = ""
             controller.createdTabs = 0
             controller.createdInGroup = ""
+            controller.appendOnCreate = false
             controller.canCreateTerminalTab = true
             controller.activeTerminalDirectory = "D:/Code/FastCmd"
             controller.openedDirectory = ""
@@ -167,6 +187,248 @@ Item {
             harness.bar = createTemporaryObject(barComponent, harness, { controller: controller })
             terminalFocusSpy.clear()
         }
+        function test_selectionIndicator_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_selectionIndicator(data) {
+            const bar = harness.bar
+            bar.vertical = data.vertical
+            const tabs = controller.terminalTabs
+            controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: false }]
+            controller.terminalTabs = Qt.binding(() => tabs.map(tab => Object.assign({}, tab, {
+                active: tab.tabId === controller.activeTerminalTabId,
+                groupId: tab.tabId === "second" ? "work" : ""
+            })))
+            waitForRendering(bar)
+            const marker = findChild(bar, "terminalTabSelectionBackground")
+            const first = findChild(bar, "terminalTab_first")
+            const second = findChild(bar, "terminalTab_second")
+            verify(marker && first && second)
+            tryCompare(marker, "_visualRect", first.stripRect)
+            compare(marker.currentItem, first)
+            compare(marker.color, bar.selectedBackground)
+
+            mouseClick(second, second.width / 2, second.height / 2)
+            compare(controller.activeTerminalTabId, "second")
+            compare(marker.currentItem, second)
+            const axis = data.vertical ? "y" : "x"
+            verify(marker._visualRect[axis] < second.stripRect[axis])
+            tryVerify(() => marker._visualRect[axis] > first.stripRect[axis]
+                && marker._visualRect[axis] < second.stripRect[axis])
+            const mapped = marker.mapToItem(marker.parent, Qt.rect(0, 0, marker.width, marker.height))
+            fuzzyCompare(mapped.x, marker._visualRect.x, 0.1)
+            fuzzyCompare(mapped.y, marker._visualRect.y, 0.1)
+            fuzzyCompare(mapped.width, marker._visualRect.width, 0.1)
+
+            const interruptedOffset = marker._visualRect[axis]
+            mouseClick(first, first.width / 2, first.height / 2)
+            compare(controller.activeTerminalTabId, "first")
+            verify(marker._visualRect[axis] >= interruptedOffset && marker._visualRect[axis] < second.stripRect[axis])
+            tryCompare(marker, "_visualRect", first.stripRect)
+
+            controller.activateTerminalTab("second")
+            compare(marker._visualRect, second.stripRect)
+
+            controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: true }]
+            tryCompare(marker, "visible", false)
+        }
+
+        function test_tabLifecycleMotion_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_tabLifecycleMotion(data) {
+            bar.vertical = data.vertical
+            controller.appendOnCreate = true
+            const flick = findChild(bar, "terminalTabFlick")
+            const marker = findChild(bar, "terminalTabSelectionBackground")
+            waitForRendering(bar)
+
+            if (data.vertical)
+                mouseDoubleClickSequence(flick, flick.width / 2, flick.height - 10)
+            else
+                mouseClick(findChild(bar, "terminalTabAddButton"))
+            const added = findChild(bar, "terminalTab_new1")
+            verify(added)
+            compare(controller.activeTerminalTabId, "new1")
+            compare(terminalFocusSpy.count, 1)
+            verify(added.opacity < 1)
+            verify(added.transition.offset > 0)
+            tryCompare(added, "opacity", 1)
+            tryCompare(marker, "_visualRect", added.stripRect)
+
+            const first = findChild(bar, "terminalTab_first")
+            const second = findChild(bar, "terminalTab_second")
+            const along = rect => data.vertical ? rect.y : rect.x
+            const oldSecond = along(second.stripRect)
+            const oldActive = along(added.stripRect)
+            const closed = along(first.stripRect)
+            mouseClick(first, 18, first.height / 2, Qt.MiddleButton)
+            compare(controller.closedTabId, "first")
+            compare(terminalFocusSpy.count, 2)
+            compare(controller.activeTerminalTabId, "new1")
+            const departure = findChild(bar, "terminalTabDeparture_first")
+            verify(departure && departure.opacity > 0 && !departure.enabled)
+            const newSecond = findChild(bar, "terminalTab_second")
+            const newActive = findChild(bar, "terminalTab_new1")
+            fuzzyCompare(along(newSecond.visualStripRect), oldSecond, 1)
+            fuzzyCompare(along(marker._visualRect), oldActive, 1)
+            compare(marker._visualRect, newActive.visualStripRect)
+            tryVerify(() => along(newSecond.visualStripRect) < oldSecond)
+            tryCompare(newSecond.transition, "offset", 0)
+            tryCompare(marker, "_visualRect", newActive.stripRect)
+            tryVerify(() => !findChild(bar, "terminalTabDeparture_first"))
+            fuzzyCompare(along(newSecond.stripRect), closed, 1)
+
+            const close = findChild(newActive, "terminalTabClose_new1")
+            mouseMove(close, close.width / 2, close.height / 2)
+            mouseClick(close)
+            compare(controller.activeTerminalTabId, "second")
+            compare(terminalFocusSpy.count, 3)
+            compare(marker.currentItem, findChild(bar, "terminalTab_second"))
+            verify(along(marker._visualRect) > along(marker.currentItem.stripRect))
+            tryCompare(marker, "_visualRect", marker.currentItem.stripRect)
+        }
+
+        function test_tabCloseWidthStaysStableWhilePointerIsOverStrip() {
+            bar.width = 445
+            controller.terminalTabs = controller.terminalTabs.concat([
+                { tabId: "third", title: "Third", groupId: "", active: false }
+            ])
+            waitForRendering(bar)
+            const first = findChild(bar, "terminalTab_first")
+            const previousWidth = first.width
+            mouseMove(first, 18, first.height / 2)
+            mouseClick(first, 18, first.height / 2, Qt.MiddleButton)
+            compare(controller.closedTabId, "first")
+            const next = findChild(bar, "terminalTab_second")
+            compare(next.width, previousWidth)
+            tryCompare(next.transition, "offset", 0)
+            mouseMove(harness, harness.width - 1, harness.height - 1)
+            tryVerify(() => next.width > previousWidth)
+        }
+
+        function test_tabLifecycleRespectsReducedMotionAndKeyboard() {
+            const preferences = Qt.createQmlObject('import QtQuick; QtObject { property bool reducedMotion: true }', harness)
+            const original = Theme.motionPreferences
+            Theme.motionPreferences = preferences
+            try {
+                controller.appendOnCreate = true
+                waitForRendering(bar)
+                mouseClick(findChild(bar, "terminalTabAddButton"))
+                const added = findChild(bar, "terminalTab_new1")
+                verify(added)
+                compare(added.opacity, 1)
+                compare(added.transition.offset, 0)
+                waitForRendering(bar)
+                const close = findChild(added, "terminalTabClose_new1")
+                mouseMove(close, close.width / 2, close.height / 2)
+                tryCompare(close, "enabled", true)
+                mouseClick(close)
+                compare(controller.closedTabId, "new1")
+                verify(!findChild(bar, "terminalTabDeparture_new1"))
+
+                preferences.reducedMotion = false
+                keyClick(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+                const keyboardTab = findChild(bar, "terminalTab_new2")
+                verify(keyboardTab)
+                compare(keyboardTab.opacity, 1)
+                compare(keyboardTab.transition.offset, 0)
+                keyClick(Qt.Key_W, Qt.ControlModifier | Qt.ShiftModifier)
+                compare(controller.closedTabId, "new2")
+                verify(!findChild(bar, "terminalTabDeparture_new2"))
+            } finally {
+                Theme.motionPreferences = original
+                preferences.destroy()
+            }
+        }
+
+        function test_batchCloseUsesOneLayoutTransition() {
+            controller.terminalTabs = controller.terminalTabs.concat([
+                { tabId: "third", title: "Third", groupId: "", active: false },
+                { tabId: "fourth", title: "Fourth", groupId: "", active: false }
+            ])
+            waitForRendering(bar)
+            const third = findChild(bar, "terminalTab_third")
+            mouseClick(third, third.width / 2, third.height / 2, Qt.RightButton)
+            const menu = findChild(bar, "terminalTabContextMenu")
+            const closeOthers = findChild(menu.contentItem, "terminalCloseOtherTabs")
+            tryCompare(menu, "opened", true)
+            mouseClick(closeOthers)
+            compare(controller.terminalTabs.length, 1)
+            compare(controller.activeTerminalTabId, "third")
+            const remaining = findChild(bar, "terminalTab_third")
+            const marker = findChild(bar, "terminalTabSelectionBackground")
+            verify(remaining.transition.offset > 0)
+            verify(findChild(bar, "terminalTabDeparture_first"))
+            verify(findChild(bar, "terminalTabDeparture_second"))
+            verify(findChild(bar, "terminalTabDeparture_fourth"))
+            compare(marker._visualRect, remaining.visualStripRect)
+            tryCompare(remaining.transition, "offset", 0)
+            tryVerify(() => !findChild(bar, "terminalTabDeparture_fourth"))
+        }
+
+        function test_secondCloseRetargetsTabsFromTheirVisiblePosition() {
+            bar.vertical = true
+            controller.terminalTabs = controller.terminalTabs.concat([
+                { tabId: "third", title: "Third", groupId: "", active: false }
+            ])
+            waitForRendering(bar)
+            const first = findChild(bar, "terminalTab_first")
+            mouseClick(first, 18, first.height / 2, Qt.MiddleButton)
+            const second = findChild(bar, "terminalTab_second")
+            const third = findChild(bar, "terminalTab_third")
+            verify(second.transition.offset > 0)
+            const previousY = third.visualStripRect.y
+            mouseClick(second, 18, second.height / 2, Qt.MiddleButton)
+            compare(controller.activeTerminalTabId, "third")
+            compare(controller.terminalTabs.length, 1)
+            const remaining = findChild(bar, "terminalTab_third")
+            fuzzyCompare(remaining.visualStripRect.y, previousY, Theme.space4)
+            const marker = findChild(bar, "terminalTabSelectionBackground")
+            tryCompare(remaining.transition, "offset", 0)
+            tryCompare(marker, "_visualRect", remaining.stripRect)
+        }
+
+        function test_groupDialogsAnimateWithImmediateNameFocus() {
+            const group = { groupId: "work", title: "Work", color: "blue", collapsed: false }
+            controller.terminalTabGroups = [group]
+            const editor = findChild(bar, "terminalGroupEditor")
+            const nameField = findChild(editor.contentItem, "terminalGroupName")
+            bar.editGroup(group.groupId)
+            verify(editor.visible && !editor.opened)
+            verify(nameField.activeFocus)
+            compare(nameField.selectedText, group.title)
+            tryCompare(editor, "opened", true)
+            editor.close()
+            verify(editor.visible && editor.closing)
+            tryCompare(editor, "visible", false)
+
+            const confirmation = findChild(bar, "terminalGroupConfirmation")
+            bar.confirmCloseGroup(group)
+            verify(confirmation.visible && !confirmation.opened)
+            tryCompare(confirmation, "opened", true)
+            confirmation.close()
+            verify(confirmation.visible && confirmation.closing)
+            tryCompare(confirmation, "visible", false)
+        }
+
+        function test_titleBarSystemMenuAnimatesOnlyForPointer() {
+            const titleBar = createTemporaryObject(titleBarComponent, harness)
+            verify(titleBar)
+            const menu = findChild(titleBar, "windowSystemMenu")
+            verify(menu)
+            titleHost.chromeController.systemMenuRequested(24, 36, true)
+            verify(menu.visible && !menu.opened)
+            compare(menu.opacity, 0)
+            tryCompare(menu, "opened", true)
+            menu.close()
+            verify(!menu.visible)
+            titleHost.chromeController.systemMenuRequested(24, 36, false)
+            verify(menu.opened)
+            compare(menu.opacity, 1)
+            menu.close()
+        }
+
         function test_nestedSubmenuTheme_data() {
             return [
                 { tag: "light", theme: "material3", dark: false },
@@ -349,8 +611,8 @@ Item {
                 const control = findChild(titleBar, "captionButton" + index)
                 const glyph = findChild(control, "captionGlyph")
                 verify(glyph)
-                compare(glyph.width, 20)
-                compare(glyph.height, 20)
+                compare(glyph.width, 10)
+                compare(glyph.height, 10)
             }
         }
         function test_horizontalTrailingActions_data() {
@@ -591,6 +853,32 @@ Item {
             compare(tip.pillColor, bar.selectedBackground)
             compare(tip.textColor, Theme.navigationActiveIcon)
             compare(close.foregroundColor, Theme.navigationActiveIcon)
+        }
+        function test_hoverBackgroundFade_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_hoverBackgroundFade(data) {
+            bar.vertical = data.vertical
+            waitForRendering(bar)
+            const tab = findChild(bar, "terminalTab_second")
+            mouseMove(harness, harness.width - 1, harness.height - 1)
+            const hoverColor = bar.hoverBackground
+            const idleColor = Qt.alpha(hoverColor, 0)
+            tryCompare(tab, "color", idleColor)
+
+            const samples = []
+            tab.colorChanged.connect(() => {
+                if (tab.color.a > 0)
+                    samples.push(Qt.alpha(tab.color, 1).toString())
+            })
+            mouseMove(tab, 10, tab.height / 2)
+            tryCompare(tab, "color", hoverColor)
+            mouseMove(harness, harness.width - 1, harness.height - 1)
+            tryCompare(tab, "color", idleColor)
+
+            const hoverRgb = Qt.alpha(hoverColor, 1).toString()
+            for (const rgb of samples)
+                compare(rgb, hoverRgb)
         }
         function test_noVerticalSidebarSearchBox() {
             bar.vertical = true

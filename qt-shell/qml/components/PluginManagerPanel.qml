@@ -172,6 +172,7 @@ ColumnLayout {
     AppDialog {
         id: confirm
         objectName: "pluginUninstallDialog"
+        animatePresentation: true
         property string pluginId: ""
         property string pluginName: ""
         parent: Overlay.overlay

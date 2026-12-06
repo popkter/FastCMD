@@ -14,23 +14,39 @@ Item {
     property bool selected: false
     property bool compact: false
     property bool dense: false
+    property bool sharedSelectionBackground: false
+    property bool selectedForeground: selected
+    readonly property bool _drawSelectedBackground: selected && !sharedSelectionBackground
+    readonly property bool hovered: mouseArea.containsMouse
+    readonly property bool pressed: mouseArea.pressed
+    readonly property int selectionInset: compact ? Theme.navigationItemInset : 0
+    readonly property real selectionRadius: compact ? Theme.radiusSmall : Theme.radiusMedium
+    readonly property real selectionScale: pressFeedback.scale
+    readonly property bool selectionInHoverTip: navTip.inOverlay
+    readonly property color glassSelectionTint: Qt.darker(_visualPalette.navigationSelected, _visualPalette.darkMode ? 1 : 1.4)
     readonly property bool labelExpanded: compact && navTip.opened
     signal clicked()
 
     implicitHeight: compact ? Theme.navigationItemHeight : (dense ? Theme.controlHeightLarge : 52)
 
+    PressFeedback {
+        id: pressFeedback
+        pressed: mouseArea.pressed
+    }
+
     HoverTips {
         id: navTip
         objectName: "navItemHoverTip"
         anchors.fill: parent
-        anchors.margins: root.compact ? Theme.navigationItemInset : 0
-        hovered: mouseArea.containsMouse
+        anchors.margins: root.selectionInset
+        hovered: root.hovered
         available: root.compact
         activationSource: mouseArea
-        cornerRadius: root.compact ? Theme.radiusSmall : Theme.radiusMedium
+        controlScale: pressFeedback.scale
+        cornerRadius: root.selectionRadius
         text: root.label + (root.shortcutText.length > 0 ? " (" + root.shortcutText + ")" : "")
         pillColor: root.selected ? (_visualPalette.glassMode
-            ? Qt.darker(_visualPalette.navigationSelected, _visualPalette.darkMode ? 1 : 1.4)
+            ? root.glassSelectionTint
             : _visualPalette.navigationSelected) : "transparent"
         textColor: root.selected ? _visualPalette.navigationActiveIcon : _visualPalette.textPrimary
 
@@ -38,21 +54,21 @@ Item {
             id: iconBackground
             objectName: "navItemBackground"
             anchors.fill: parent
-            radius: root.compact ? Theme.radiusSmall : Theme.radiusMedium
-            color: _visualPalette.glassMode ? "transparent" : root.selected ? _visualPalette.navigationSelected
-                : (mouseArea.containsMouse ? _visualPalette.navigationHover : "transparent")
+            radius: root.selectionRadius
+            color: _visualPalette.glassMode ? "transparent"
+                : root._drawSelectedBackground ? _visualPalette.navigationSelected
+                : !root.selected && root.hovered ? _visualPalette.navigationHover : "transparent"
 
             GlassSurface {
                 anchors.fill: parent
                 cornerRadius: parent.radius
-                visible: _visualPalette.glassMode && (root.selected || mouseArea.containsMouse)
-                variant: root.selected ? "tinted" : "clear"
-                tintColor: root.selected ? Qt.darker(_visualPalette.navigationSelected, _visualPalette.darkMode ? 1 : 1.4)
-                                         : _visualPalette.navigationHover
-                elevated: root.selected
+                visible: _visualPalette.glassMode && (root._drawSelectedBackground || (!root.selected && root.hovered))
+                variant: root._drawSelectedBackground ? "tinted" : "clear"
+                tintColor: root._drawSelectedBackground ? root.glassSelectionTint : _visualPalette.navigationHover
+                elevated: root._drawSelectedBackground
                 interactive: true
-                hovered: mouseArea.containsMouse
-                pressed: mouseArea.pressed
+                hovered: root.hovered
+                pressed: root.pressed
             }
         }
 
@@ -67,7 +83,7 @@ Item {
                 icon: root.iconName
                 iconSize: root.compact ? _visualPalette.navigationIconSize : 21
                 renderType: Text.QtRendering
-                color: root.selected ? (_visualPalette.navigationActiveIcon)
+                color: root.selectedForeground ? (_visualPalette.navigationActiveIcon)
                                      : (_visualPalette.navigationIcon)
                 Layout.preferredWidth: root.compact ? _visualPalette.navigationIconSize : 24
                 Layout.preferredHeight: root.compact ? _visualPalette.navigationIconSize : 32
@@ -76,7 +92,7 @@ Item {
             Text {
                 visible: !root.compact
                 text: root.label
-                color: root.selected ? (_visualPalette.glassMode ? _visualPalette.navigationActiveIcon : _visualPalette.primary) : _visualPalette.textPrimary
+                color: root.selectedForeground ? (_visualPalette.glassMode ? _visualPalette.navigationActiveIcon : _visualPalette.primary) : _visualPalette.textPrimary
                 font.pixelSize: Theme.fontComponentTitle
                 font.weight: root.selected ? Font.Bold : Font.Medium
                 Layout.fillWidth: true

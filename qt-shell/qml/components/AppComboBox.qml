@@ -13,6 +13,22 @@ ComboBox {
     rightPadding: Theme.space40
     font.pixelSize: Theme.fontBody
 
+    property bool _pointerOpening: false
+    PointHandler {
+        id: openingPointer
+        onActiveChanged: {
+            if (active) {
+                control._pointerOpening = true
+            } else {
+                // Qt opens the dropdown while handling the same release event.
+                Qt.callLater(function() {
+                    if (!openingPointer.active)
+                        control._pointerOpening = false
+                })
+            }
+        }
+    }
+
     function popupAnchorRect() {
         // Floating cards scale their content. Popup geometry is in overlay
         // coordinates, so use the transformed field bounds rather than width.
@@ -92,19 +108,28 @@ ComboBox {
     }
 
     popup: Popup {
+        id: dropdown
         parent: Overlay.overlay
         margins: 8
         readonly property rect anchorRect: control.popupAnchorRect()
         readonly property real spaceBelow: Math.max(0, parent.height - margins - anchorRect.bottom - Theme.space8)
         readonly property real spaceAbove: Math.max(0, anchorRect.y - margins - Theme.space8)
         x: Math.max(margins, Math.min(anchorRect.x, parent.width - margins - width))
-        y: spaceBelow >= height || spaceBelow >= spaceAbove
-            ? anchorRect.bottom + Theme.space8 : anchorRect.y - Theme.space8 - height
+        readonly property bool opensBelow: spaceBelow >= height || spaceBelow >= spaceAbove
+        y: opensBelow ? anchorRect.bottom + Theme.space8 : anchorRect.y - Theme.space8 - height
+        transformOrigin: opensBelow ? Popup.Top : Popup.Bottom
         width: Math.min(Math.max(anchorRect.width, 160), Math.max(0, parent.width - margins * 2))
         padding: 6
         implicitHeight: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, 280)
         height: Math.min(implicitHeight, Math.max(spaceAbove, spaceBelow))
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        // The native ComboBox toggles based on popup visibility, so closing is immediate.
+        enter: presentation.enter
+        PopupPresentation {
+            id: presentation
+            popup: dropdown
+            animateOpening: control._pointerOpening
+        }
 
         contentItem: ListView {
             clip: true

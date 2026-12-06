@@ -5,6 +5,7 @@ import "../theme"
 
 AppDialog {
     id: root
+    animatePresentation: true
     required property var controller
     required property var parentWindow
     compactLayout: true
@@ -31,7 +32,7 @@ AppDialog {
             DialogActionButton {
                 text: "删除"
                 destructive: true
-                onClicked: { if (root.controller.deleteSelected()) root.close() }
+                onClicked: { if (!root.closing && root.controller.deleteSelected()) root.close() }
             }
         }
     }

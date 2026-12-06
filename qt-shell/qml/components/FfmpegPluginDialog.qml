@@ -8,6 +8,7 @@ AppDialog {
     readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
+    animatePresentation: true
     required property var controller
     required property var parentWindow
     property bool cancelRequested: false
@@ -20,7 +21,7 @@ AppDialog {
         if (!cancelRequested && controller.cancelMediaInstall())
             cancelRequested = true
     }
-    onOpened: cancelRequested = false
+    onAboutToShow: cancelRequested = false
     onClosed: cancelRequested = false
     Connections {
         target: root.controller

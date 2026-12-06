@@ -59,7 +59,7 @@ Column {
         devicePopup.y = below + devicePopup.height <= host.height - 8
             ? below : Math.max(8, bounds.y - devicePopup.height - 6)
     }
-    function openDeviceMenu(keyboard = false) {
+    function openDeviceMenu(keyboard = false, pointer = false) {
         if (devicePopup.visible) {
             closeDeviceMenu()
             return
@@ -77,7 +77,10 @@ Column {
             return
         }
         positionDeviceMenu()
-        devicePopup.open()
+        if (pointer)
+            presentation.openFromPointer()
+        else
+            devicePopup.open()
         Qt.callLater(positionDeviceMenu)
     }
 
@@ -103,9 +106,20 @@ Column {
         Keys.onEnterPressed: root.openDeviceMenu(true)
         Keys.onDownPressed: root.openDeviceMenu(true)
         onWidthChanged: if (devicePopup.opened) root.positionDeviceMenu()
-        ToolTip.visible: root.compact && !root.popupVisible && !root.showHoverTips && selectorMouse.containsMouse && !!root.deviceState.label
-        ToolTip.delay: 600
-        ToolTip.text: root.deviceState.label + (root.deviceState.statusText ? " · " + root.deviceState.statusText : "")
+        PressFeedback {
+            id: pressFeedback
+            pressed: selectorMouse.pressed
+        }
+        HoverHandler {
+            id: fallbackTipHover
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+        }
+        AppToolTip {
+            requested: fallbackTipHover.hovered && root.compact && !root.popupVisible
+                && !root.showHoverTips && !!root.deviceState.label
+            delay: 600
+            text: root.deviceState.label + (root.deviceState.statusText ? " · " + root.deviceState.statusText : "")
+        }
         HoverTips {
             id: deviceTip
             objectName: "deviceSelectorHoverTip"
@@ -113,6 +127,7 @@ Column {
                 : root.iconOnly ? Theme.radiusSmall : root.compact ? Theme.radiusTiny : Theme.radiusSmall
             hovered: selectorMouse.containsMouse
             activationSource: selectorMouse
+            controlScale: pressFeedback.scale
             available: root.showHoverTips && root.compact && !root.popupVisible
             text: "目标设备：" + root.deviceState.label
             background: Rectangle {
@@ -175,7 +190,10 @@ Column {
                         objectName: "deviceSelectorChevron"
                         icon: "expand_more"
                         rotation: root.popupVisible ? 180 : 0
-                        Behavior on rotation { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
+                        Behavior on rotation {
+                            enabled: !Theme.reducedMotion && !root.keyboardOpened
+                            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                        }
                         iconSize: root.captionAction ? Theme.captionGlyphSize : (root.compact ? 14 : 18) * root.uiScale
                         color: root.compact ? _visualPalette.chromeForeground : _visualPalette.textSecondary
                     }
@@ -217,7 +235,7 @@ Column {
                     root.closeDeviceMenu()
                     return
                 }
-                root.openDeviceMenu()
+                root.openDeviceMenu(false, true)
             }
         }
     }
@@ -242,13 +260,11 @@ Column {
             parent ? Math.max(0, parent.width - 16) : root.width)
         padding: 10
         focus: true
-        enter: Transition {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionFast }
-            NumberAnimation { target: devicePopup.contentItem; property: "y"; from: devicePopup.topPadding + 4; to: devicePopup.topPadding; duration: Theme.motionFast; easing.type: Easing.OutCubic }
-        }
-        exit: Transition {
-            NumberAnimation { property: "opacity"; to: 0; duration: 100 }
-            NumberAnimation { target: devicePopup.contentItem; property: "y"; to: devicePopup.topPadding + 4; duration: 100; easing.type: Easing.InCubic }
+        transformOrigin: y >= selector.mapToItem(parent, 0, selector.height).y ? Popup.TopLeft : Popup.BottomLeft
+        enter: presentation.enter
+        PopupPresentation {
+            id: presentation
+            popup: devicePopup
         }
         onOpened: { root.positionDeviceMenu(); contentItem.keyboardIndex = -1; contentItem.forceActiveFocus() }
         onClosed: if (root.keyboardOpened) { selector.forceActiveFocus(); root.keyboardOpened = false }

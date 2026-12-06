@@ -13,6 +13,7 @@
 #include "platform/desktop_backdrop.h"
 #include "platform/single_instance.h"
 #include "platform/system_tray.h"
+#include "platform/ui_motion_preferences.h"
 #include "platform/window_chrome.h"
 
 #include <QApplication>
@@ -145,6 +146,8 @@ int main(int argc, char *argv[]) {
     SystemTrayController trayController(&app);
     FloatingLauncherController floatingController(&bridge, &appController, &settingsController);
     SystemBackdropController systemBackdropController;
+    UiMotionPreferences uiMotionPreferences;
+    app.installNativeEventFilter(&uiMotionPreferences);
     app.setWindowIcon(trayController.icon());
     trayController.setAppController(&appController);
     QObject::connect(&app, &QApplication::commitDataRequest, &trayController,
@@ -156,6 +159,7 @@ int main(int argc, char *argv[]) {
     engine.addImageProvider(QStringLiteral("video"), videoPreviewController.createImageProvider());
     auto *context = engine.rootContext();
     context->setContextProperty(QStringLiteral("systemBackdropController"), &systemBackdropController);
+    context->setContextProperty(QStringLiteral("uiMotionPreferences"), &uiMotionPreferences);
     context->setContextProperty(QStringLiteral("videoPreviewController"), &videoPreviewController);
     context->setContextProperty(QStringLiteral("scriptEditorController"), &scriptEditorController);
     context->setContextProperty(QStringLiteral("appController"), &appController);

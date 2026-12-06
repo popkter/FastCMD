@@ -72,10 +72,13 @@ Item {
     // Decide overflow from minimum tab widths before reserving the bumpers,
     // so showing/hiding the buttons cannot cause a layout feedback loop.
     readonly property bool tabsOverflowing: !vertical && root.tabs.length > 0
-        && root.stripMetrics.count * terminalTabMinimumWidth + root.stripMetrics.extraWidth
+        && (_heldTabWidth > 0 ? _heldOverflow
+        : root.stripMetrics.count * terminalTabMinimumWidth + root.stripMetrics.extraWidth
             + Math.max(0, root.stripMetrics.count - 1) * terminalTabs.spacing
-            > availableTabWidth + 0.5
+            > availableTabWidth + 0.5)
     readonly property real responsiveTerminalTabWidth: {
+        if (_heldTabWidth > 0)
+            return _heldTabWidth
         var tabCount = Math.max(1, root.stripMetrics.count)
         var bumperWidth = root.tabsOverflowing ? 2 * root.scrollButtonWidth : 0
         var totalSpacing = terminalTabs.spacing * (tabCount - 1)
@@ -86,6 +89,11 @@ Item {
     }
     property string renamingTabId: ""
     property string lastPressedTabId: ""
+    property real _heldTabWidth: 0
+    property bool _heldOverflow: false
+    property real _transitionViewportRight: 0
+    property rect _selectionOrigin
+    property real _selectionProgress: 1
     property double lastTabPressTime: 0
     property var selectedTabIds: []
     property string selectionAnchor: ""
@@ -216,9 +224,12 @@ Item {
             root.controller.moveTerminalItems(ids, groupId, target.tabId,
                 target.position, target.groupHeader)
     }
-    function openGroupMenu(group, item, x, y) {
+    function openGroupMenu(group, item, x, y, pointer = false) {
         groupMenu.groupId = group.groupId
-        groupMenu.popup(item, x, y)
+        if (pointer)
+            groupMenu.popupFromPointer(item, x, y)
+        else
+            groupMenu.popup(item, x, y)
     }
     function editGroup(groupId) {
         var group = root.groupsById[groupId]
@@ -228,6 +239,8 @@ Item {
         groupEditor.colorId = group.color
         groupName.text = group.title
         groupEditor.open()
+        groupName.forceActiveFocus()
+        groupName.selectAll()
     }
     function confirmCloseGroup(group) {
         groupConfirmation.groupId = group.groupId
@@ -236,11 +249,30 @@ Item {
     }
 
     function activateTab(tabId) {
+        if (tabId !== root.controller.activeTerminalTabId)
+            root.stopSelectionTransfer()
         root.controller.activateTerminalTab(tabId)
         root.terminalFocusRequested()
     }
-    function createTab() {
-        root.controller.createTerminalTab()
+    function activateTabFromPointer(tabId) {
+        const activeId = root.controller.activeTerminalTabId
+        const animate = tabId !== activeId && activeTabBackground.visible && !Theme.reducedMotion
+        const origin = animate ? root.displayedSelectionBounds() : null
+        root.activateTab(tabId)
+        if (animate && root.controller.activeTerminalTabId !== activeId)
+            root.transferSelectionFrom(origin)
+    }
+    function activateRelativeTab(offset) {
+        root.stopSelectionTransfer()
+        root.controller.activateRelativeTerminalTab(offset)
+        root.terminalFocusRequested()
+    }
+    function createTab(pointer = false) {
+        root.changeTabs(() => root.controller.createTerminalTab(), pointer)
+        root.terminalFocusRequested()
+    }
+    function createTabInGroup(groupId, pointer = false) {
+        root.changeTabs(() => root.controller.createTerminalTabInGroup(groupId), pointer)
         root.terminalFocusRequested()
     }
     function openActiveDirectory() {
@@ -249,9 +281,133 @@ Item {
             root.toastRequested("无法打开目录：" + activeTerminalDirectory, true)
         root.terminalFocusRequested()
     }
-    function closeTab(tabId) {
-        root.controller.closeTerminalTab(tabId)
+    function closeTab(tabId, pointer = false, holdWidth = false) {
+        root.changeTabs(() => root.controller.closeTerminalTab(tabId), pointer, holdWidth)
         root.terminalFocusRequested()
+    }
+
+    function tabStripItems() {
+        const items = []
+        for (let index = 0; index < tabRepeater.count; ++index) {
+            const entry = tabRepeater.itemAt(index)
+            if (entry?.showTab)
+                items.push(entry.tabItem)
+            if (entry?.showHeader)
+                items.push(entry.headerItem)
+        }
+        return items
+    }
+
+    function tabStripPosition(item) {
+        const point = item.mapToItem(root, 0, 0)
+        return root.vertical ? point.y : point.x
+    }
+
+    function displayedSelectionBounds() {
+        return terminalTabFlick.contentItem.mapToItem(root, activeTabBackground._visualRect)
+    }
+
+    function stopSelectionTransfer() {
+        selectionTransfer.stop()
+        root._selectionProgress = 1
+    }
+
+    function transferSelectionFrom(origin) {
+        root._selectionOrigin = root.mapToItem(terminalTabFlick.contentItem, origin)
+        root._selectionProgress = 0
+        selectionTransfer.start()
+    }
+
+    function stopTabTransitions() {
+        root.stopSelectionTransfer()
+        trailingMotion.stop()
+        viewportHold.stop()
+        root._transitionViewportRight = 0
+        for (const item of root.tabStripItems())
+            item.transition.stop()
+        for (const visual of leavingTabs.children)
+            visual.destroy()
+    }
+
+    function changeTabs(action, pointer = false, holdWidth = false) {
+        if (!pointer || !root.visible || Theme.reducedMotion) {
+            root.stopTabTransitions()
+            root._heldTabWidth = 0
+            return action()
+        }
+
+        terminalTabs.forceLayout()
+        const previous = new Map()
+        const oldIds = new Set(root.tabs.map(info => info.tabId))
+        const activeId = root.controller.activeTerminalTabId
+        const heldTabWidth = root._heldTabWidth
+        const heldOverflow = root._heldOverflow
+        const wasOverflowing = root.tabsOverflowing
+        const oldViewportRight = terminalTabFlick.x + terminalTabFlick.width
+        const oldActionsX = horizontalTrailingActions.x + trailingMotion.offset
+        const selectionOrigin = activeTabBackground.visible ? root.displayedSelectionBounds() : null
+        for (const item of root.tabStripItems()) {
+            const position = root.tabStripPosition(item)
+            previous.set(item.transition.key, { position, reveal: item.transition.reveal,
+                departure: item.departureVisual ? item.departureVisual() : null })
+        }
+        if (holdWidth && !root.vertical && stripHover.hovered) {
+            root._heldOverflow = root.tabsOverflowing
+            root._heldTabWidth = root.responsiveTerminalTabWidth
+        } else {
+            root._heldTabWidth = 0
+        }
+
+        const result = action()
+        const newIds = new Set(root.tabs.map(info => info.tabId))
+        const changed = oldIds.size !== newIds.size || [...oldIds].some(id => !newIds.has(id))
+        if (!changed) {
+            root._heldOverflow = heldOverflow
+            root._heldTabWidth = heldTabWidth
+            return result
+        }
+        if (!root.tabs.length)
+            root._heldTabWidth = 0
+
+        root.stopSelectionTransfer()
+        trailingMotion.stop()
+        viewportHold.stop()
+        root._transitionViewportRight = 0
+        terminalTabs.forceLayout()
+        if (!root.vertical && root.showStripControls && !wasOverflowing && !root.tabsOverflowing) {
+            const offset = oldActionsX - horizontalTrailingActions.x
+            trailingMotion.play(offset, 1, false)
+            if (offset > 0) {
+                // Keep outgoing tab positions visible while the controls slide left.
+                root._transitionViewportRight = oldViewportRight
+            }
+        }
+        if (root._transitionViewportRight > 0 || root._heldTabWidth > 0)
+            viewportHold.start()
+        const items = root.tabStripItems()
+        for (const item of items)
+            item.transition.stop()
+        root.ensureActiveTerminalTabVisible()
+
+        for (const item of items) {
+            const old = previous.get(item.transition.key)
+            if (old) {
+                item.transition.play(old.position - root.tabStripPosition(item), old.reveal, false)
+            } else if (item.tabInfo && !oldIds.has(item.tabInfo.tabId)) {
+                item.transition.play(Theme.space4, 0, true)
+            }
+        }
+        const next = activeTabBackground.currentItem
+        if (selectionOrigin && next && activeId !== next.tabInfo.tabId)
+            root.transferSelectionFrom(selectionOrigin)
+        for (const old of previous.values()) {
+            const visual = old.departure
+            if (visual && !newIds.has(visual.tabId)) {
+                visual.selected = visual.selected && !next
+                departureFace.createObject(leavingTabs, { visual, opacity: old.reveal })
+            }
+        }
+        return result
     }
     function beginRename(tabId) { root.renamingTabId = tabId }
     function handleTabPress(tabId) {
@@ -264,7 +420,7 @@ Item {
         }
         root.lastPressedTabId = tabId
         root.lastTabPressTime = now
-        root.activateTab(tabId)
+        root.activateTabFromPointer(tabId)
     }
     function finishRename(tabId, title) {
         if (root.renamingTabId !== tabId)
@@ -302,6 +458,10 @@ Item {
             item = tabRepeater.itemAt(index).headerItem
         }
         var position = item.mapToItem(terminalTabFlick.contentItem, 0, 0)
+        if (root.vertical)
+            position.y -= item.transition.offset
+        else
+            position.x -= item.transition.offset
         if (root.vertical) {
             var bottom = position.y + item.height
             var maximumY = Math.max(0, terminalTabFlick.contentHeight - terminalTabFlick.height)
@@ -340,8 +500,8 @@ Item {
 
     Shortcut { sequence: "Ctrl+Shift+T"; context: Qt.WindowShortcut; enabled: root.shortcutsEnabled && root.controller.canCreateTerminalTab; onActivated: root.createTab() }
     Shortcut { sequence: "Ctrl+Shift+W"; context: Qt.WindowShortcut; enabled: root.shortcutsEnabled; onActivated: root.closeTab(root.controller.activeTerminalTabId) }
-    Shortcut { sequence: "Ctrl+Tab"; context: Qt.WindowShortcut; enabled: root.shortcutsEnabled; onActivated: { root.controller.activateRelativeTerminalTab(1); root.terminalFocusRequested() } }
-    Shortcut { sequence: "Ctrl+Shift+Tab"; context: Qt.WindowShortcut; enabled: root.shortcutsEnabled; onActivated: { root.controller.activateRelativeTerminalTab(-1); root.terminalFocusRequested() } }
+    Shortcut { sequence: "Ctrl+Tab"; context: Qt.WindowShortcut; enabled: root.shortcutsEnabled; onActivated: root.activateRelativeTab(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; context: Qt.WindowShortcut; enabled: root.shortcutsEnabled; onActivated: root.activateRelativeTab(-1) }
 
     Repeater {
         model: 9
@@ -356,12 +516,27 @@ Item {
             }
         }
     }
-    onWidthChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
+    onWidthChanged: {
+        root._heldTabWidth = 0
+        Qt.callLater(root.ensureActiveTerminalTabVisible)
+    }
     onHeightChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
+    onVerticalChanged: root._heldTabWidth = 0
     onVisibleChanged: if (!visible) {
+        root._heldTabWidth = 0
+        root.stopTabTransitions()
         root.renamingTabId = ""
         root.selectedTabIds = []
         root.finishDrag(false)
+    }
+    Connections {
+        target: Theme
+        function onReducedMotionChanged() {
+            if (Theme.reducedMotion) {
+                root._heldTabWidth = 0
+                root.stopTabTransitions()
+            }
+        }
     }
     Connections {
         target: root.controller
@@ -375,6 +550,85 @@ Item {
                 return index >= 0 && root.tabIsVisible(root.tabs[index])
             })
             Qt.callLater(root.ensureActiveTerminalTabVisible)
+        }
+    }
+
+    NumberAnimation {
+        id: selectionTransfer
+        target: root
+        property: "_selectionProgress"
+        to: 1
+        duration: Theme.motionStandard
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Theme.motionEaseInOut
+    }
+    Timer {
+        id: viewportHold
+        interval: Theme.motionStandard
+        onTriggered: {
+            root._transitionViewportRight = 0
+            if (!stripHover.hovered)
+                root._heldTabWidth = 0
+        }
+    }
+
+    component TabPositionMotion: QtObject {
+        id: motion
+        required property string key
+        property real offset: 0
+        property real reveal: 1
+        onKeyChanged: stop()
+
+        function stop() {
+            move.stop()
+            fade.stop()
+            offset = 0
+            reveal = 1
+        }
+
+        function play(distance, opacity, entering) {
+            offset = distance
+            reveal = opacity
+            if (Math.abs(distance) > 0.01) {
+                move.duration = entering ? Theme.motionFast : Theme.motionStandard
+                move.easing.bezierCurve = entering ? Theme.motionEaseOut : Theme.motionEaseInOut
+                move.start()
+            } else {
+                offset = 0
+            }
+            if (reveal < 1)
+                fade.start()
+        }
+
+        property NumberAnimation moveAnimation: NumberAnimation {
+            id: move
+            target: motion
+            property: "offset"
+            to: 0
+            easing.type: Easing.BezierSpline
+        }
+        property NumberAnimation fadeAnimation: NumberAnimation {
+            id: fade
+            target: motion
+            property: "reveal"
+            to: 1
+            duration: Theme.motionFast
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Theme.motionEaseOut
+        }
+    }
+
+    component TabChangeMenuItem: AppMenuItem {
+        id: action
+        property bool fromPointer: false
+        Keys.onPressed: fromPointer = false
+        TapHandler {
+            onPressedChanged: {
+                if (pressed)
+                    action.fromPointer = true
+                else
+                    Qt.callLater(() => action.fromPointer = false)
+            }
         }
     }
 
@@ -453,11 +707,16 @@ Item {
         autoRepeatInterval: 75
         opacity: enabled ? 1 : 0.35
         Accessible.name: text
+        PressFeedback {
+            id: pressFeedback
+            pressed: scrollButton.pressed
+        }
         contentItem: Item {}
         background: HoverTips {
             cornerRadius: Theme.radiusTiny
             hovered: scrollButton.hovered
             activationSource: scrollButton
+            controlScale: pressFeedback.scale
             text: scrollButton.text
             background: Rectangle {
                 anchors.fill: parent
@@ -498,6 +757,90 @@ Item {
         onClicked: root.scrollTerminalTabs(50)
     }
 
+    Item {
+        id: leavingTabs
+        anchors.fill: parent
+        z: -0.5
+        enabled: false
+        clip: true
+        Accessible.ignored: true
+    }
+
+    Component {
+        id: departureFace
+        Item {
+            id: departure
+            required property var visual
+            objectName: "terminalTabDeparture_" + visual.tabId
+            x: visual.viewport.x; y: visual.viewport.y
+            width: visual.viewport.width; height: visual.viewport.height
+            clip: true
+
+            Rectangle {
+                x: departure.visual.bounds.x; y: departure.visual.bounds.y
+                width: departure.visual.bounds.width; height: departure.visual.bounds.height
+                radius: Theme.radiusSmall
+                color: departure.visual.selected && !_visualPalette.glassMode
+                    ? root.selectedBackground : departure.visual.background
+                border.width: departure.visual.selected && !root.vertical && !_visualPalette.glassMode && _visualPalette.darkMode ? 1 : 0
+                border.color: _visualPalette.terminalTabBorder
+                GlassListHighlight {
+                    anchors.fill: parent
+                    cornerRadius: Theme.radiusSmall
+                    selected: departure.visual.selected
+                    hovered: departure.visual.hovered
+                    hoverColor: _visualPalette.terminalForeground
+                }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: root.vertical ? root.tabPadding : 6
+                    anchors.topMargin: root.vertical ? root.tabPadding : 3
+                    anchors.bottomMargin: anchors.topMargin
+                    spacing: root.vertical ? 8 : 6
+                    MaterialIcon { icon: "terminal"; iconSize: root.tabIconSize; color: departure.visual.foreground }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: departure.visual.title
+                        color: departure.visual.foreground
+                        font.pixelSize: Theme.fontSupporting
+                        font.weight: departure.visual.fontWeight
+                        elide: Text.ElideRight
+                    }
+                    Item {
+                        Layout.preferredWidth: parent.height
+                        Layout.preferredHeight: parent.height
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 6; height: 6; radius: 3
+                            opacity: departure.visual.statusOpacity
+                            color: departure.visual.statusColor
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusTiny
+                            opacity: departure.visual.closeOpacity
+                            color: departure.visual.closeBackground
+                            MaterialIcon {
+                                anchors.centerIn: parent
+                                icon: "close"; iconSize: root.tabCloseIconSize
+                                color: departure.visual.closeForeground
+                            }
+                        }
+                    }
+                }
+            }
+            NumberAnimation on opacity {
+                to: 0
+                duration: Theme.motionFast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.motionEaseOut
+                onFinished: departure.destroy()
+            }
+        }
+    }
+
     Flickable {
         id: terminalTabFlick
         objectName: "terminalTabFlick"
@@ -507,7 +850,7 @@ Item {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.vertical ? 34 : 0
         width: root.vertical ? Math.max(0, root.effectiveVerticalWidth - 12)
-            : Math.max(0, (root.tabsOverflowing ? scrollForwardButton.x
+            : Math.max(0, root._transitionViewportRight - x, (root.tabsOverflowing ? scrollForwardButton.x
                 : (root.showStripControls ? horizontalTrailingActions.x - terminalTabs.spacing : root.width)) - x)
         contentWidth: root.vertical ? width : terminalTabs.implicitWidth
         contentHeight: root.vertical ? terminalTabs.implicitHeight : height
@@ -520,6 +863,10 @@ Item {
         onContentWidthChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
         onContentHeightChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
         ScrollBar.vertical: ScrollBar { policy: root.vertical ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        HoverHandler {
+            id: stripHover
+            onHoveredChanged: if (!hovered && !viewportHold.running) root._heldTabWidth = 0
+        }
         MouseArea {
             objectName: "terminalTabBlankArea"
             z: -1
@@ -527,8 +874,41 @@ Item {
             height: Math.max(terminalTabFlick.height, terminalTabFlick.contentHeight)
             visible: root.vertical
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onDoubleClicked: if (root.controller.canCreateTerminalTab) root.createTab()
-            onClicked: function(mouse) { if (mouse.button === Qt.RightButton) blankMenu.popup(this, mouse.x, mouse.y) }
+            onDoubleClicked: if (root.controller.canCreateTerminalTab) root.createTab(true)
+            onClicked: function(mouse) {
+                if (mouse.button === Qt.RightButton)
+                    blankMenu.popupFromPointer(this, mouse.x, mouse.y)
+            }
+        }
+        SlidingSelection {
+            id: activeTabBackground
+            objectName: "terminalTabSelectionBackground"
+            z: -0.5
+            currentItem: terminalTabs.children.find(entry => entry.showTab
+                && entry.tabInfo.tabId === root.controller.activeTerminalTabId)?.tabItem ?? null
+            targetRect: currentItem ? currentItem.visualStripRect : Qt.rect(0, 0, 0, 0)
+            _visualRect: {
+                if (!currentItem || root._selectionProgress >= 1)
+                    return targetRect
+                const from = root._selectionOrigin
+                const to = currentItem.stripRect
+                const t = root._selectionProgress
+                return Qt.rect(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t,
+                    from.width + (to.width - from.width) * t, from.height + (to.height - from.height) * t)
+            }
+            opacity: currentItem && root._selectionProgress >= 1 ? currentItem.transition.reveal : 1
+            visible: currentItem !== null && !currentItem.selectionInHoverTip
+            color: _visualPalette.glassMode ? "transparent" : root.selectedBackground
+            border.width: !_visualPalette.glassMode && !root.vertical && _visualPalette.darkMode ? 1 : 0
+            border.color: _visualPalette.terminalTabBorder
+
+            GlassListHighlight {
+                anchors.fill: parent
+                cornerRadius: activeTabBackground.radius
+                selected: true
+                tintColor: root.selectedBackground
+                opacityFloor: 0.86
+            }
         }
         Grid {
             id: terminalTabs
@@ -565,6 +945,12 @@ Item {
 
                     Control {
                         id: groupHeader
+                        property alias transition: headerMotion
+                        TabPositionMotion { id: headerMotion; key: "group:" + (entry.group?.groupId || "") }
+                        transform: Translate {
+                            x: root.vertical ? 0 : headerMotion.offset
+                            y: root.vertical ? headerMotion.offset : 0
+                        }
                         objectName: entry.firstInGroup ? "terminalGroup_" + entry.group.groupId : ""
                         visible: entry.showHeader
                         width: root.vertical ? entry.width : entry.group ? root.groupHeaderWidth(entry.group) : 0
@@ -653,7 +1039,7 @@ Item {
                                 text: "在组内新建终端"
                                 color: hovered ? root.hoverBackground : "transparent"
                                 border.width: 0
-                                onClicked: { root.controller.createTerminalTabInGroup(entry.group.groupId); root.terminalFocusRequested() }
+                                onClicked: root.createTabInGroup(entry.group.groupId, pointerActivating)
                             }
                         }
                         TapHandler {
@@ -662,7 +1048,7 @@ Item {
                                 if (groupAdd.hovered) return
                                 if (button === Qt.RightButton) {
                                     root.openGroupMenu(entry.group, groupHeader,
-                                        eventPoint.position.x, eventPoint.position.y)
+                                        eventPoint.position.x, eventPoint.position.y, true)
                                 } else {
                                     groupHeader.forceActiveFocus(Qt.MouseFocusReason)
                                     groupHeader.toggleGroup()
@@ -687,15 +1073,51 @@ Item {
                         height: root.vertical ? tab.height + (entry.lastInGroup ? 0 : terminalTabs.spacing) : 2
                         radius: Math.min(width, height) / 2
                         color: entry.accent
+                        opacity: tab.transition.reveal
+                        transform: Translate {
+                            x: root.vertical ? 0 : tab.transition.offset
+                            y: root.vertical ? tab.transition.offset : 0
+                        }
                     }
 
                     Item {
                         id: tab
                         property alias radius: tabBackground.radius
                         property alias color: tabBackground.color
+                        property alias transition: tabMotion
+                        TabPositionMotion { id: tabMotion; key: "tab:" + (tab.tabInfo.tabId || "") }
                         readonly property var tabInfo: entry.tabInfo
                         readonly property bool selected: tabInfo.active === true
                         readonly property bool multiSelected: root.selectedTabIds.includes(tabInfo.tabId)
+                        readonly property bool selectionInHoverTip: selected && tabTip.inOverlay
+                        readonly property rect stripRect: Qt.rect(terminalTabs.x + entry.x + x,
+                            terminalTabs.y + entry.y + y, width, height)
+                        readonly property rect visualStripRect: Qt.rect(stripRect.x + (root.vertical ? 0 : tabMotion.offset),
+                            stripRect.y + (root.vertical ? tabMotion.offset : 0), width, height)
+                        readonly property bool activeForeground: activeTabBackground.visible
+                            ? activeTabBackground.coversRect(visualStripRect) : selected
+                        opacity: tabMotion.reveal
+                        transform: Translate {
+                            x: root.vertical ? 0 : tabMotion.offset
+                            y: root.vertical ? tabMotion.offset : 0
+                        }
+
+                        function departureVisual() {
+                            const bounds = tab.mapToItem(terminalTabFlick, Qt.rect(0, 0, width, height))
+                            if (bounds.x >= terminalTabFlick.width || bounds.y >= terminalTabFlick.height
+                                    || bounds.x + bounds.width <= 0 || bounds.y + bounds.height <= 0)
+                                return null
+                            return {
+                                tabId: tabInfo.tabId, selected: selected, hovered: !selected && tabHover.hovered,
+                                viewport: terminalTabFlick.mapToItem(root, Qt.rect(0, 0, terminalTabFlick.width, terminalTabFlick.height)),
+                                bounds,
+                                title: tabTitle.visible ? tabTitle.text : renameField.text, fontWeight: tabTitle.font.weight,
+                                foreground: tabTitle.color, background: tabBackground.color,
+                                statusOpacity: tabStatus.visible ? tabStatus.opacity : 0, statusColor: tabStatus.color,
+                                closeOpacity: tabCloseButton.opacity, closeBackground: tabCloseButton.color,
+                                closeForeground: tabCloseButton.contentColor
+                            }
+                        }
                         visible: entry.showTab
                         x: root.vertical ? entry.verticalGroupInset
                             : entry.firstInGroup ? groupHeader.width + terminalTabs.spacing : 0
@@ -723,28 +1145,20 @@ Item {
                                 id: tabBackground
                                 anchors.fill: parent
                                 radius: Theme.radiusSmall
+                                // Preserve the hover color's RGB as the highlight fades through transparency.
                                 color: _visualPalette.glassMode ? "transparent"
-                                    : tab.selected ? root.selectedBackground
-                                    : tab.multiSelected ? root.multiSelectedBackground
-                                    : tabHover.hovered ? root.hoverBackground : "transparent"
+                                    : tab.multiSelected && !tab.selected ? root.multiSelectedBackground
+                                    : !tab.selected && tabHover.hovered ? root.hoverBackground : Qt.alpha(root.hoverBackground, 0)
                                 GlassListHighlight {
                                     objectName: "terminalTabGlass_" + tab.tabInfo.tabId
                                     anchors.fill: parent; cornerRadius: parent.radius
-                                    selected: tab.selected || (!root.vertical
-                                        && (tab.multiSelected || tabHover.hovered || tabHoverArea.pressed))
-                                    hovered: tabHover.hovered || (root.vertical && tab.multiSelected)
+                                    selected: !root.vertical && tab.multiSelected && !tab.selected
+                                    hovered: !tab.selected && (tabHover.hovered || tab.multiSelected)
                                     pressed: !root.vertical && tabHoverArea.pressed
                                     hoverColor: _visualPalette.terminalForeground
                                     outlineVisible: selected || tab.multiSelected
-                                    tintColor: tab.selected ? root.selectedBackground
-                                        : selected ? Qt.alpha(_visualPalette.primaryContainer, 1) : hoverColor
-                                    opacityFloor: tab.selected ? 0.86 : 0
                                 }
                                 Behavior on color { ColorAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
-                                border.width: !_visualPalette.glassMode && tab.selected && !root.vertical && _visualPalette.darkMode ? 1 : 0
-                                border.color: root.vertical
-                                    ? (_visualPalette.glassMode ? Qt.rgba(_visualPalette.primary.r, _visualPalette.primary.g, _visualPalette.primary.b, 0.42)
-                                        : _visualPalette.navigationActiveBorder) : _visualPalette.terminalTabBorder
                             }
                             foreground: RowLayout {
                                 id: tabContent
@@ -760,7 +1174,7 @@ Item {
                                     objectName: "terminalTabIcon"
                                     icon: "terminal"
                                     iconSize: root.tabIconSize
-                                    color: tab.selected ? root.selectedForeground
+                                    color: tab.activeForeground ? root.selectedForeground
                                         : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
                                 }
                                 Text {
@@ -769,7 +1183,7 @@ Item {
                                     Layout.minimumWidth: 0
                                     visible: root.renamingTabId !== tab.tabInfo.tabId
                                     text: root.tabDisplayTitle(tab.tabInfo)
-                                    color: tab.selected
+                                    color: tab.activeForeground
                                         ? root.selectedForeground
                                         : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
                                     font.pixelSize: Theme.fontSupporting
@@ -812,6 +1226,7 @@ Item {
                                     Layout.preferredWidth: tabContent.height
                                     Layout.preferredHeight: tabContent.height
                                     Rectangle {
+                                        id: tabStatus
                                         anchors.centerIn: parent
                                         visible: root.vertical && tabCloseButton.opacity < 0.99
                                         width: 6
@@ -835,15 +1250,15 @@ Item {
                                         glyphSize: root.tabCloseIconSize
                                         tonal: true
                                         foregroundColor: root.vertical && hovered ? _visualPalette.errorColor
-                                            : tab.selected ? root.selectedForeground
+                                            : tab.activeForeground ? root.selectedForeground
                                             : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
                                         color: hovered
                                             ? (root.vertical ? _visualPalette.errorContainer
-                                                : tab.selected ? Qt.darker(root.selectedBackground, 1.15) : root.hoverBackground)
+                                                : tab.activeForeground ? Qt.darker(root.selectedBackground, 1.15) : root.hoverBackground)
                                             : "transparent"
                                         border.width: 0
                                         radius: Theme.radiusTiny
-                                        onClicked: root.closeTab(tab.tabInfo.tabId)
+                                        onClicked: root.closeTab(tab.tabInfo.tabId, pointerActivating, pointerActivating)
                                     }
                                 }
                             }
@@ -861,14 +1276,14 @@ Item {
                                     if (!(mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
                                         root.handleTabPress(tab.tabInfo.tabId)
                                 } else if (mouse.button === Qt.MiddleButton) {
-                                    root.closeTab(tab.tabInfo.tabId)
+                                    root.closeTab(tab.tabInfo.tabId, true, true)
                                 } else if (mouse.button === Qt.RightButton) {
                                     if (!tab.multiSelected) {
                                         root.selectedTabIds = []
-                                        root.activateTab(tab.tabInfo.tabId)
+                                        root.activateTabFromPointer(tab.tabInfo.tabId)
                                     }
                                     terminalTabContextMenu.tabId = tab.tabInfo.tabId
-                                    terminalTabContextMenu.popup(tab, mouse.x, mouse.y)
+                                    terminalTabContextMenu.popupFromPointer(tab, mouse.x, mouse.y)
                                 }
                             }
                         }
@@ -912,7 +1327,7 @@ Item {
     }
     AppMenu {
         id: blankMenu
-        AppMenuItem { text: "新建终端"; enabled: root.controller.canCreateTerminalTab; onTriggered: root.createTab() }
+        TabChangeMenuItem { text: "新建终端"; enabled: root.controller.canCreateTerminalTab; onTriggered: root.createTab(fromPointer) }
         AppMenuItem { text: "新建分组"; enabled: !!root.controller.activeTerminalTabId; onTriggered: root.createGroup() }
         AppMenuItem { text: "使用水平标签栏"; onTriggered: { root.controller.setTerminalTabLayout("horizontal"); root.terminalFocusRequested() } }
     }
@@ -952,6 +1367,8 @@ Item {
 
     Row {
         id: horizontalTrailingActions
+        TabPositionMotion { id: trailingMotion; key: "terminalActions" }
+        transform: Translate { x: trailingMotion.offset }
         objectName: "terminalHorizontalTrailingActions"
         visible: !root.vertical && root.showStripControls
         z: 4
@@ -980,7 +1397,7 @@ Item {
             Accessible.name: "新建终端 (Ctrl+Shift+T)"
             enabled: root.controller.canCreateTerminalTab
             disabledOpacity: 0.4
-            onClicked: root.createTab()
+            onClicked: root.createTab(pointerActivating)
         }
 
         PrimaryButton {
@@ -1054,17 +1471,28 @@ Item {
         readonly property var tabIds: root.selectedTabIds.includes(tabId) ? root.selectedTabIds : [tabId]
         readonly property bool containsGrouped: tabIds.some(id =>
             !!root.tabs[root.tabIndex(id)]?.groupId)
+        delegate: AppMenuItem {
+            id: submenuEntry
+            property bool pointerActive: false
+            HoverHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                onHoveredChanged: submenuEntry.pointerActive = hovered
+                onPointChanged: if (hovered) submenuEntry.pointerActive = true
+            }
+            Keys.onPressed: submenuEntry.pointerActive = false
+        }
         AppMenuItem { text: "重命名"; onTriggered: root.beginRename(terminalTabContextMenu.tabId) }
         AppMenuItem {
             text: "恢复自动标题"
             enabled: {
                 var index = root.tabIndex(terminalTabContextMenu.tabId)
-                return index >= 0 && root.tabs[index].hasCustomTitle
+                return index >= 0 && root.tabs[index].hasCustomTitle === true
             }
             onTriggered: root.controller.resetTerminalTabTitle(terminalTabContextMenu.tabId)
         }
         AppMenuSeparator {}
         AppMenu {
+            animateOpening: terminalTabContextMenu.contentItem.currentItem?.pointerActive === true
             title: terminalTabContextMenu.tabIds.length > 1 ? "将所选标签加入分组" : "将标签加入分组"
             AppMenuItem {
                 text: "新建分组"
@@ -1094,19 +1522,26 @@ Item {
             onTriggered: root.controller.removeTabsFromTerminalGroups(terminalTabContextMenu.tabIds)
         }
         AppMenuSeparator {}
-        AppMenuItem { text: "关闭"; onTriggered: root.closeTab(terminalTabContextMenu.tabId) }
-        AppMenuItem {
+        TabChangeMenuItem { text: "关闭"; onTriggered: root.closeTab(terminalTabContextMenu.tabId, fromPointer) }
+        TabChangeMenuItem {
             text: "关闭其他标签"
+            objectName: "terminalCloseOtherTabs"
             enabled: root.tabs.length > 1
-            onTriggered: root.controller.closeOtherTerminalTabs(terminalTabContextMenu.tabId)
+            onTriggered: {
+                root.changeTabs(() => root.controller.closeOtherTerminalTabs(terminalTabContextMenu.tabId), fromPointer)
+                root.terminalFocusRequested()
+            }
         }
-        AppMenuItem {
+        TabChangeMenuItem {
             text: root.vertical ? "关闭下方标签" : "关闭右侧标签"
             enabled: {
                 var index = root.tabIndex(terminalTabContextMenu.tabId)
                 return index >= 0 && index < root.tabs.length - 1
             }
-            onTriggered: root.controller.closeTerminalTabsToRight(terminalTabContextMenu.tabId)
+            onTriggered: {
+                root.changeTabs(() => root.controller.closeTerminalTabsToRight(terminalTabContextMenu.tabId), fromPointer)
+                root.terminalFocusRequested()
+            }
         }
         AppMenuSeparator {}
         AppMenuItem {
@@ -1126,12 +1561,9 @@ Item {
         property string groupId: ""
         readonly property var group: root.groupsById[groupId]
         AppMenuItem { text: "编辑组名和颜色"; onTriggered: root.editGroup(groupMenu.groupId) }
-        AppMenuItem {
+        TabChangeMenuItem {
             text: "在组内新建终端"
-            onTriggered: {
-                root.controller.createTerminalTabInGroup(groupMenu.groupId)
-                root.terminalFocusRequested()
-            }
+            onTriggered: root.createTabInGroup(groupMenu.groupId, fromPointer)
         }
         AppMenuItem {
             text: groupMenu.group?.collapsed ? "展开分组" : "折叠分组"
@@ -1153,15 +1585,14 @@ Item {
     AppDialog {
         id: groupEditor
         objectName: "terminalGroupEditor"
+        animatePresentation: true
         property string groupId: ""
         property string colorId: ""
         compactLayout: true
         width: Math.min(380, (root.Window.window?.width || 400) - 24)
-        onOpened: {
-            groupName.forceActiveFocus()
-            groupName.selectAll()
-        }
         function save() {
+            if (closing)
+                return
             root.controller.editTerminalGroup(groupId, groupName.text, colorId)
             close()
         }
@@ -1230,6 +1661,7 @@ Item {
     AppDialog {
         id: groupConfirmation
         objectName: "terminalGroupConfirmation"
+        animatePresentation: true
         property string groupId: ""
         property string groupName: ""
         compactLayout: true
@@ -1253,8 +1685,11 @@ Item {
                     objectName: "executeTerminalGroupAction"
                     destructive: true
                     onClicked: {
-                        root.controller.closeTerminalGroup(groupConfirmation.groupId)
+                        if (groupConfirmation.closing)
+                            return
+                        root.changeTabs(() => root.controller.closeTerminalGroup(groupConfirmation.groupId), pointerActivating)
                         groupConfirmation.close()
+                        root.terminalFocusRequested()
                     }
                 }
             }

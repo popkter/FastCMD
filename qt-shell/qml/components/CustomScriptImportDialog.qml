@@ -8,6 +8,7 @@ AppDialog {
     readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
+    animatePresentation: true
 
     required property var controller
     required property var parentWindow
@@ -39,7 +40,7 @@ AppDialog {
         open()
     }
 
-    onClosed: root.controller.cancelScriptImportReplacement()
+    onAboutToHide: root.controller.cancelScriptImportReplacement()
 
     contentItem: ColumnLayout {
         id: body
@@ -83,6 +84,8 @@ AppDialog {
                 primaryAction: true
                 iconName: ""
                 onClicked: {
+                    if (root.closing)
+                        return
                     var result = root.controller.confirmScriptImportReplacement()
                     if (result.status === "error") {
                         root.openForError(result.message || "替换脚本失败")

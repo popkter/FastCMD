@@ -38,7 +38,7 @@ Item {
             }
             editMenu.x = Math.round(eventPoint.position.x)
             editMenu.y = Math.round(eventPoint.position.y)
-            editMenu.open()
+            editMenu.openFromPointer()
         }
     }
 

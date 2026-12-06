@@ -36,10 +36,10 @@ PrimaryButton {
     radius: Theme.radiusSmall
     color: root.hovered || sortPopup.opened
            ? root.hoverColor : root.backgroundColor
-    onClicked: cycleOnClick ? root.cycleMode() : root.openMenu()
+    onClicked: cycleOnClick ? root.cycleMode() : root.openMenu(true)
     Accessible.role: Accessible.Button
     Accessible.name: "排序：" + root.controller.toolSortModeLabel
-    Accessible.onPressAction: root.clicked()
+    Accessible.onPressAction: cycleOnClick ? root.cycleMode() : root.openMenu()
 
     function cycleMode() {
         root.controller.setToolSortMode(options[(modeIndex + 1) % options.length].value)
@@ -47,7 +47,7 @@ PrimaryButton {
 
     function closeMenu() { sortPopup.close() }
 
-    function openMenu() {
+    function openMenu(pointer = false) {
         if (cycleOnClick) return
         var point = root.mapToItem(Overlay.overlay, 0, root.height)
         sortPopup.x = Math.max(12, Math.min(point.x + root.width - sortPopup.width,
@@ -55,7 +55,10 @@ PrimaryButton {
         sortPopup.y = root.popupAbove ? point.y - root.height - sortPopup.height - 6
             : Math.max(12, Math.min(point.y + 6,
                                    Overlay.overlay.height - sortPopup.height - 12))
-        sortPopup.open()
+        if (pointer)
+            presentation.openFromPointer()
+        else
+            sortPopup.open()
     }
 
     Popup {
@@ -67,6 +70,13 @@ PrimaryButton {
         padding: Theme.space8
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        transformOrigin: root.popupAbove ? Popup.BottomRight : Popup.TopRight
+        enter: presentation.enter
+        PopupPresentation {
+            id: presentation
+            popup: sortPopup
+            collapsedScale: sortPopup.popupType === Popup.Window ? 1 : 0.95
+        }
         background: AppPopupSurface {
             minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined
                 ? 0.97 : Theme.glassMaterial.tooltipOpacity

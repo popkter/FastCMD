@@ -294,17 +294,17 @@ int WindowChromeController::hitTest(int x, int y) const {
 #endif
 }
 
-void WindowChromeController::requestMenu(int x, int y) {
+void WindowChromeController::requestMenu(int x, int y, bool fromPointer) {
 #ifdef Q_OS_WIN
     const auto hwnd = reinterpret_cast<HWND>(m_hwnd);
     POINT p{x, y};
     ScreenToClient(hwnd, &p);
     const qreal scale = GetDpiForWindow(hwnd) / 96.0;
-    QTimer::singleShot(0, this, [this, x = p.x / scale, y = p.y / scale] {
-        emit systemMenuRequested(x, y);
+    QTimer::singleShot(0, this, [this, x = p.x / scale, y = p.y / scale, fromPointer] {
+        emit systemMenuRequested(x, y, fromPointer);
     });
 #else
-    Q_UNUSED(x); Q_UNUSED(y);
+    Q_UNUSED(x); Q_UNUSED(y); Q_UNUSED(fromPointer);
 #endif
 }
 
@@ -388,12 +388,23 @@ bool WindowChromeController::handleNativeMessage(void *message, qintptr *result)
         *result = 0; return true;
     }
     if (code == WM_NCRBUTTONUP && wp == HTCAPTION) {
-        requestMenu(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); *result = 0; return true;
+        requestMenu(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), true); *result = 0; return true;
     }
-    if (code == WM_SYSKEYDOWN && wp == VK_SPACE) {
-        RECT rect{}; GetWindowRect(hwnd, &rect);
-        requestMenu(rect.left, rect.top + qRound(m_window->property("titleBarHeight").toDouble() * GetDpiForWindow(hwnd) / 96.0));
-        *result = 0; return true;
+    if (code == WM_SYSKEYDOWN && wp == VK_SPACE && (HIWORD(lp) & KF_ALTDOWN)) {
+        if (!(HIWORD(lp) & KF_REPEAT)) {
+            RECT rect{};
+            GetWindowRect(hwnd, &rect);
+            const int titleHeight = qRound(m_window->property("titleBarHeight").toDouble()
+                                           * GetDpiForWindow(hwnd) / 96.0);
+            requestMenu(rect.left, rect.top + titleHeight, false);
+        }
+        *result = 0;
+        return true;
+    }
+    // TranslateMessage can queue the character before the keydown reaches this handler.
+    if (code == WM_SYSCHAR && wp == L' ' && (HIWORD(lp) & KF_ALTDOWN)) {
+        *result = 0;
+        return true;
     }
     if ((code == WM_NCMOUSELEAVE || code == WM_MOUSELEAVE) && m_pressed < 0)
         m_window->setProperty("captionHovered", -1);

@@ -79,15 +79,6 @@ Item {
         }
         return backgroundSource
     }
-    readonly property point sourcePosition: {
-        let node = root
-        let geometryRevision = 0
-        while (node) {
-            geometryRevision += node.x + node.y + node.width + node.height
-            node = node.parent
-        }
-        return safeBackgroundSource ? root.mapToItem(safeBackgroundSource, 0, 0) : Qt.point(0, 0)
-    }
     readonly property color nativeBorderColor: Qt.alpha("white",
         (_visualPalette.darkMode ? 0.14 : 0.42)
         * (enabled ? 1 : 0.45) * (variant === "surface" ? 0.45 : 1))
