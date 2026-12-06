@@ -4,17 +4,15 @@
 
 > [架构设计](docs/ARCHITECTURE.md) · [V1 → V2 更新日志](CHANGELOG.md) · [FFI RPC 契约](qt-shell/RPC_CONTRACT.md) · [C++ 控制器接口](qt-shell/CPP_INTERFACES.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
 
-在浏览器中打开 [FastCMD 中文使用指南](docs/website/index.html)，可离线查阅快速上手、功能索引、参数语法和常见问题。
+[FastCMD 产品网站](docs/website/index.html)提供操作短片和动手练习。Windows 安装包可从 [GitHub Releases](https://github.com/popkter/FastCMD/releases) 下载。学习使用方法和自托管步骤可分别查看[中文使用指南](docs/website/guide.html)和[网站部署说明](docs/WEBSITE.md)。
 
 ---
 
 ## 一、应用定位
 
-**FastCmd** 是一款面向开发、测试与日常效率场景的本地**脚本与命令管理工具**，将**参数化自定义脚本**、**多标签交互终端**、**后台悬浮快速启动器**以及**Android 投屏/联合录制、帧级视频预览、调色盘**整合于同一原生桌面应用中。
+**FastCMD** 是 Windows 上的本地命令工作台。遇到经常重复的操作，可以先在终端试跑一条命令，选中后右键点击「添加到自定义脚本」，给它取名并点击「创建」。下次从脚本库或桌面悬浮启动器就能再次运行。常换的目录、文件和其他参数可以在运行时通过表单填写。
 
-相较 V1（旧名 *泡泡的工作台 / Pop’s Workbench*，Python + PySide6），V2 正式更名为 **FastCmd** 并以 **Rust 5-Crate 严格分层核心 + Qt 6 C++20/QML 原生壳层** 全面重写：主程序本体**零 Python 运行时依赖**，兼顾原生启动与渲染性能、帧级视频步进与类 IDE 脚本编辑体验，并在首次启动时**自动兼容迁移旧 `%LOCALAPPDATA%\PopTools` 配置与自定义脚本**。
-
-**核心工作流：终端验证命令 → 一键转为参数化脚本 → 表单/悬浮窗秒跑 → 内置工具辅助排障与多媒体检查。**
+调试 Android 应用时，FastCMD 可以一边录屏一边保存 Logcat 日志。视频预览支持逐帧检查和截图，调色盘可以直接从屏幕取色。
 
 ---
 

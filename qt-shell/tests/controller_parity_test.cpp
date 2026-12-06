@@ -142,6 +142,68 @@ QByteArray readFile(const QString &path) {
     CHECK(file.open(QIODevice::ReadOnly));
     return file.readAll();
 }
+void terminalRuntimeRefresh() {
+    Workspace w;
+    PluginController plugins(&w.bridge);
+    DeveloperConsoleController console(&w.bridge, w.directory.path());
+    QObject::connect(&plugins, &PluginController::completed, &console,
+        [&](const QString &plugin, bool, const QString &) {
+            if (plugin == "powershell" || plugin == "python") console.refreshPlugin();
+        });
+
+    const auto path = w.directory.filePath("probe-fails.exe");
+    auto config = w.call("get_config").toObject();
+    auto powershell = config["powershell"].toObject();
+    powershell["provider"] = "custom";
+    powershell["custom_executable"] = path;
+    config["powershell"] = powershell;
+    w.call("save_config", {{"config", config}});
+    console.refreshPlugin();
+#ifdef Q_OS_WIN
+    CHECK(!console.pluginInstalled());
+    CHECK(!console.pluginInstallStatus().isEmpty());
+#endif
+    // A valid executable with a failing version probe avoids Windows bad-image
+    // dialogs when CTest enables interactive debugging. Resolution still succeeds.
+    CHECK(QFile::copy(QCoreApplication::applicationFilePath(), path));
+    CHECK(!w.bridge.invoke("probe_runtime", {{"kind", "powershell"}}).ok);
+    plugins.refresh();
+    console.refreshPlugin();
+    CHECK(row(plugins.plugins(), "id", "powershell").value("available").toBool());
+    CHECK(console.pluginInstalled() && console.canCreateTerminalTab());
+    CHECK(console.pluginInstallStatus().isEmpty());
+    CHECK(QFileInfo(console.pluginDirectory()).canonicalFilePath() == QFileInfo(w.directory.path()).canonicalFilePath());
+    CHECK(console.requestTerminalAccess());
+
+    bool completed = false;
+    QObject::connect(&plugins, &PluginController::completed, &console,
+        [&](const QString &plugin, bool success, const QString &) {
+            if (plugin == "powershell" || plugin == "python") completed = success;
+        });
+    CHECK(plugins.configureRuntime("powershell", "managed", "", ""));
+    WAIT(completed);
+#ifdef Q_OS_WIN
+    CHECK(console.pluginInstalled() == row(plugins.plugins(), "id", "powershell").value("available").toBool());
+#endif
+    const auto managedPath = row(plugins.plugins(), "id", "powershell").value("path").toString();
+    if (!managedPath.isEmpty())
+        CHECK(console.pluginDirectory() == QFileInfo(managedPath).absolutePath());
+
+    config = w.call("get_config").toObject();
+    auto python = config["python"].toObject();
+    python["provider"] = "custom";
+    python["custom_executable"] = path;
+    config["python"] = python;
+    w.call("save_config", {{"config", config}});
+    console.refreshPlugin();
+    CHECK(QFileInfo(console.pythonExecutable()).canonicalFilePath() == QFileInfo(path).canonicalFilePath());
+    completed = false;
+    CHECK(plugins.configureRuntime("python", "managed", "", ""));
+    WAIT(completed);
+    const auto pythonPath = row(plugins.plugins(), "id", "python").value("path").toString();
+    CHECK(console.pythonExecutable() == (pythonPath.isEmpty() ? QStringLiteral("不可用") : pythonPath));
+    console.shutdown();
+}
 void terminal() {
     Workspace w;
     DeveloperConsoleController console(&w.bridge, w.directory.path());
@@ -471,6 +533,25 @@ void scripts() {
         run->clearConsole();
         WAIT(run->consoleText().isEmpty());
     }
+}
+void androidDeviceStartup() {
+    Workspace w;
+    auto config = w.call("get_config").toObject();
+    auto androidConfig = config["android"].toObject();
+    androidConfig["selected_device"] = "previously-connected";
+    config["android"] = androidConfig;
+    w.call("save_config", {{"config", config}});
+    AndroidController android(&w.bridge);
+    CHECK(android.selectedSerial().isEmpty());
+    CHECK(android.selectedAndroidDevice().value("serial").toString().isEmpty());
+    CHECK(!android.selectedAndroidDevice().value("available").toBool());
+    android.refreshDevices();
+    WAIT(!android.androidDeviceRefreshing());
+    CHECK(android.androidDevices().isEmpty());
+    CHECK(android.selectedAndroidDevice().value("availableCount").toInt() == 0);
+    CHECK(android.selectedAndroidDevice().value("issueCount").toInt() == 0);
+    CHECK(w.call("get_config").toObject()["android"].toObject()["selected_device"].toString() == "previously-connected");
+    android.stopAutoRefresh();
 }
 void settingsAndPlugins() {
     Workspace w(QStringLiteral(FASTCMD_TEST_RESOURCES), true);
@@ -1142,6 +1223,10 @@ void presetsLauncherUpdate() {
 } // namespace
 
 int main(int argc, char **argv) {
+    // The runtime-refresh fixture is a real executable that intentionally fails
+    // all probes, without creating a GUI or recursively running this test suite.
+    if (QFileInfo(QString::fromLocal8Bit(argv[0])).fileName() == QStringLiteral("probe-fails.exe"))
+        return 2;
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("packaged-video")) {
@@ -1161,13 +1246,19 @@ int main(int argc, char **argv) {
         }
     }
     int failures = 0;
+    bool ran = false;
     for (const auto &[name, test] : QList<QPair<const char *, void(*)()>>{
-        {"terminal", terminal}, {"terminalPersistence", terminalPersistence}, {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
+        {"androidDeviceStartup", androidDeviceStartup},
+        {"terminal", terminal}, {"terminalRuntimeRefresh", terminalRuntimeRefresh},
+        {"terminalPersistence", terminalPersistence},
+        {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
         {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
+        if (argc > 1 && QString::fromLocal8Bit(argv[1]) != QString::fromLatin1(name)) continue;
+        ran = true;
         try { test(); std::fprintf(stderr, "PASS %s\n", name); }
         catch (const std::exception &error) { std::fprintf(stderr, "FAIL %s: %s\n", name, error.what()); ++failures; }
     }
-    return failures ? 1 : 0;
+    return failures || !ran ? 1 : 0;
 }
 
 

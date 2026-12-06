@@ -90,9 +90,9 @@ PrimaryButton {
                                 ? _visualPalette.surfaceContainerHigh : "transparent")
                     }
                     foreground: MaterialIcon {
-                        anchors.centerIn: parent
+                        anchors.fill: parent
                         icon: iconChoice.modelData
-                        iconSize: 25
+                        iconSize: 24
                         color: root.selectedIcon === iconChoice.modelData
                             ? _visualPalette.primary : _visualPalette.textSecondary
                     }

@@ -5,7 +5,7 @@
 AndroidController::AndroidController(RustBridge *bridge, QObject *parent)
     : QObject(parent), m_bridge(bridge) {
     const auto config = m_bridge->invoke(QStringLiteral("get_config")).object().value(QStringLiteral("android")).toObject();
-    m_selected = config.value(QStringLiteral("selected_device")).toString();
+    m_preferredSerial = config.value(QStringLiteral("selected_device")).toString();
     m_toolDevices = config.value(QStringLiteral("tool_devices")).toObject();
     m_timer.setInterval(5000);
     connect(&m_timer, &QTimer::timeout, this, &AndroidController::poll);
@@ -20,19 +20,36 @@ AndroidController::AndroidController(RustBridge *bridge, QObject *parent)
 }
 
 QVariantMap AndroidController::deviceState(const QString &serial) const {
+    QVariantMap selected;
+    int availableCount = 0, issueCount = 0;
+    QString issueSummary;
     for (const auto &entry : m_devices) {
-        auto device = entry.toMap();
-        if (device.value(QStringLiteral("serial")).toString() == serial) {
-            device.insert(QStringLiteral("available"), true);
-            device.insert(QStringLiteral("pluginMissing"), false);
-            return device;
+        const auto device = entry.toMap();
+        if (device.value("available").toBool()) {
+            ++availableCount;
+            if (device.value("serial").toString() == serial) selected = device;
+        } else {
+            ++issueCount;
+            if (issueSummary.isEmpty()) {
+                const auto state = device.value("state").toString();
+                issueSummary = state == "unauthorized" ? QStringLiteral("设备未授权")
+                    : state == "offline" ? QStringLiteral("设备离线")
+                    : state == "no permissions" ? QStringLiteral("设备无权限")
+                    : QStringLiteral("设备异常");
+            }
         }
     }
-    return {{QStringLiteral("serial"), serial}, {QStringLiteral("available"), false},
-            {QStringLiteral("pluginMissing"), m_pluginMissing}, {QStringLiteral("name"), serial},
-            {QStringLiteral("label"), m_pluginMissing ? QStringLiteral("请先安装 Android 工具插件") :
-                !serial.isEmpty() ? serial + QStringLiteral(" · 不可用") :
-                m_devices.isEmpty() ? QStringLiteral("未检测到 Android 设备") : QStringLiteral("请选择 Android 设备")}};
+    if (selected.isEmpty()) {
+        selected = {{"serial", QString()}, {"available", false}, {"name", QString()},
+            {"label", m_pluginMissing ? QStringLiteral("请先安装 Android 工具插件")
+                : availableCount > 0 ? QStringLiteral("选择设备")
+                : issueCount > 0 ? issueSummary : QStringLiteral("未连接设备")}};
+    }
+    selected.insert("pluginMissing", m_pluginMissing);
+    selected.insert("availableCount", availableCount);
+    selected.insert("issueCount", issueCount);
+    selected.insert("issueSummary", issueSummary);
+    return selected;
 }
 QVariantMap AndroidController::selectedAndroidDevice() const { return deviceState(m_selected); }
 QVariantMap AndroidController::deviceForTool(const QString &toolId) const {
@@ -61,18 +78,37 @@ void AndroidController::poll() {
         QVariantList next;
         if (result.ok) {
             m_pluginMissing = false;
+            QVariantList issues;
             for (const auto &value : result.array()) {
                 auto object = value.toObject();
-                if (object.value(QStringLiteral("state")).toString() != QStringLiteral("device")) continue;
+                const auto state = object.value(QStringLiteral("state")).toString();
+                const bool available = state == "device";
                 auto map = object.toVariantMap();
                 const auto serial = object.value(QStringLiteral("serial")).toString();
                 auto name = object.value(QStringLiteral("model")).toString();
                 name.replace(QLatin1Char('_'), QLatin1Char(' '));
-                if (name.isEmpty()) name = object.value(QStringLiteral("product")).toString(serial);
+                if (name.isEmpty()) name = object.value(QStringLiteral("product")).toString();
+                if (name.isEmpty()) name = serial;
                 map.insert(QStringLiteral("name"), name);
                 map.insert(QStringLiteral("label"), name == serial ? serial : name + QStringLiteral(" · ") + serial);
-                next.append(map);
+                map.insert("available", available);
+                map.insert("statusText", available ? QStringLiteral("在线")
+                    : state == "unauthorized" ? QStringLiteral("未授权")
+                    : state == "offline" ? QStringLiteral("离线")
+                    : state == "no permissions" ? QStringLiteral("无权限")
+                    : state == "connecting" || state == "authorizing" ? QStringLiteral("连接中")
+                    : state == "recovery" || state == "rescue" ? QStringLiteral("恢复模式")
+                    : state == "sideload" ? QStringLiteral("线刷模式")
+                    : state == "bootloader" ? QStringLiteral("引导模式") : QStringLiteral("不可用"));
+                map.insert("statusHint", available ? QString()
+                    : state == "unauthorized" ? QStringLiteral("请在手机上点击允许 USB 调试")
+                    : state == "offline" ? QStringLiteral("设备响应异常，请重新插拔或刷新")
+                    : state == "no permissions" ? QStringLiteral("缺少访问权限，请检查驱动或连接模式")
+                    : state == "connecting" || state == "authorizing" ? QStringLiteral("正在建立连接，请稍候")
+                    : QStringLiteral("当前状态暂不可用"));
+                (available ? next : issues).append(map);
             }
+            next.append(issues);
         } else {
             m_refreshing = true;
             m_manual = manual;
@@ -80,22 +116,44 @@ void AndroidController::poll() {
                 [this](const RustResult &probe) {
                     m_refreshing = false;
                     if (m_stopped) return;
-                    const bool requested = m_manual;
                     m_manual = false;
                     m_pluginMissing = !probe.ok;
                     m_devices.clear();
+                    reconcileSelection();
                     emit stateChanged();
-                    if (requested && m_pluginMissing) emit pluginManagementRequested();
                 });
             return;
         }
         m_devices = next;
-        if (m_selected.isEmpty() && m_devices.size() == 1)
-            selectAndroidDevice(m_devices.first().toMap().value(QStringLiteral("serial")).toString());
+        reconcileSelection();
         emit stateChanged();
-        if (manual && m_pluginMissing) emit pluginManagementRequested();
     });
 }
+void AndroidController::reconcileSelection() {
+    const auto available = [this](const QString &serial) {
+        return !serial.isEmpty() && deviceState(serial).value("available").toBool();
+    };
+    const bool selectionLost = !m_selected.isEmpty() && !available(m_selected);
+    if (selectionLost) m_selected.clear();
+    if (selectionLost) {
+        ++m_processGeneration;
+        m_processes.clear();
+        m_processSerial.clear();
+        m_processError.clear();
+        m_processRefreshing = false;
+        emit processesChanged();
+    }
+    if (m_selected.isEmpty()) {
+        if (available(m_preferredSerial)) {
+            m_selected = m_preferredSerial;
+            const auto config = m_bridge->invoke(QStringLiteral("get_config"));
+            if (config.ok && config.object().value("android").toObject().value("selected_device").toString() != m_preferredSerial)
+                persist({}, m_preferredSerial);
+        } else if (deviceState({}).value("availableCount").toInt() == 1)
+            selectAndroidDevice(m_devices.first().toMap().value("serial").toString());
+    }
+}
+
 bool AndroidController::persist(const QString &toolId, const QString &serial) {
     const auto result = m_bridge->invoke(QStringLiteral("get_config"));
     if (!result.ok) return false;
@@ -109,7 +167,10 @@ bool AndroidController::persist(const QString &toolId, const QString &serial) {
     }
     config.insert(QStringLiteral("android"), android);
     if (!m_bridge->invoke(QStringLiteral("save_config"), {{QStringLiteral("config"), config}}).ok) return false;
-    m_selected = android.value(QStringLiteral("selected_device")).toString();
+    if (toolId.isEmpty()) {
+        m_preferredSerial = serial;
+        m_selected = serial;
+    }
     m_toolDevices = tools;
     emit stateChanged();
     return true;
@@ -146,7 +207,3 @@ void AndroidController::refreshAndroidProcesses(const QString &serial) {
             emit processesChanged();
         });
 }
-
-
-
-

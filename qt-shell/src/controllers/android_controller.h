@@ -43,15 +43,15 @@ signals:
     void pluginManagementRequested();
 private:
     void poll();
+    void reconcileSelection();
     QVariantMap deviceState(const QString &serial) const;
     bool persist(const QString &toolId, const QString &serial);
     RustBridge *m_bridge;
     QTimer m_timer;
     QVariantList m_devices, m_processes;
     quint64 m_processGeneration = 0;
-    QString m_selected, m_processSerial, m_processError;
+    QString m_preferredSerial, m_selected, m_processSerial, m_processError;
     bool m_processRefreshing = false;
     QJsonObject m_toolDevices;
     bool m_refreshing = false, m_manual = false, m_pluginMissing = false, m_stopped = false;
 };
-

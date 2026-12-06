@@ -195,9 +195,16 @@ impl RuntimeEnvironment {
                         "select an absolute executable path".into(),
                     ));
                 }
-                let path = fs::canonicalize(path)?;
+                let selected = fs::canonicalize(path)?;
+                let resolved = resolve_usable_shim_target(path).ok_or_else(|| {
+                    InfraError::Invalid(format!(
+                        "unusable executable or unreachable shim target: {}",
+                        path.display()
+                    ))
+                })?;
+                let path = fs::canonicalize(resolved)?;
                 match fs::canonicalize(self.paths.plugins_dir()) {
-                    Ok(managed) if path.starts_with(&managed) => {
+                    Ok(managed) if selected.starts_with(&managed) || path.starts_with(&managed) => {
                         return Err(InfraError::Invalid(
                             "custom executable is inside managed plugins".into(),
                         ))
@@ -262,13 +269,9 @@ impl RuntimeEnvironment {
             let file_name = native_name(candidate_name);
             for dir in &dirs {
                 let candidate = dir.join(&file_name);
-                if !is_usable_executable(&candidate) {
+                let Some(resolved) = resolve_usable_shim_target(&candidate) else {
                     continue;
-                }
-                let resolved = resolve_shim_target(&candidate);
-                if !is_usable_executable(&resolved) {
-                    continue;
-                }
+                };
                 if kind == Executable::Scrcpy && find_scrcpy_server(&resolved).is_none() {
                     fallback.get_or_insert(resolved);
                     continue;
@@ -549,7 +552,11 @@ fn parse_version(
     };
     let version = output
         .lines()
-        .find_map(|line| line.trim().strip_prefix(marker))
+        .find_map(|line| {
+            line.trim_start_matches('\u{feff}')
+                .trim()
+                .strip_prefix(marker)
+        })
         .unwrap_or("")
         .split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .next()
@@ -585,6 +592,56 @@ mod tests {
         )?;
         assert_eq!(resolve_usable_shim_target(&wrapper), Some(target.clone()));
         assert_eq!(resolve_shim_target(&wrapper), target);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn skips_broken_shim_and_uses_later_system_candidate() -> Result<(), InfraError> {
+        let temp = tempfile::tempdir()?;
+        let shims = temp.path().join("shims");
+        let later = temp.path().join("later");
+        fs::create_dir_all(&shims)?;
+        fs::create_dir_all(&later)?;
+        let wrapper = shims.join("pwsh.exe");
+        let target = later.join("pwsh.exe");
+        fs::write(&wrapper, [])?;
+        fs::write(&target, [])?;
+        fs::write(
+            wrapper.with_extension("shim"),
+            format!("path = \"{}\"\n", temp.path().join("missing.exe").display()),
+        )?;
+        assert_eq!(resolve_usable_shim_target(&wrapper), None);
+        assert_eq!(resolve_shim_target(&wrapper), wrapper);
+
+        let paths = AppPaths::new(temp.path().join("data"));
+        let terminator = fastcmd_platform::create_platform_integration().process_terminator();
+        let mut runtime = RuntimeEnvironment::new(paths, terminator);
+        runtime.search_path = vec![shims, later];
+        assert_eq!(runtime.resolve_system(Executable::Powershell), Some(target));
+
+        let mut config = AppConfigSchema::default();
+        config.powershell.provider = RuntimeSourceKind::Custom;
+        config.powershell.custom_executable = Some(wrapper.to_string_lossy().into_owned());
+        assert!(matches!(
+            runtime.resolve(Executable::Powershell, &config),
+            Err(InfraError::Invalid(message)) if message.contains("unreachable shim target")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_version_with_bom_and_leading_output() -> Result<(), InfraError> {
+        for output in [
+            "\u{feff}PowerShell 7.4.6",
+            "startup warning\n\u{feff}PowerShell 7.4.6\n",
+            "\u{feff}startup warning\n PowerShell 7.4.6\n",
+        ] {
+            assert_eq!(
+                parse_version(Executable::Powershell, output, false)?,
+                "7.4.6"
+            );
+        }
         Ok(())
     }
 

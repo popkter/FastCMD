@@ -134,6 +134,11 @@ int main(int argc, char *argv[]) {
     AppController appController(&bridge, &androidController, &scrcpyDisplayController);
     PresetController presetController(&bridge, &androidController);
     DeveloperConsoleController developerConsoleController(&bridge, terminalCwd);
+    QObject::connect(&pluginController, &PluginController::completed, &developerConsoleController,
+        [&developerConsoleController](const QString &plugin, bool, const QString &) {
+            if (plugin == QStringLiteral("powershell") || plugin == QStringLiteral("python"))
+                developerConsoleController.refreshPlugin();
+        });
     UpdateController updateController(&bridge);
     VideoPreviewController videoPreviewController(&bridge, &pluginController);
     ScriptEditorController scriptEditorController;

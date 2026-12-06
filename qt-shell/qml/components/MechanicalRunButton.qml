@@ -165,9 +165,9 @@ Item {
                     }
                 }
                 MaterialIcon {
-                    anchors.centerIn: parent
+                    anchors.fill: parent
                     icon: root.running ? "stop" : "play_arrow"
-                    iconSize: 23
+                    iconSize: 22
                     color: root.running ? _visualPalette.errorColor : _visualPalette.primaryForeground
                 }
             }

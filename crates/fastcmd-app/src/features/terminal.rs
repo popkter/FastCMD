@@ -7,7 +7,7 @@ use fastcmd_domain::{
     TerminalGroupSpec, TerminalTabSpec,
 };
 use fastcmd_infra::{
-    runtime::runtime_environment::{Executable, RuntimeEnvironment},
+    runtime::runtime_environment::{resolve_usable_shim_target, Executable, RuntimeEnvironment},
     storage::config_repository::JsonConfigRepository,
     terminal::{Osc7Parser, PortablePtySession},
 };
@@ -186,11 +186,18 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     env::split_paths(&path_var)
         .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
+        .find_map(|candidate| resolve_usable_shim_target(&candidate))
 }
 
 #[cfg(windows)]
 fn find_system_shell() -> Option<PathBuf> {
+    let scoop = env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("scoop"));
+    if let Some(pwsh) = scoop
+        .as_ref()
+        .and_then(|base| resolve_usable_shim_target(&base.join("apps/pwsh/current/pwsh.exe")))
+    {
+        return Some(pwsh);
+    }
     if let Some(pwsh) = find_on_path("pwsh.exe") {
         return Some(pwsh);
     }
@@ -208,15 +215,13 @@ fn find_system_shell() -> Option<PathBuf> {
                 .join("pwsh.exe"),
         );
     }
-    if let Some(profile) = env::var_os("USERPROFILE") {
-        candidates.push(
-            PathBuf::from(profile)
-                .join("scoop")
-                .join("shims")
-                .join("pwsh.exe"),
-        );
+    if let Some(base) = scoop {
+        candidates.push(base.join("shims").join("pwsh.exe"));
     }
-    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+    if let Some(found) = candidates
+        .into_iter()
+        .find_map(|p| resolve_usable_shim_target(&p))
+    {
         return Some(found);
     }
     if let Some(powershell) = find_on_path("powershell.exe") {
@@ -230,17 +235,17 @@ fn find_system_shell() -> Option<PathBuf> {
         .join("WindowsPowerShell")
         .join("v1.0")
         .join("powershell.exe");
-    if win_ps.is_file() {
-        return Some(win_ps);
+    if let Some(found) = resolve_usable_shim_target(&win_ps) {
+        return Some(found);
     }
     if let Some(comspec) = env::var_os("COMSPEC")
         .map(PathBuf::from)
-        .filter(|path| path.is_file())
+        .and_then(|path| resolve_usable_shim_target(&path))
     {
         return Some(comspec);
     }
     let cmd = system_root.join("System32").join("cmd.exe");
-    cmd.is_file().then_some(cmd)
+    resolve_usable_shim_target(&cmd)
 }
 
 #[cfg(not(windows))]

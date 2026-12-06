@@ -126,7 +126,7 @@ ColumnLayout {
             compact: true
             text: "选择目录"
             iconName: "folder_open"
-            glyphSize: 19
+            glyphSize: 18
             tonal: true
             foregroundColor: _visualPalette.primaryText
             border.width: 0

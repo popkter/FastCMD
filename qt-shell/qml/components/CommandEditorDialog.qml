@@ -438,7 +438,7 @@ AppDialog {
                     compact: true
                     text: "关闭"
                     iconName: "close"
-                    glyphSize: 23
+                    glyphSize: 22
                     tonal: true
                     foregroundColor: _visualPalette.textSecondary
                     border.width: 0
@@ -557,9 +557,9 @@ AppDialog {
                                                               ? _visualPalette.surfaceContainerHigh : "transparent")
                                                 }
                                                 foreground: MaterialIcon {
-                                                    anchors.centerIn: parent
+                                                    anchors.fill: parent
                                                     icon: iconChoice.modelData.value
-                                                    iconSize: 25
+                                                    iconSize: 24
                                                     color: root.selectedIcon === iconChoice.modelData.value
                                                            ? _visualPalette.primary : _visualPalette.textSecondary
                                                 }
@@ -721,7 +721,7 @@ AppDialog {
                                 text: root.expandedEditor ? "退出全屏" : "全屏编辑"
                                 iconName: root.expandedEditor ? "fullscreen_exit" : "fullscreen"
                                 tonal: true
-                                glyphSize: 17
+                                glyphSize: 16
                                 labelFontSize: Theme.fontCaption
                                 onClicked: root.expandedEditor = !root.expandedEditor
                             }
@@ -732,7 +732,7 @@ AppDialog {
                                 text: "外部编辑"
                                 iconName: "open_in_new"
                                 tonal: true
-                                glyphSize: 17
+                                glyphSize: 16
                                 labelFontSize: Theme.fontCaption
                                 onClicked: root.editorController.openInExternalEditor(commandArea.text,
                                     kindBox.currentValue || "powershell", titleField.text)
@@ -744,7 +744,7 @@ AppDialog {
                                 text: "插入参数"
                                 iconName: "add_circle"
                                 tonal: true
-                                glyphSize: 17
+                                glyphSize: 16
                                 labelFontSize: Theme.fontCaption
                                 onClicked: insertParamPopup.open()
 
@@ -917,7 +917,7 @@ AppDialog {
                             text: "预览替换结果"
                             iconName: root.templatePreviewExpanded ? "expand_less" : "expand_more"
                             tonal: true
-                            glyphSize: 17
+                            glyphSize: 16
                             labelFontSize: Theme.fontCaption
                             onClicked: root.templatePreviewExpanded = !root.templatePreviewExpanded
                         }

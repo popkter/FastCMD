@@ -92,21 +92,33 @@ int DeveloperConsoleController::windowsBuildNumber() const {
 #endif
 }
 void DeveloperConsoleController::refreshPlugin() {
+    if (m_closed) return;
+    const auto plugins = m_bridge->invoke(QStringLiteral("list_plugins"));
     const auto runtime = m_bridge->invoke(QStringLiteral("probe_runtime"), {{QStringLiteral("kind"), QStringLiteral("powershell")}});
     m_installed = runtime.ok;
 #ifndef Q_OS_WIN
     m_installed = m_installed || m_bridge->invoke(QStringLiteral("probe_runtime"), {{QStringLiteral("kind"), QStringLiteral("bash")}}).ok;
 #endif
-    for (const auto &entry : m_bridge->invoke(QStringLiteral("list_plugins")).array()) {
+    for (const auto &entry : plugins.array()) {
         const auto plugin = entry.toObject();
         if (plugin.value(QStringLiteral("kind")).toString() == QStringLiteral("powershell")) {
             const auto version = plugin.value(QStringLiteral("record")).toObject().value(QStringLiteral("package")).toObject().value(QStringLiteral("version")).toString();
-            if (!version.isEmpty()) m_version=version;
+            m_version = version.isEmpty() ? QStringLiteral("最新稳定版") : version;
             const auto path = plugin.value(QStringLiteral("resolved_path")).toString();
             if (!path.isEmpty()) m_pluginDir = QFileInfo(path).absolutePath();
+            else m_pluginDir = QDir::cleanPath(QDir(m_environment).filePath(QStringLiteral("../../plugins/powershell")));
+            if (!m_installed && plugin.value(QStringLiteral("available")).toBool()
+                && !path.isEmpty() && QFileInfo::exists(path) && QFileInfo(path).isFile())
+                m_installed = true;
         } else if (plugin.value(QStringLiteral("kind")).toString() == QStringLiteral("python")) {
-            m_python = plugin.value(QStringLiteral("resolved_path")).toString(m_python);
+            const auto path = plugin.value(QStringLiteral("resolved_path")).toString();
+            m_python = path.isEmpty() ? QStringLiteral("不可用") : path;
         }
+    }
+    if (!m_installing) {
+        if (!m_installed && !runtime.errorMessage.isEmpty()) m_status = runtime.errorMessage;
+        else if (m_installed && m_status != QStringLiteral("已安装") && m_status != QStringLiteral("操作完成"))
+            m_status.clear();
     }
     emit pluginStateChanged();
     emit terminalTabsChanged();
@@ -127,10 +139,11 @@ bool DeveloperConsoleController::installPowerShellPlugin() {
         [this](const RustResult &result) {
             if (m_closed) return;
             m_installing = false;
-            m_status = result.ok ? QStringLiteral("已安装") : result.errorMessage;
+            const auto message = result.ok ? QStringLiteral("已安装") : result.errorMessage;
+            m_status = message;
             m_progress = result.ok ? 100 : 0;
             refreshPlugin();
-            emit pluginInstallFinished(result.ok, m_status);
+            emit pluginInstallFinished(result.ok, message);
             if (m_installed) emit terminalAccessGranted();
         });
     return true;

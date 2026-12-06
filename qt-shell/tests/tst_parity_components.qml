@@ -90,6 +90,7 @@ Item {
         property string processError: ""
         property var processes: [{label: "fixture · PID 123"}]
         property int refreshCalls: 0
+        property int pluginManagementCalls: 0
 
         function saveParameterDefaults(values) {
             savedDefaults = values
@@ -179,6 +180,7 @@ Item {
         function toggleList() { listVisible = !listVisible }
         function toggleMute() { volume = volume > 0 ? 0 : 1 }
         function refreshAndroidDevices() { ++refreshCalls }
+        function managePlugins() { ++pluginManagementCalls }
         function selectAndroidDevice(serial) { selectedSerial = serial }
         function refreshProcesses(serial) { processSerial = serial }
     }
@@ -463,53 +465,61 @@ Item {
             verify(tip && foreground)
             verify(waitForRendering(button))
             const cases = [
-                {x: 16, y: 120, mode: Qt.Horizontal, direction: "right"},
-                {x: window.width - 48, y: 120, mode: Qt.Horizontal, direction: "left"},
-                {x: 200, y: 16, mode: Qt.Vertical, direction: "down"},
-                {x: 200, y: window.height - 48, mode: Qt.Vertical, direction: "up"},
-                // Both horizontal sides are too narrow; fall back vertically.
-                {x: 16, y: 120, width: 448, mode: Qt.Horizontal, direction: "down"},
-                {x: 16, y: window.height - 48, width: 448, mode: Qt.Horizontal, direction: "up"},
-                // Both vertical sides are too short; choose the roomier horizontal side.
-                {x: 16, y: 16, height: 288, mode: Qt.Vertical, direction: "right"},
-                {x: window.width - 48, y: 16, height: 288, mode: Qt.Vertical, direction: "left"}
+                {x: 0, y: 4, mode: Qt.Horizontal, direction: "right"},
+                {x: window.width - 32, y: 0, mode: Qt.Horizontal, direction: "left"},
+                {x: 16, y: window.height - 36, mode: Qt.Vertical, direction: "right"},
+                {x: window.width - 48, y: window.height - 32, mode: Qt.Vertical, direction: "left"},
+                // Prefer the right when both sides fit.
+                {x: 224, y: 6, mode: Qt.Vertical, direction: "right"},
+                // A wide control still has room for a label on the right.
+                {x: 0, y: 4, width: 380, mode: Qt.Horizontal, direction: "right", partial: true},
+                {x: 80, y: 120, width: 350, mode: Qt.Vertical, direction: "left", partial: true},
+                {x: 50, y: 120, width: 380, mode: Qt.Horizontal, direction: "right", partial: true},
+                // Neither side can accommodate even the label padding.
+                {x: 16, y: 4, width: 448, mode: Qt.Horizontal, direction: "right", hidden: true},
+                {x: 16, y: window.height - 36, width: 448, mode: Qt.Vertical, direction: "right", hidden: true}
             ]
+            const pill = findChild(tip.hostLayer, "hoverTipReveal")
+            verify(pill)
             for (const test of cases) {
                 button.x = test.x
                 button.y = test.y
                 button.width = test.width || 32
-                button.height = test.height || 32
+                button.height = 32
                 button.tipExpansionDirection = test.mode
                 // Exercise the layout without depending on native window activation or cursor position.
                 tip.hovered = true
-                tryCompare(tip, "opened", true, 3000, test.direction)
-                const pill = findChild(tip.hostLayer, "hoverTipReveal")
-                verify(pill && pill.visible)
-                const bounds = tip.controlBounds
                 compare(tip.resolvedDirection, test.direction)
-                compare(pill.radius, button.radius)
-                switch (test.direction) {
-                case "right":
-                    compare(pill.x, bounds.x)
-                    compare(pill.height, bounds.height)
-                    verify(pill.width > bounds.width)
-                    break
-                case "left":
-                    compare(pill.x + pill.width, bounds.x + bounds.width)
-                    compare(pill.height, bounds.height)
-                    verify(pill.x < bounds.x)
-                    break
-                case "down":
-                    compare(pill.y, bounds.y)
-                    verify(pill.height > bounds.height)
-                    break
-                case "up":
-                    compare(pill.y + pill.height, bounds.y + bounds.height)
-                    verify(pill.y < bounds.y)
-                    break
+                verify(tip.expandedHorizontally)
+                if (test.hidden) {
+                    verify(tip.spaceRight <= Theme.space12 && tip.spaceLeft <= Theme.space12)
+                    compare(tip.canShow, false)
+                    wait(Theme.tooltipDelay + Theme.tooltipMotionDuration)
+                    compare(tip.reveal, 0)
+                    verify(!pill.visible)
+                    tip.hovered = false
+                    continue
                 }
-                verify(pill.x >= tip.edgeMargin && pill.x + pill.width <= tip.hostWidth - tip.edgeMargin)
-                verify(pill.y >= tip.edgeMargin && pill.y + pill.height <= tip.hostHeight - tip.edgeMargin)
+                tryCompare(tip, "opened", true, 3000, test.direction)
+                verify(pill.visible)
+                const bounds = tip.controlBounds
+                compare(pill.radius, button.radius)
+                compare(pill.height, bounds.height)
+                compare(pill.y, bounds.y)
+                compare(pill.width, bounds.width + tip.horizontalExtra)
+                if (test.direction === "right") {
+                    compare(pill.x, bounds.x)
+                    verify(pill.x + pill.width <= tip.hostWidth - tip.edgeMargin)
+                } else {
+                    fuzzyCompare(pill.x + pill.width, bounds.x + bounds.width, 0.01)
+                    verify(pill.x >= tip.edgeMargin)
+                }
+                if (test.partial) {
+                    verify(tip.horizontalExtra < tip.desiredHorizontalExtra)
+                    compare(tip.horizontalExtra, Math.max(tip.spaceRight, tip.spaceLeft))
+                }
+                verify(pill.width > bounds.width)
+                compare(foreground.y, 0)
                 compare(foreground.parent, pill)
                 compare(foreground.mapToItem(tip.hostLayer, 0, 0), Qt.point(bounds.x, bounds.y))
                 compare(foreground.width, tip.width)
@@ -522,6 +532,33 @@ Item {
                 compare(foreground.y, 0)
                 verify(!pill.visible)
                 tip.hovered = false
+            }
+        }
+
+        function test_primaryButtonContentCentering() {
+            const button = createTemporaryObject(primaryButtonComponent, harness, {
+                compact: true, showHoverTips: false, width: 30, height: 30, glyphSize: 16
+            })
+            verify(button)
+            const tip = findChild(button, "primaryButtonHoverTip")
+            verify(tip)
+            const foreground = findChild(tip, "hoverTipControlContent")
+            verify(foreground)
+            compare(foreground.children.length, 1)
+            const row = foreground.children[0]
+
+            for (const width of [30, 31]) {
+                for (const height of [30, 31]) {
+                    for (const glyphSize of [16, 17]) {
+                        button.width = width
+                        button.height = height
+                        button.glyphSize = glyphSize
+                        verify(waitForRendering(button))
+                        verify(row.width > 0 && row.height > 0)
+                        compare(row.x, (button.width - row.width) / 2)
+                        compare(row.y, (button.height - row.height) / 2)
+                    }
+                }
             }
         }
 
@@ -1966,6 +2003,85 @@ Item {
             verify(popup)
             compare(popup.contentItem.showHoverTips, false)
             compare(findChild(popup.contentItem, "devicePopupRefresh").showHoverTips, false)
+            selector.closeDeviceMenu()
+        }
+        function test_androidDevicePickerIssuesAndEmpty() {
+            const original = backend.androidDevices
+            const picker = createTemporaryObject(pickerComponent, harness, {
+                controller: backend, deviceState: {serial: "", available: false}
+            })
+            try {
+                backend.androidDevices = [
+                    {serial: "unauthorized", state: "unauthorized", available: false, statusText: "未授权"},
+                    {serial: "offline", state: "offline", available: false, statusText: "离线"}
+                ]
+                const list = findChild(picker, "androidDeviceChoicesList")
+                tryCompare(list, "count", 2)
+                verify(list.visible)
+                waitForRendering(picker)
+                for (let i = 0; i < 2; ++i) {
+                    const row = list.itemAtIndex(i)
+                    verify(row)
+                    mouseClick(row, row.width / 2, row.height / 2)
+                }
+                compare(backend.selectedSerial, "")
+                backend.androidDevices = [original[0], backend.androidDevices[0], original[1]]
+                tryCompare(list, "count", 3)
+                picker.forceActiveFocus()
+                keyClick(Qt.Key_Down)
+                compare(picker.keyboardIndex, 0)
+                keyClick(Qt.Key_Down)
+                compare(picker.keyboardIndex, 2)
+                keyClick(Qt.Key_Return)
+                compare(backend.selectedSerial, "fixture-2")
+                backend.androidDevices = []
+                tryCompare(list, "visible", false)
+                const emptyTitle = findChild(picker, "devicePickerEmptyTitle")
+                verify(emptyTitle.visible)
+                compare(emptyTitle.text, "未连接设备")
+            } finally {
+                backend.androidDevices = original
+            }
+        }
+        function test_deviceSelectorPluginMissing() {
+            const original = backend.selectedAndroidDevice
+            backend.selectedAndroidDevice = {serial: "", available: false, pluginMissing: true, label: "请先安装 Android 工具插件"}
+            backend.pluginManagementCalls = 0
+            const selector = createTemporaryObject(deviceSelectorComponent, harness, {
+                controller: backend, toolId: "fixture-tool", width: 210
+            })
+            try {
+                const label = findChild(selector, "deviceSelectorLabel")
+                compare(label.text, "安装 Android 插件")
+                selector.openDeviceMenu()
+                const popup = findChild(selector, "toolDevicePopup")
+                tryCompare(popup, "opened", true)
+                const picker = popup.contentItem
+                compare(findChild(picker, "devicePickerEmptyTitle").text, "未安装 Android 插件")
+                verify(!findChild(picker, "androidDeviceChoicesList").visible)
+                click(byText(picker, "前往安装"))
+                compare(backend.pluginManagementCalls, 1)
+                tryCompare(selector, "popupVisible", false)
+            } finally {
+                backend.selectedAndroidDevice = original
+            }
+        }
+        function test_deviceSelectorPopupToggle() {
+            const selector = createTemporaryObject(deviceSelectorComponent, harness, {
+                controller: backend, toolId: "fixture-tool", width: 210
+            })
+            waitForRendering(selector)
+            mouseClick(selector, 100, 12)
+            tryCompare(selector, "popupVisible", true)
+            const popup = findChild(selector, "toolDevicePopup")
+            tryCompare(popup, "width", 210)
+            compare(popup.x, Math.max(8, Math.min(selector.mapToItem(popup.parent, 0, 0).x, popup.parent.width - 218)))
+            selector.width = 250
+            tryCompare(popup, "width", 250)
+            mouseClick(selector, 100, 12)
+            tryCompare(selector, "popupVisible", false)
+            mouseClick(selector, 100, 12)
+            tryCompare(selector, "popupVisible", true)
             selector.closeDeviceMenu()
         }
         function test_androidDevicePicker() {

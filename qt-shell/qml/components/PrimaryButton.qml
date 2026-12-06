@@ -108,21 +108,23 @@ Item {
             }
         }
         foreground: RowLayout {
-            anchors.verticalCenter: parent.verticalCenter
+            y: (parent.height - height) / 2
             x: root.contentFillWidth ? root.contentHorizontalPadding
-                                     : Math.round((parent.width - width) / 2)
+                                     : (parent.width - width) / 2
             width: root.contentFillWidth
                    ? Math.max(0, parent.width - root.contentHorizontalPadding * 2)
                    : implicitWidth
             spacing: root.contentSpacing
             MaterialIcon {
                 id: buttonIcon
+                Layout.alignment: Qt.AlignVCenter
                 visible: root.iconName.length > 0 && !root.iconComponent
                 icon: root.iconName
                 iconSize: root.glyphSize
                 color: root.useTipTextColorInOverlay ? tip.textColor : root.contentColor
             }
             Loader {
+                Layout.alignment: Qt.AlignVCenter
                 Layout.preferredWidth: root.glyphSize
                 Layout.preferredHeight: root.glyphSize
                 visible: root.iconComponent !== null
@@ -131,6 +133,7 @@ Item {
             }
             Text {
                 id: buttonLabel
+                Layout.alignment: Qt.AlignVCenter
                 Layout.fillWidth: root.contentFillWidth
                 Layout.minimumWidth: 0
                 visible: !root.compact

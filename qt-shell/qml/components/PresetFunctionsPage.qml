@@ -129,7 +129,7 @@ Rectangle {
                                     radius: Theme.radiusSmall
                                     color: _visualPalette.glassMode ? "transparent" : _visualPalette.surface
                                     GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.surface; z: -0.5 }
-                                    MaterialIcon { anchors.centerIn: parent; icon: toolRow.iconName || "terminal"; iconSize: 19; color: toolRow.selected ? _visualPalette.primary : _visualPalette.secondary }
+                                    MaterialIcon { anchors.fill: parent; icon: toolRow.iconName || "terminal"; iconSize: 18; color: toolRow.selected ? _visualPalette.primary : _visualPalette.secondary }
                                 }
                                 ColumnLayout {
                                     id: titleColumn

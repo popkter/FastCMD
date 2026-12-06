@@ -160,6 +160,8 @@ Item {
                     compare(tip.resolvedDirection, "right")
                     compare(label.x, tip.controlBounds.width)
                     compare(bubble.width - label.x - label.width, Theme.space12)
+                    compare(bubble.height, tip.controlBounds.height)
+                    compare(bubble.y, tip.controlBounds.y)
                     compare(label.height, tip.controlBounds.height)
                     compare(glass.visible, Theme.glassMode)
                     if (Theme.glassMode) {

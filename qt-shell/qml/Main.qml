@@ -95,6 +95,7 @@ ApplicationWindow {
     }
     property bool settingsSelected: false
     property bool terminalEnablePending: false
+    property bool terminalOpenPending: false
     property bool updateDialogPending: false
     readonly property string updateNavLabel: {
         switch (updateController.state) {
@@ -137,6 +138,7 @@ ApplicationWindow {
     }
     function openTerminalPage() {
         if (!developerConsoleController.pluginInstalled) {
+            window.terminalOpenPending = true
             window.requestTerminalEnable()
             return
         }
@@ -423,6 +425,10 @@ ApplicationWindow {
                 return
             settingsController.saveTerminalEnabled(true)
             window.terminalEnablePending = false
+            if (window.terminalOpenPending) {
+                window.terminalOpenPending = false
+                window.openTerminalPage()
+            }
         }
     }
 
@@ -769,8 +775,10 @@ ApplicationWindow {
         controller: developerConsoleController
         parentWindow: window
         onClosed: {
-            if (!developerConsoleController.pluginInstalled)
+            if (!developerConsoleController.pluginInstalled) {
                 window.terminalEnablePending = false
+                window.terminalOpenPending = false
+            }
         }
     }
 

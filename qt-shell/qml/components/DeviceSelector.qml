@@ -23,14 +23,16 @@ Column {
     property real controlHeight: iconOnly ? LauncherStyle.decadeCardActionSize : compact ? Theme.captionActionHeight : 41
     property real labelFontSize: Theme.fontSupporting
     property bool outlined: false
-    readonly property bool popupVisible: inlineMode ? inlineExpanded : devicePopup.opened
+    readonly property bool popupVisible: inlineMode ? inlineExpanded : devicePopup.visible
     property int stateRevision: 0
     readonly property var deviceState: {
         const revision = stateRevision
         return visible && controller
             ? controller.selectedAndroidDevice
-            : ({ serial: "", available: false, label: "未检测到 Android 设备" })
+            : ({ serial: "", available: false, label: "未连接设备" })
     }
+    readonly property color statusColor: deviceState.pluginMissing || (!deviceState.available && !(deviceState.availableCount > 0) && deviceState.issueCount > 0) ? _visualPalette.consoleWarning : deviceState.available ? _visualPalette.success : _visualPalette.textSecondary
+    property bool keyboardOpened: false
     spacing: 6
     Connections {
         target: root.controller
@@ -49,20 +51,27 @@ Column {
         const host = devicePopup.parent
         if (!host) return
         const bounds = selector.mapToItem(host, 0, 0, selector.width, selector.height)
-        const desiredX = root.compact ? bounds.x + bounds.width - devicePopup.width : bounds.x
+        const targetWidth = root.iconOnly ? 220 : bounds.width < 180 ? 196 : bounds.width
+        devicePopup.width = Math.min(targetWidth, Math.max(0, host.width - 16))
+        const desiredX = bounds.x
         devicePopup.x = Math.max(8, Math.min(desiredX, host.width - devicePopup.width - 8))
         const below = bounds.y + bounds.height + 6
         devicePopup.y = below + devicePopup.height <= host.height - 8
             ? below : Math.max(8, bounds.y - devicePopup.height - 6)
     }
-    function openDeviceMenu() {
+    function openDeviceMenu(keyboard = false) {
+        if (devicePopup.visible) {
+            closeDeviceMenu()
+            return
+        }
+        keyboardOpened = keyboard
         if (root.inlineMode && root.inlineExpanded) {
             closeDeviceMenu()
             return
         }
         if (!root.controller) return
         root.controller.refreshAndroidDevices()
-        if (!root.visible || root.deviceState.pluginMissing) return
+        if (!root.visible) return
         if (root.inlineMode) {
             inlineExpanded = true
             return
@@ -89,8 +98,14 @@ Column {
         Accessible.role: Accessible.ComboBox
         Accessible.name: "目标设备：" + root.deviceState.label
         Accessible.onPressAction: root.openDeviceMenu()
-        Keys.onSpacePressed: root.openDeviceMenu()
-        Keys.onReturnPressed: root.openDeviceMenu()
+        Keys.onSpacePressed: root.openDeviceMenu(true)
+        Keys.onReturnPressed: root.openDeviceMenu(true)
+        Keys.onEnterPressed: root.openDeviceMenu(true)
+        Keys.onDownPressed: root.openDeviceMenu(true)
+        onWidthChanged: if (devicePopup.opened) root.positionDeviceMenu()
+        ToolTip.visible: root.compact && !root.popupVisible && !root.showHoverTips && selectorMouse.containsMouse && !!root.deviceState.label
+        ToolTip.delay: 600
+        ToolTip.text: root.deviceState.label + (root.deviceState.statusText ? " · " + root.deviceState.statusText : "")
         HoverTips {
             id: deviceTip
             objectName: "deviceSelectorHoverTip"
@@ -109,9 +124,9 @@ Column {
                     || root.popupVisible ? _visualPalette.surfaceContainer : _visualPalette.surfaceContainerLow)
                     : root.iconOnly ? (selectorMouse.containsMouse || root.popupVisible ? _visualPalette.primaryContainer : LauncherStyle.decadeCardActionFill) : root.compact
                     ? (selectorMouse.containsMouse || root.popupVisible ? _visualPalette.navigationHover : "transparent")
-                    : selectorMouse.containsMouse ? _visualPalette.surfaceContainer : _visualPalette.surfaceContainerLow
-                border.width: root.outlined ? 1 : root.iconOnly ? Theme.borderWidthThin : root.compact ? 0 : 1
-                border.color: root.iconOnly ? LauncherStyle.decadeCardActionBorder : _visualPalette.outlineVariant
+                    : selectorMouse.containsMouse || root.popupVisible ? _visualPalette.surfaceContainer : _visualPalette.surfaceContainerLow
+                border.width: !_visualPalette.glassMode && root.popupVisible ? 1 : root.outlined ? 1 : root.iconOnly ? Theme.borderWidthThin : root.compact ? 0 : 1
+                border.color: !_visualPalette.glassMode && root.popupVisible ? _visualPalette.primary : root.iconOnly ? LauncherStyle.decadeCardActionBorder : _visualPalette.outlineVariant
                 GlassSurface {
                     anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
                     visible: _visualPalette.glassMode && root.outlined
@@ -133,30 +148,31 @@ Column {
                     spacing: (root.compact ? 6 : 10) * root.uiScale
                     MaterialIcon {
                         icon: "smartphone"; iconSize: (root.compact ? 16 : 19) * root.uiScale
-                        color: root.deviceState.available ? _visualPalette.success : _visualPalette.textSecondary
+                        color: root.statusColor
                     }
                     Text {
                         objectName: "deviceSelectorLabel"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: !root.compact ? root.deviceState.label
-                            : !root.deviceState.serial
-                              ? (root.deviceState.pluginMissing ? "安装 Android 插件" : "选择设备")
-                              : root.deviceState.available
-                                ? (root.deviceState.name || root.deviceState.label) : root.deviceState.label
+                            : root.deviceState.pluginMissing ? "安装 Android 插件"
+                            : root.deviceState.available ? (root.deviceState.name || root.deviceState.label)
+                            : root.deviceState.availableCount > 0 ? "选择设备"
+                            : root.deviceState.issueCount > 0 ? (root.deviceState.issueSummary || "设备异常") : "未连接设备"
                         color: root.compact ? _visualPalette.chromeForeground : _visualPalette.textPrimary
                         font.pixelSize: root.labelFontSize * root.uiScale
                         elide: root.compact ? Text.ElideRight : Text.ElideMiddle
                     }
                     Text {
-                        visible: !root.compact
-                        text: root.deviceState.available ? "已连接"
-                            : root.deviceState.serial ? "不可用" : "未选择"
-                        color: root.deviceState.available ? _visualPalette.success : _visualPalette.textSecondary
+                        visible: !root.compact && root.deviceState.available
+                        text: "已连接"
+                        color: root.statusColor
                         font.pixelSize: Theme.fontSmall
                     }
                     MaterialIcon {
-                        icon: root.popupVisible ? "expand_less" : "expand_more"
+                        icon: "expand_more"
+                        rotation: root.popupVisible ? 180 : 0
+                        Behavior on rotation { NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic } }
                         iconSize: (root.compact ? 14 : 18) * root.uiScale
                         color: root.compact ? _visualPalette.chromeForeground : _visualPalette.textSecondary
                     }
@@ -173,13 +189,13 @@ Column {
                         radius: Theme.radiusTiny
                         color: "transparent"
                         border.width: 1.5
-                        border.color: _visualPalette.textPrimary
+                        border.color: root.statusColor
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.bottom: parent.bottom
                             anchors.bottomMargin: 3
                             width: 2; height: 2; radius: width / 2
-                            color: _visualPalette.textPrimary
+                            color: root.statusColor
                         }
                     }
                 }
@@ -190,7 +206,16 @@ Column {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.openDeviceMenu()
+            property bool wasOpenOnPress: false
+            onPressed: wasOpenOnPress = root.popupVisible
+            onClicked: {
+                if (wasOpenOnPress) {
+                    wasOpenOnPress = false
+                    root.closeDeviceMenu()
+                    return
+                }
+                root.openDeviceMenu()
+            }
         }
     }
     Text {
@@ -212,8 +237,24 @@ Column {
         parent: root.Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
         width: Math.min(root.compact ? 240 : root.width,
             parent ? Math.max(0, parent.width - 16) : root.width)
-        padding: Theme.space8
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 10
+        focus: true
+        enter: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionFast }
+            NumberAnimation { target: devicePopup.contentItem; property: "y"; from: devicePopup.topPadding + 4; to: devicePopup.topPadding; duration: Theme.motionFast; easing.type: Easing.OutCubic }
+        }
+        exit: Transition {
+            NumberAnimation { property: "opacity"; to: 0; duration: 100 }
+            NumberAnimation { target: devicePopup.contentItem; property: "y"; to: devicePopup.topPadding + 4; duration: 100; easing.type: Easing.InCubic }
+        }
+        onOpened: { root.positionDeviceMenu(); contentItem.keyboardIndex = -1; contentItem.forceActiveFocus() }
+        onClosed: if (root.keyboardOpened) { selector.forceActiveFocus(); root.keyboardOpened = false }
+        Connections {
+            target: devicePopup.parent
+            function onWidthChanged() { if (devicePopup.opened) root.positionDeviceMenu() }
+        }
+        // The trigger handles its own toggle; outside presses still dismiss elsewhere.
+        closePolicy: Popup.CloseOnEscape | (selectorMouse.containsMouse ? Popup.NoAutoClose : Popup.CloseOnPressOutside)
         background: AppPopupSurface {
             fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
             minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined

@@ -56,6 +56,7 @@ public:
     QString terminalName() const;
     bool powerShellHistoryListViewEnabled() const { return m_history; }
     int windowsBuildNumber() const;
+    void refreshPlugin();
     Q_INVOKABLE void ensureStarted();
     Q_INVOKABLE void openTerminalInDirectory(const QString &cwd);
     Q_INVOKABLE void shutdown();
@@ -119,7 +120,6 @@ signals:
     void terminalSidebarCollapsedChanged();
 private:
     void refreshTabs();
-    void refreshPlugin();
     bool mutate(const QString &method, const QJsonObject &args = {});
     bool saveTerminalOption(const QString &key, const QJsonValue &value);
     QString defaultGroup();

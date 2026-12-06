@@ -11,6 +11,7 @@ Item {
     property bool available: true
     property Item activationSource: null
     property int maximumWidth: 360
+    // Keep legacy bindings compatible; reveals are always horizontal.
     property int expansionDirection: Qt.Horizontal
     property real cornerRadius: Theme.radiusSmall
     property color pillColor: "transparent"
@@ -18,10 +19,9 @@ Item {
     property color textColor: _visualPalette.textPrimary
     property alias background: surface.data
     property alias foreground: controlContent.data
-    readonly property bool sideways: expansionDirection === Qt.Horizontal
     readonly property bool opened: reveal === 1
     readonly property bool canShow: hovered && available && visible && enabled
-        && text.length > 0 && !dismissed
+        && text.length > 0 && !dismissed && horizontalExtra > Theme.space12
     property bool dismissed: false
     property real reveal: 0
 
@@ -66,31 +66,20 @@ Item {
 
     readonly property real hostWidth: hostLayer ? hostLayer.width : 0
     readonly property real hostHeight: hostLayer ? hostLayer.height : 0
-    readonly property real horizontalExtra: Math.max(0, Math.min(maximumWidth - controlBounds.width,
+    readonly property real desiredHorizontalExtra: Math.max(0, Math.min(maximumWidth,
         labelMetrics.implicitWidth + Theme.space12))
-    readonly property real verticalTargetWidth: Math.max(controlBounds.width,
-        Math.min(maximumWidth, labelMetrics.implicitWidth + 2 * Theme.space12, hostWidth - 2 * edgeMargin))
-    readonly property real verticalExtra: labelMetrics.implicitHeight + Theme.space8
-    readonly property real spaceRight: hostWidth - edgeMargin - controlBounds.x - controlBounds.width
-    readonly property real spaceLeft: controlBounds.x - edgeMargin
-    readonly property real spaceDown: hostHeight - edgeMargin - controlBounds.y - controlBounds.height
-    readonly property real spaceUp: controlBounds.y - edgeMargin
+    readonly property real spaceRight: Math.max(0, hostWidth - edgeMargin - controlBounds.x - controlBounds.width)
+    readonly property real spaceLeft: Math.max(0, controlBounds.x - edgeMargin)
     readonly property string resolvedDirection: {
-        if (sideways) {
-            // A control as wide as maximumWidth has no horizontal label room.
-            if (horizontalExtra > Theme.space12) {
-                if (spaceRight >= horizontalExtra) return "right"
-                if (spaceLeft >= horizontalExtra) return "left"
-            }
-            return spaceDown >= verticalExtra || spaceDown >= spaceUp ? "down" : "up"
-        }
-        if (spaceDown >= verticalExtra) return "down"
-        if (spaceUp >= verticalExtra) return "up"
+        if (spaceRight >= desiredHorizontalExtra) return "right"
+        if (spaceLeft >= desiredHorizontalExtra) return "left"
         return spaceRight >= spaceLeft ? "right" : "left"
     }
-    readonly property bool expandedHorizontally: resolvedDirection === "right" || resolvedDirection === "left"
+    readonly property real availableHorizontalSpace: resolvedDirection === "right" ? spaceRight : spaceLeft
+    readonly property real horizontalExtra: Math.min(desiredHorizontalExtra, availableHorizontalSpace)
+    readonly property bool expandedHorizontally: true
     readonly property bool inOverlay: reveal > 0 && visible && !!hostLayer
-    readonly property color resolvedPillColor: pillColor.a > 0 ? pillColor : _visualPalette.navigationHover
+    readonly property color resolvedPillColor: hasCustomPillColor ? pillColor : _visualPalette.navigationHover
 
     onHoveredChanged: if (!hovered) dismissed = false
     onCanShowChanged: {
@@ -214,17 +203,10 @@ Item {
         readonly property real ch: root.controlBounds.height
         readonly property real cx: root.controlBounds.x
         readonly property real cy: root.controlBounds.y
-        readonly property real desiredWidth: root.expandedHorizontally
-            ? cw + root.horizontalExtra * root.reveal
-            : cw + (root.verticalTargetWidth - cw) * root.reveal
-        readonly property real desiredHeight: root.expandedHorizontally ? ch : ch + root.verticalExtra * root.reveal
-        width: Math.max(0, Math.min(desiredWidth, root.hostWidth - 2 * root.edgeMargin))
-        height: Math.max(0, Math.min(desiredHeight, root.hostHeight - 2 * root.edgeMargin))
-        readonly property real desiredX: root.resolvedDirection === "right" ? cx
-            : root.resolvedDirection === "left" ? cx + cw - width : cx + (cw - width) / 2
-        readonly property real desiredY: root.resolvedDirection === "up" ? cy + ch - height : cy
-        x: Math.max(root.edgeMargin, Math.min(desiredX, root.hostWidth - width - root.edgeMargin))
-        y: Math.max(root.edgeMargin, Math.min(desiredY, root.hostHeight - height - root.edgeMargin))
+        width: Math.max(0, cw + root.horizontalExtra * root.reveal)
+        height: Math.max(0, ch)
+        x: root.resolvedDirection === "left" ? cx + cw - width : cx
+        y: root.hostHeight > 0 ? Math.max(0, Math.min(cy, root.hostHeight - height)) : cy
 
         GlassSurface {
             objectName: "hoverTipGlassSurface"
@@ -254,20 +236,15 @@ Item {
             z: 1
             x: root.resolvedDirection === "right" ? controlContent.x + expandingPill.cw : Theme.space12
             width: Math.max(0, root.resolvedDirection === "right" ? expandingPill.width - x - Theme.space12
-                : root.resolvedDirection === "left" ? controlContent.x - Theme.space12
-                : expandingPill.width - 2 * Theme.space12)
-            y: root.resolvedDirection === "down" ? controlContent.y + expandingPill.ch
-                : root.resolvedDirection === "up" ? Theme.space4 : 0
-            height: Math.max(0, root.expandedHorizontally ? expandingPill.ch
-                : root.resolvedDirection === "down" ? expandingPill.height - y - Theme.space4
-                : controlContent.y - Theme.space4)
+                : controlContent.x - Theme.space12)
+            y: 0
+            height: expandingPill.height
             text: labelMetrics.text
             textFormat: Text.PlainText
             color: root.textColor
             font.pixelSize: Theme.fontCaption
             font.weight: Font.Medium
-            horizontalAlignment: root.resolvedDirection === "right" ? Text.AlignLeft
-                : root.resolvedDirection === "left" ? Text.AlignRight : Text.AlignHCenter
+            horizontalAlignment: root.resolvedDirection === "right" ? Text.AlignLeft : Text.AlignRight
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             opacity: Math.min(1, root.reveal * 1.4)

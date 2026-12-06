@@ -160,7 +160,7 @@ Item {
                 foregroundColor: _visualPalette.textSecondary
                 labelFontSize: Theme.fontBody
                 labelFontWeight: Font.Normal
-                glyphSize: 19
+                glyphSize: 18
                 contentSpacing: Theme.controlSpacing
                 onClicked: root.controller.clearConsole()
             }
@@ -171,7 +171,7 @@ Item {
                 compact: true
                 text: root.expanded ? "收起控制台" : "展开控制台"
                 iconName: root.expanded ? "keyboard_arrow_down" : "keyboard_arrow_up"
-                glyphSize: 23
+                glyphSize: 22
                 tonal: true
                 foregroundColor: _visualPalette.textSecondary
                 border.width: 0

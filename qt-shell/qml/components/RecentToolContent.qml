@@ -254,7 +254,7 @@ Item {
                             foreground: MaterialIcon {
                                 anchors.fill: parent
                                 icon: "push_pin"
-                                iconSize: content.standardCard ? 20 / content.cardScale : 19
+                                iconSize: content.standardCard ? 20 / content.cardScale : 18
                                 color: pinButton.checked ? _visualPalette.primaryText : _visualPalette.textPrimary
                             }
                         }
@@ -276,7 +276,7 @@ Item {
                             text: "最小化"
                             background: Item {}
                             foreground: MaterialIcon {
-                                anchors.centerIn: parent; icon: "remove"; iconSize: 19; color: _visualPalette.textPrimary
+                                anchors.fill: parent; icon: "remove"; iconSize: 18; color: _visualPalette.textPrimary
                             }
                         }
                     }
@@ -310,9 +310,9 @@ Item {
                             text: "关闭卡片"
                             background: Item {}
                             foreground: MaterialIcon {
-                                anchors.centerIn: parent
+                                anchors.fill: parent
                                 icon: "close"
-                                iconSize: content.standardCard ? 20 / content.cardScale : 19
+                                iconSize: content.standardCard ? 20 / content.cardScale : 18
                                 color: closeArea.containsMouse || closeTip.reveal > 0 ? "white" : _visualPalette.textPrimary
                             }
                         }
