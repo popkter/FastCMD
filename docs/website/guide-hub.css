@@ -1,0 +1,79 @@
+/* Compact screenshot-first guide, sharing the product theme tokens. */
+.hub-intro { padding-block: clamp(28px,4vw,48px); background: radial-gradient(ellipse at 65% 25%,#2563eb25,transparent 65%),var(--tint); border-bottom:1px solid var(--line); }
+.hub-intro h1 { font-size:clamp(2rem,4vw,3rem); margin:8px 0 10px; }
+.hub-intro p:not(.eyebrow) { color:var(--muted); }
+.guide-layout { display:grid; grid-template-columns:188px minmax(0,1fr); gap:clamp(20px,3vw,40px); padding-block:32px 56px; }
+.guide-sidebar,.guide-content { min-width:0; }
+.guide-toc { position:sticky; top:92px; display:grid; gap:5px; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--surface); }
+.guide-toc .eyebrow { padding:6px 9px; }
+.guide-toc a { display:flex; align-items:center; gap:9px; color:var(--muted); text-decoration:none; font-size:.85rem; font-weight:600; padding:9px; border-radius:8px; border:1px solid transparent; }
+.guide-toc a span { color:var(--dim); font:.75rem var(--mono); }
+.guide-toc a:hover,.guide-toc a[aria-current] { background:var(--raised); border-color:var(--border); color:var(--cyan); }
+.guide-chapter { padding-bottom:32px; margin-bottom:32px; border-bottom:1px solid var(--line); }
+.guide-chapter:last-child { padding-bottom:0; border:0; margin-bottom:0; }
+.hub-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px 16px; margin-bottom:16px; }
+.hub-heading .eyebrow { flex-basis:100%; }
+.hub-heading h2 { font-size:clamp(1.55rem,2.7vw,2.2rem); }
+.hub-heading > p:not(.eyebrow) { color:var(--muted); font-size:.86rem; }
+.guide-card-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.guide-mini { padding:16px; display:flex; flex-direction:column; align-items:flex-start; gap:10px; }
+.guide-mini h3 { font-size:1.08rem; }
+.guide-mini p { color:var(--muted); font-size:.86rem; }
+.guide-mini .button { margin-top:auto; }
+.guide-mini.recommended { border-color:var(--cyan); background:linear-gradient(135deg,var(--spot),transparent 65%),var(--surface); }
+.shot-card { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); align-items:center; gap:clamp(15px,2vw,26px); padding:16px; margin-bottom:14px; }
+.shot-reverse { grid-template-columns:minmax(0,1fr) minmax(0,1.7fr); }
+.shot-reverse figure { grid-column:2; grid-row:1; }
+.shot-reverse .shot-copy { grid-column:1; grid-row:1; }
+.shot-card figure { min-width:0; }
+.screenshot-link { display:block; position:relative; background:#161d24; border:1px solid var(--border); border-radius:9px; overflow:hidden; cursor:zoom-in; }
+.screenshot-link:hover { border-color:var(--cyan); }
+.screenshot-link img { width:100%; height:auto; margin-inline:auto; object-fit:contain; }
+.zoom-badge { display:block; width:max-content; margin:6px 8px 6px auto; padding:5px 9px; background:#0b0f17e8; color:white; border:1px solid #ffffff36; border-radius:6px; font-size:.75rem; }
+.shot-card figcaption { color:var(--dim); font-size:.72rem; padding:6px 2px 0; }
+.shot-copy { min-width:0; display:grid; gap:8px; }
+.shot-copy h3 { font-size:clamp(1.02rem,1.6vw,1.28rem); }
+.shot-copy > p:not(.eyebrow),.shot-copy li { color:var(--muted); font-size:.88rem; overflow-wrap:anywhere; }
+.shot-copy ul { margin:0; padding-left:1.15em; }
+.shot-copy li + li { margin-top:4px; }
+.shot-copy li::marker { color:var(--cyan); }
+.shot-copy code { color:var(--cyan); font-size:.82rem; }
+.shortcut-strip { display:flex; flex-wrap:wrap; gap:10px 16px; padding:12px 14px; border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:.8rem; background:var(--tint); }
+.shortcut-strip span { display:flex; gap:6px; align-items:center; }
+.guide-callout { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:15px; border:1px solid var(--line); border-radius:12px; background:var(--raised); }
+.guide-callout p,.guide-note { color:var(--muted); font-size:.86rem; }
+.guide-note { margin-top:10px; }
+.guide-note a,.feature-list a { color:var(--cyan); }
+.catalog-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:12px; }
+.catalog-tools .search { flex:1; min-width:0; }
+.catalog-tools input { width:100%; min-width:0; min-height:44px; border:1px solid var(--border); border-radius:9px; background:var(--surface); color:var(--ink); padding:9px 12px; }
+#result-count { color:var(--muted); font-size:.83rem; }
+.feature-list { display:grid; gap:7px; }
+.feature-list details { background:var(--surface); border:1px solid var(--line); border-radius:9px; }
+.feature-list summary { cursor:pointer; font-weight:650; padding:12px 15px; font-size:.94rem; }
+.feature-list summary:hover { color:var(--cyan); }
+.feature-list details p { color:var(--muted); font-size:.87rem; padding:0 15px 13px 31px; }
+.screenshot-dialog { width:min(1320px,calc(100% - 24px)); max-width:none; max-height:calc(100% - 24px); padding:12px; border:1px solid var(--border); border-radius:14px; background:var(--surface); color:var(--ink); box-shadow:var(--shadow); overflow:auto; }
+.screenshot-dialog::backdrop { background:#02060cdb; }
+.screenshot-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:8px; font-size:.9rem; font-weight:650; }
+.screenshot-toolbar button { flex:none; }
+.screenshot-dialog img { display:block; width:100%; height:auto; max-height:calc(100dvh - 132px); object-fit:contain; background:#161d24; border-radius:7px; }
+.screenshot-footer { color:var(--muted); font-size:.8rem; padding-top:8px; }
+.screenshot-footer a { color:var(--cyan); }
+html.screenshot-open { overflow:hidden; }
+@media(max-width:980px) {
+  .guide-layout { grid-template-columns:minmax(0,1fr); gap:22px; }
+  .guide-toc { position:static; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .guide-toc .eyebrow { grid-column:1/-1; }
+}
+@media(max-width:650px) {
+  .guide-layout { padding-block:20px 36px; }
+  .guide-toc { grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+  .guide-toc a { font-size:.8rem; padding:7px; }
+  .guide-card-grid,.shot-card,.shot-reverse { grid-template-columns:minmax(0,1fr); }
+  .shot-reverse figure,.shot-reverse .shot-copy { grid-column:auto; grid-row:auto; }
+  .shot-card { padding:12px; gap:12px; }
+  .guide-mini { padding:14px; }
+  .guide-chapter { padding-bottom:26px; margin-bottom:26px; }
+  .catalog-tools .search { flex-basis:100%; }
+}

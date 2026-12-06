@@ -1,0 +1,46 @@
+.tour-open { overflow: hidden; }
+.tour-dialog {
+  box-sizing: border-box;
+  width: min(64rem, calc(100% - 2rem), calc((100dvh - 7rem) * 16 / 9));
+  max-width: calc(100% - 1rem);
+  max-height: calc(100dvh - 1rem);
+  margin: auto;
+  border: 1px solid #424853;
+  border-radius: 1.1rem;
+  padding: 0;
+  overflow: auto;
+  color: #f7f9fc;
+  background: #151b24;
+  box-shadow: 0 2rem 6rem #090e1b66;
+  color-scheme: dark;
+}
+.tour-dialog::backdrop { background: rgb(10 15 24 / 77%); backdrop-filter: blur(7px); }
+.tour-toolbar, .tour-footnote {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; font: 600 .94rem/1.4 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+.tour-toolbar { padding: .45rem .7rem .45rem 1.1rem; }
+.tour-close {
+  display: grid; place-items: center; width: 2.5rem; height: 2.5rem;
+  padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  background: #313946; color: white; font: 1.7rem/1 Arial, sans-serif;
+}
+.tour-close:hover { background: #46515e; }
+.tour-close:focus-visible, .tour-footnote a:focus-visible { outline: 2px solid #b1caff; outline-offset: 2px; }
+.tour-dialog video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; background: #141b25; }
+.tour-footnote { flex-wrap: wrap; padding: .6rem 1.1rem .7rem; color: #c0c9d6; font-size: .82rem; font-weight: 450; }
+.tour-next { margin-inline-start: auto; padding: .35rem .7rem; background: #34465d; border: 0; border-radius: .4rem; color: #fff; font: inherit; cursor: pointer; }
+.tour-next:hover { background: #415b7a; }
+.tour-next:focus-visible { outline: 2px solid #b1caff; outline-offset: 2px; }
+.tour-footnote a { color: inherit; }
+@media (prefers-reduced-motion: no-preference) {
+  .tour-dialog[open] { animation: tour-arrive .22s cubic-bezier(.2,.75,.35,1) both; }
+  @keyframes tour-arrive { from { opacity: 0; transform: translateY(9px) scale(.985); } to { opacity: 1; transform: none; } }
+}
+/* Same dark-glass treatment as the product theater; intentionally dark in both
+   site themes so the recorded desktop remains the visual focus. */
+.tour-dialog { border-color:#34445b; background:#111827; box-shadow:0 24px 80px #0008; }
+.tour-toolbar { background:#151e2d; border-bottom:1px solid rgba(255,255,255,.08); }
+.tour-close { border:1px solid #34445b; background:#1b2637; }
+.tour-next { background:#2563eb; }
+.tour-next:hover { background:#1d4ed8; }

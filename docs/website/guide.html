@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FastCMD 使用指南：安装、终端操作、脚本管理、参数表单和运行环境设置。">
+  <title>使用指南 | FastCMD</title>
+  <link rel="icon" type="image/png" href="assets/fastcmd.png">
+  <link rel="stylesheet" href="product.css">
+  <link rel="stylesheet" href="guide-hub.css">
+  <script src="site.js" defer></script>
+  <script src="guide.js" defer></script>
+</head>
+<body class="hub" id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="topbar">
+    <div class="wrap mast">
+      <a class="wordmark" href="index.html"><img src="assets/fastcmd.png" width="34" height="34" alt="">FastCMD <span class="version">v2.0</span></a>
+      <button class="menu-toggle icon-button" type="button" aria-label="展开导航" aria-controls="site-nav" aria-expanded="false" hidden>☰</button>
+      <nav id="site-nav" class="site-nav" aria-label="网站导航">
+        <a href="index.html">首页</a><a href="parameters.html">参数可视化</a><a href="guide.html" aria-current="page">使用指南</a>
+        <div class="nav-actions"><button class="icon-button theme-toggle" type="button" aria-label="切换浅色主题" aria-pressed="false" hidden>☼</button><a class="button primary small" href="index.html#download">下载 Windows 版 ↓</a></div>
+      </nav>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="hub-intro" id="start" aria-labelledby="guide-title">
+      <div class="wrap">
+        <p class="eyebrow">FASTCMD / QUICK GUIDE</p>
+        <h1 id="guide-title">FastCMD 使用指南</h1>
+        <p>跟着真机截图操作，从终端命令到可重复使用的脚本表单。</p>
+      </div>
+    </section>
+    <div class="wrap guide-layout">
+      <aside class="guide-sidebar">
+        <nav class="guide-toc" aria-label="章节目录">
+          <p class="eyebrow">目录 / CONTENTS</p>
+          <a href="#install"><span>01</span>安装与版本选择</a>
+          <a href="#terminal-guide"><span>02</span>终端与保存脚本</a>
+          <a href="#scripts-guide"><span>03</span>参数与运行表单</a>
+          <a href="#settings-guide"><span>04</span>环境、主题与备份</a>
+          <a href="#features"><span>05</span>功能速查</a>
+          <a href="#faq"><span>06</span>常见问题</a>
+        </nav>
+      </aside>
+      <div class="guide-content">
+    <section class="guide-chapter" id="install">
+      <div class="hub-heading"><p class="eyebrow">01 / INSTALL</p><h2>安装与版本选择</h2><p>Windows 10 / 11 · x64</p></div>
+      <div class="guide-card-grid">
+        <article class="card guide-mini recommended"><span class="eyebrow">推荐 · EXE</span><h3>集成插件版</h3><p>内置 PowerShell 7、Python 和 scrcpy，首次使用推荐。</p><a class="button primary small" href="index.html#download">前往下载 ↓</a></article>
+        <article class="card guide-mini"><span class="eyebrow">EXE</span><h3>纯净安装版</h3><p>已有运行环境，或想自行安装插件。</p><a class="button secondary small" href="index.html#download">前往下载 ↓</a></article>
+        <article class="card guide-mini"><span class="eyebrow">ZIP</span><h3>免安装便携版</h3><p>完整解压到文件夹，直接打开 FastCMD。</p><a class="button secondary small" href="index.html#download">前往下载 ↓</a></article>
+      </div>
+    </section>
+    <section class="guide-chapter" id="terminal-guide">
+      <div class="hub-heading"><p class="eyebrow">02 / TERMINAL</p><h2>终端运行与右键存脚本</h2></div>
+      <article class="shot-card card" id="terminal-step">
+        <figure>
+          <a class="screenshot-link" href="assets/screenshots/terminal-run.jpg" data-screenshot aria-label="放大截图：PWSH 终端执行乘法命令并输出 42">
+            <img src="assets/screenshots/terminal-run-focus.jpg" width="660" height="330" alt="PWSH 终端执行乘法命令并输出 42" loading="lazy">
+            <span class="zoom-badge" aria-hidden="true">⤢ 放大</span>
+          </a>
+          <figcaption>FastCMD 真机截图 · 点击查看原图</figcaption>
+        </figure>
+        <div class="shot-copy"><p class="eyebrow">STEP 01</p><h3>在终端执行命令</h3><p>打开左侧「终端」，新建 PowerShell 会话。输入命令并按 Enter，立即查看结果。</p>
+          <ul><li><code>Write-Output (6 * 7)</code></li><li>输出结果：<code>42</code></li></ul>
+        </div>
+      </article>
+      <article class="shot-card card shot-reverse" id="save-command">
+        <figure>
+          <a class="screenshot-link" href="assets/screenshots/terminal-add-script.jpg" data-screenshot aria-label="放大截图：选中终端命令后右键添加到自定义脚本">
+            <img src="assets/screenshots/terminal-add-script-focus.jpg" width="600" height="420" alt="选中终端命令后右键添加到自定义脚本" loading="lazy">
+            <span class="zoom-badge" aria-hidden="true">⤢ 放大</span>
+          </a>
+          <figcaption>FastCMD 真机截图 · 点击查看原图</figcaption>
+        </figure>
+        <div class="shot-copy"><p class="eyebrow">STEP 02</p><h3>右键保存常用命令</h3><p>拖选刚刚执行的命令，右键选择「添加到自定义脚本」。在编辑器填写名称并创建。</p>
+          <ul><li>只选命令，不选提示符或输出</li><li>运行方式选择 PowerShell</li></ul>
+        </div>
+      </article>
+      <div class="shortcut-strip" aria-label="终端快捷键"><span><kbd>Ctrl+T</kbd> 新建终端</span><span><kbd>Ctrl+Tab</kbd> 切换标签</span><span><kbd>Ctrl+Shift+W</kbd> 关闭标签</span></div>
+    </section>
+    <section class="guide-chapter" id="scripts-guide">
+      <div class="hub-heading"><p class="eyebrow">03 / SCRIPTS</p><h2>编辑器加参数与运行表单</h2><p>以 Python 查找日志为例。</p></div>
+      <article class="shot-card card" id="editor">
+        <figure>
+          <a class="screenshot-link" href="assets/screenshots/editor-param.jpg" data-screenshot aria-label="放大截图：脚本编辑器高亮显示日志目录参数占位符">
+            <img src="assets/screenshots/editor-param-focus.jpg" width="744" height="690" alt="脚本编辑器高亮显示日志目录参数占位符" loading="lazy">
+            <span class="zoom-badge" aria-hidden="true">⤢ 放大</span>
+          </a>
+          <figcaption>FastCMD 真机截图 · 点击查看原图</figcaption>
+        </figure>
+        <div class="shot-copy"><p class="eyebrow">STEP 03</p><h3>把固定路径提取为参数</h3><p>新建或编辑「查找日志」脚本，选择 Python 运行方式。选中固定路径，点击「插入参数 → 选择文件夹」。</p>
+          <ul><li>将参数名改为「日志目录」：<code>${日志目录@dir}</code></li><li>保留路径外的引号，再点击创建</li></ul>
+        </div>
+      </article>
+      <article class="shot-card card shot-reverse" id="form-step">
+        <figure>
+          <a class="screenshot-link" href="assets/screenshots/form-default.jpg" data-screenshot aria-label="放大截图：参数表单填写 Day1 目录并显示已设为默认值">
+            <img src="assets/screenshots/form-default-focus.jpg" width="760" height="280" alt="参数表单填写 Day1 目录并显示已设为默认值" loading="lazy">
+            <span class="zoom-badge" aria-hidden="true">⤢ 放大</span>
+          </a>
+          <figcaption>FastCMD 真机截图 · 点击查看原图</figcaption>
+        </figure>
+        <div class="shot-copy"><p class="eyebrow">STEP 04</p><h3>填写表单，记住常用值</h3><p>打开「自定义」中的脚本，点击文件夹按钮选好日志目录，再点击旁边的保存图标设为默认值。</p>
+          <ul><li><code>@dir</code> 自动生成目录选择框</li><li>下次打开时自动填入默认目录</li></ul>
+        </div>
+      </article>
+      <article class="shot-card card" id="console-step">
+        <figure>
+          <a class="screenshot-link" href="assets/screenshots/console-output.jpg" data-screenshot aria-label="放大截图：运行查找日志脚本后控制台显示两个日志文件及执行成功">
+            <img src="assets/screenshots/console-output-focus.jpg" width="680" height="284" alt="运行查找日志脚本后控制台显示两个日志文件及执行成功" loading="lazy">
+            <span class="zoom-badge" aria-hidden="true">⤢ 放大</span>
+          </a>
+          <figcaption>FastCMD 真机截图 · 点击查看原图</figcaption>
+        </figure>
+        <div class="shot-copy"><p class="eyebrow">STEP 05</p><h3>运行并查看结果</h3><p>点击「运行脚本」，在下方控制台查看实时输出和执行状态。换个目录即可再次运行。</p>
+          <ul><li>输出：<code>application.log</code>、<code>network.log</code></li><li>支持复制、清空、展开控制台</li></ul>
+        </div>
+      </article>
+      <div class="guide-callout"><div><strong>10 种参数控件</strong><p>文本、数字、开关、选项、文件、目录与密钥等。</p></div><a class="button secondary small" href="parameters.html#types">查看全部 10 种控件 ↗</a></div>
+      <p class="guide-note">跟着练习：<a href="assets/sample-logs.zip" download>下载示例日志 ZIP</a>，解压后选择 Day1 或 Day2。</p>
+    </section>
+    <section class="guide-chapter" id="settings-guide">
+      <div class="hub-heading"><p class="eyebrow">04 / SETTINGS</p><h2>运行环境、主题与备份</h2></div>
+      <div class="guide-card-grid">
+        <article class="card guide-mini" id="runtime"><span class="eyebrow">01 / RUNTIME</span><h3 id="python">托管插件与 Python Doctor</h3><p>「设置 → 运行环境」安装插件或检测本机程序；Python 脚本详情可检查并安装缺失依赖。</p></article>
+        <article class="card guide-mini" id="appearance"><span class="eyebrow">02 / APPEARANCE</span><h3>外观主题</h3><p>「设置 → 外观与交互」选择 Material、Glass、热烈或经典主题，以及悬浮窗样式。</p></article>
+        <article class="card guide-mini" id="backup"><span class="eyebrow">03 / DATA</span><h3>脚本导出与备份</h3><p>「设置 → 脚本与数据」导出或导入脚本。</p></article>
+      </div>
+    </section>
+    <section class="guide-chapter" id="features">
+      <div class="hub-heading"><p class="eyebrow">05 / FEATURE INDEX</p><h2>功能速查</h2></div>
+      <div class="catalog-tools" hidden>
+        <label class="search"><span class="sr-only">搜索功能</span><input id="feature-search" type="search" placeholder="搜索功能，例如 Python、悬浮窗、Ctrl+T" aria-controls="feature-list"></label>
+        <p id="result-count" role="status"></p>
+      </div>
+      <div class="feature-list" id="feature-list">
+        <details id="feature-terminal"><summary>终端与标签分组</summary><p>Ctrl+T 新建会话，右键标签可重命名、分组或切换横竖布局。<a href="#terminal-guide">查看终端操作</a>。</p></details>
+        <details id="feature-scripts"><summary>自定义脚本库与分享</summary><p>管理 PowerShell、Python、Batch、Bash 脚本，可按关键词及标签搜索；分享会剥离参数默认值，仍需检查源码。</p></details>
+        <details id="feature-editor"><summary>编辑器与参数控件</summary><p>语法高亮、插入参数、替换预览及外部编辑，<a href="parameters.html#types">体验全部 10 种控件</a>。</p></details>
+        <details id="feature-execution"><summary>参数表单与执行输出</summary><p>常用值可以设为默认值，运行后控制台实时输出；密钥参数对应值会遮罩。</p></details>
+        <details id="launcher"><summary>悬浮启动器与系统托盘</summary><p>在外观设置中选边缘抽屉、Decade 卡包或 ZIO Dock，无需切回主窗口即可从独立卡片运行脚本。</p></details>
+        <details id="feature-device"><summary>ADB 脚本目标设备</summary><p>连接已授权 USB 调试的设备，在脚本详情选择目标设备；脚本显式指定设备时以命令为准。</p></details>
+        <details id="presets"><summary>预设工具：投屏、录屏、视频预览、调色盘</summary><p>在「预设」页打开 scrcpy 投屏、录屏与 Logcat、逐帧视频预览或取色工具。</p></details>
+        <details id="feature-runtime"><summary>运行环境与插件</summary><p>安装或修复托管插件，也可指定本机程序。更新或卸载前请先关闭占用插件的任务。</p></details>
+        <details id="feature-python"><summary>Python Doctor</summary><p>Python 脚本详情中点击「检查 Python 依赖」，查看诊断并确认安装。</p></details>
+        <details id="feature-updates"><summary>应用更新与帮助</summary><p>「设置 → 应用更新」检查版本；「关于与帮助」查看当前版本和内置手册。</p></details>
+      </div>
+    </section>
+    <section class="guide-chapter" id="faq">
+      <div class="hub-heading"><p class="eyebrow">06 / FAQ</p><h2>常见问题</h2></div>
+      <div class="feature-list">
+        <details><summary>关闭窗口后为什么程序还在运行？</summary><p>关闭主窗口默认隐藏到托盘。需要完全退出时，右键托盘图标选择「退出」。</p></details>
+        <details><summary>终端或脚本提示找不到运行环境？</summary><p>在「设置 → 运行环境」安装所需插件，或指定可执行文件并检测保存。</p></details>
+        <details><summary>参数未出现，或路径有空格就报错？</summary><p>检查半角符号及花括号是否完整，按脚本语言保留引号。<a href="parameters.html#escaping">查看替换规则</a>。</p></details>
+        <details><summary>ADB 看不到设备？</summary><p>确认 USB 调试已开启并授权，数据线支持数据传输，再刷新设备列表。</p></details>
+        <details><summary>如何换机或分享脚本？</summary><p>单条脚本用详情区「分享」，整套脚本从「设置 → 脚本与数据」导出和导入。</p></details>
+      </div>
+    </section>
+      </div>
+    </div>
+  </main>
+  <dialog class="screenshot-dialog" aria-labelledby="screenshot-title">
+    <div class="screenshot-toolbar"><p id="screenshot-title"></p><button type="button" class="icon-button" data-screenshot-close aria-label="关闭截图" autofocus>×</button></div>
+    <img width="1280" height="720" alt="">
+    <p class="screenshot-footer">Windows 真机画面 · <a data-screenshot-original target="_blank" rel="noopener">打开原图 ↗</a></p>
+  </dialog>
+  <footer class="foot"><div class="wrap"><a class="wordmark" href="index.html"><img src="assets/fastcmd.png" width="28" height="28" alt="">FastCMD</a><span>v2.0.0-alpha.1 · MIT 开源（第三方组件适用各自许可）</span><a href="index.html">首页</a><a href="parameters.html">参数可视化</a><a href="guide.html">使用指南</a><a href="https://github.com/popkter/FastCMD">GitHub ↗</a><a href="#top">返回顶部 ↑</a></div></footer>
+</body>
+</html>

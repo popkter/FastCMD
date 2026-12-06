@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FastCMD 是集成 PWSH 终端的脚本管理器，支持 PowerShell、Python、Batch 和 Bash 脚本，通过参数表单直接运行。">
+  <title>FastCMD — 集成 PWSH 终端的脚本管理器</title>
+  <link rel="icon" href="assets/fastcmd.png">
+  <link rel="stylesheet" href="product.css">
+  <link rel="stylesheet" href="tour-dialog.css">
+  <script src="site.js" defer></script>
+  <script src="tour-captions.js" defer></script>
+  <script src="tour-dialog.js" defer></script>
+  <script src="product.js" defer></script>
+  <script src="download.js" defer></script>
+</head>
+<body class="product-home" id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="topbar">
+    <div class="wrap mast">
+      <a class="wordmark" href="index.html"><img src="assets/fastcmd.png" width="34" height="34" alt="">FastCMD <span class="version">v2.0</span></a>
+      <button class="menu-toggle icon-button" type="button" aria-label="展开导航" aria-controls="site-nav" aria-expanded="false" hidden>☰</button>
+      <nav id="site-nav" class="site-nav" aria-label="网站导航">
+        <a href="index.html" aria-current="page">首页</a><a href="parameters.html">参数可视化</a><a href="guide.html">使用指南</a>
+        <div class="nav-actions"><button class="icon-button theme-toggle" type="button" aria-label="切换浅色主题" aria-pressed="false" hidden>☼</button><a class="button primary small" href="index.html#download">下载 Windows 版</a></div>
+      </nav>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="hero" id="start">
+      <div class="wrap hero-inner">
+        <div class="eyebrow hero-badge"><span class="status-dot"></span> Windows 10 / 11 脚本管理器 <span class="badge-divider">·</span> Rust + Qt 6</div>
+        <h1>写好的脚本，<br><span class="gradient-text">不应该存在方向键和记事本里。</span></h1>
+        <p class="hero-description">集成 PWSH 终端，快速管理和使用 PowerShell、Python、Batch 和 Bash 脚本，填个表单就可以跑一遍脚本</p>
+        <div class="actions hero-actions"><a class="button primary" href="#download">下载 Windows 安装包</a><a class="button secondary" id="watch" href="assets/script-tour.mp4" data-tour-trigger data-tour-title="从 PWSH 终端命令到参数表单"><span aria-hidden="true">▶</span> 观看实录</a></div>
+        <div class="trust-row"><span>PowerShell · Python · Batch · Bash</span><span>10 种参数控件</span><span>Rust + Qt 6 原生构建</span><span>MIT 开源免费</span></div>
+        <div class="hero-stage">
+          <div class="window-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span><img src="assets/fastcmd.png" width="18" height="18" alt=""> FastCMD · Developer Console</span><span class="window-meta">真实桌面录制</span></div>
+          <a class="hero-film" href="assets/script-tour.mp4" data-tour-trigger data-tour-title="从 PWSH 终端命令到参数表单" aria-label="播放 38 秒桌面实录"><img src="assets/script-tour-poster.jpg" width="1280" height="720" alt="FastCMD 真实终端界面，右键菜单选中添加到自定义脚本" fetchpriority="high"><span class="play-orb" aria-hidden="true">▶</span><span class="duration">00:38</span></a>
+          <div class="workflow"><span><b>01</b> 保存终端命令</span><i aria-hidden="true">→</i><span><b>02</b> 自动生成参数表单</span><i aria-hidden="true">→</i><span><b>03</b> 点开就能跑</span></div>
+        </div>
+        <p class="stage-note">真实产品画面 · Windows 桌面实录 · 中文字幕</p>
+      </div>
+    </section>
+
+    <section class="section wrap" id="problems" data-reveal>
+      <div class="section-heading"><div><p class="eyebrow">01 / THE WORKFLOW</p><h2>还在记事本中拷贝粘贴脚本？</h2></div><p>平时写的脚本和跑过的命令，存到 FastCMD 里，下次直接打开就能用。</p></div>
+      <div class="compare-grid">
+        <article class="card comparison" data-spotlight>
+          <div class="comparison-heading"><span class="card-index">01 · 命令历史</span><h3>翻历史记录找旧命令</h3></div>
+          <div class="before">
+            <span class="compare-label">BEFORE <b aria-hidden="true">···</b></span>
+            <p>按半天 ↑ 键，还得回想上次用的参数。</p>
+            <div class="compare-old history-art">
+              <div class="compare-old-caption"><span>终端历史</span><kbd>↑ ↑ ↑</kbd></div>
+              <div class="history-lines" aria-label="模糊的历史命令残片">
+                <code>PS &gt; Get-ChildItem -Path D:\Logs\Day1 -Recurse</code>
+                <code>PS &gt; python scan.py --dir D:\Logs\Day2</code>
+                <code>PS &gt; Get-ChildItem -Path D:\Logs\Day3 -Filter *.log</code>
+              </div>
+              <span class="history-question">究竟是哪一条？</span>
+            </div>
+          </div>
+          <div class="after">
+            <span class="compare-label">AFTER <b>✓</b></span>
+            <p>终端选中命令，右键存入脚本库。</p>
+            <figure class="compare-shot">
+              <img src="assets/screenshots/terminal-add-script-focus.jpg" width="600" height="420" loading="lazy" alt="FastCMD 真机终端，右键选中的命令并添加到自定义脚本">
+              <figcaption>右键 · 添加到自定义脚本</figcaption>
+            </figure>
+            <div class="compare-badges compare-languages" aria-label="支持的脚本语言"><span>PowerShell</span><span>Python</span><span>Batch</span><span>Bash</span></div>
+          </div>
+        </article>
+        <article class="card comparison" data-spotlight>
+          <div class="comparison-heading"><span class="card-index">02 · 参数化</span><h3>打开源码手动改路径和参数</h3></div>
+          <div class="before">
+            <span class="compare-label">BEFORE <b aria-hidden="true">···</b></span>
+            <p>换目录、换参数就得进源码改引号，一不小心就报错。</p>
+            <div class="compare-old">
+              <div class="compare-old-caption"><span>scan.py</span><span>未保存</span></div>
+              <div class="compare-code"><code><span class="line-number">01</span> from pathlib import Path</code><code><span class="line-number">02</span> path = Path(<span class="code-error">r"D:\Logs\Day1)</span></code><code><span class="line-number">03</span> limit = 100</code></div>
+              <div class="compare-error"><strong>! SyntaxError</strong><code>unterminated string literal</code></div>
+            </div>
+          </div>
+          <div class="after">
+            <span class="compare-label">AFTER <b>✓</b></span>
+            <p>把变量标成占位符，自动生成表单。下次只填值，不动代码。</p>
+            <figure class="compare-shot">
+              <img src="assets/screenshots/form-default-focus.jpg" width="760" height="280" loading="lazy" alt="FastCMD 真机脚本表单，日志目录字段已设为默认值">
+              <figcaption>日志目录 · 参数表单</figcaption>
+            </figure>
+            <div class="compare-badges"><code class="compare-placeholder">${名称@类型:默认值}</code><span class="compare-success">✓ 设为默认值</span></div>
+          </div>
+        </article>
+        <article class="card comparison" data-spotlight>
+          <div class="comparison-heading"><span class="card-index">03 · 随时调用</span><h3>到处切窗口、进目录跑脚本</h3></div>
+          <div class="before">
+            <span class="compare-label">BEFORE <b aria-hidden="true">···</b></span>
+            <p>脚本散在各处，跑一次就要切窗口、开终端、cd 进去。</p>
+            <div class="compare-old">
+              <div class="compare-old-caption"><span>运行前</span><span>4 步切换</span></div>
+              <ol class="compare-chain">
+                <li><span>01</span><kbd>Alt+Tab</kbd></li>
+                <li><span>02</span>找文件夹</li>
+                <li><span>03</span>开终端</li>
+                <li><span>04</span><code>cd 目录</code></li>
+              </ol>
+            </div>
+          </div>
+          <div class="after">
+            <span class="compare-label">AFTER <b>✓</b></span>
+            <p>在应用里打开脚本就能运行，也可以从悬浮卡片调用。</p>
+            <figure class="compare-shot">
+              <img src="assets/screenshots/console-output-focus.jpg" width="680" height="284" loading="lazy" alt="FastCMD 真机界面，一键运行脚本并实时显示控制台输出">
+              <figcaption>一键运行脚本 · 实时查看控制台输出</figcaption>
+            </figure>
+            <div class="compare-badges"><span class="compare-success">✓ 1 步直接运行</span><span>边缘抽屉</span><span>Decade</span><span>ZIO</span></div>
+          </div>
+        </article>
+        <article class="card comparison" data-spotlight>
+          <div class="comparison-heading"><span class="card-index">04 · 协作</span><h3>把脚本发给同事前还得先删密钥</h3></div>
+          <div class="before">
+            <span class="compare-label">BEFORE <b aria-hidden="true">···</b></span>
+            <p>发脚本还要叮嘱：「把 Token 换成你的，装一下依赖。」</p>
+            <div class="compare-old compare-risk">
+              <div class="compare-error"><strong>! 明文 Token 暴露</strong><code>token = "<span class="code-error">demo_123456</span>"</code><small>示例值 · 分享前需删除</small></div>
+              <div class="compare-error"><strong>! ModuleNotFoundError</strong><code>No module named 'requests'</code></div>
+            </div>
+          </div>
+          <div class="after">
+            <span class="compare-label">AFTER <b>✓</b></span>
+            <p>@secret 参数会遮罩，分享自动剥离参数默认值；源码里的硬编码密钥仍需自己检查。</p>
+            <div class="compare-share-steps">
+              <figure class="compare-shot">
+                <img src="assets/screenshots/share-clipboard-focus.jpg" width="688" height="240" loading="lazy" alt="FastCMD 真机分享按钮、脚本分享图标和脚本已复制到剪贴板提示">
+                <figcaption>01 一键分享 · 自动剥离默认值</figcaption>
+              </figure>
+              <figure class="compare-shot">
+                <img src="assets/screenshots/import-script-focus.jpg" width="710" height="215" loading="lazy" alt="FastCMD 真机已导入脚本乘法计算提示，必填乘数为空并显示请输入乘数">
+                <figcaption>02 同事导入 · 敏感参数留空待填</figcaption>
+              </figure>
+            </div>
+            <div class="compare-badges"><span class="compare-success">@secret 脱敏</span><span class="compare-success">分享剥离默认值</span><span>Python Doctor 依赖检查</span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section section-tint" id="features" data-reveal>
+      <div class="wrap"><div class="section-heading"><div><p class="eyebrow">02 / FEATURES</p><h2>主要功能</h2></div><p>支持终端、脚本管理、参数表单、调试工具和运行环境管理。</p></div>
+        <div class="bento">
+          <article class="card bento-large" data-spotlight><span class="card-index">01 / TERMINAL</span><h3>原生 PWSH 终端</h3><p>ConPTY + libvterm。标签能分组、横排或竖排，每个会话跟踪自己的工作目录，选中命令即可右键保存为脚本。</p><div class="terminal-art" aria-label="终端功能示意图"><div class="art-tabs"><span class="active">▣ PowerShell</span><span>▣ Logs</span><kbd>Ctrl+T</kbd></div><code><span class="green">PS D:\Workspace&gt;</span> Get-Location<br><br>Path<br>----<br>D:\Workspace<br><br><span class="green">PS D:\Workspace&gt;</span> <span class="selection">Get-ChildItem -File</span></code><div class="art-context">＋ 添加到自定义脚本</div></div><a class="text-link" href="guide.html#terminal-guide">查看终端指南 ↗</a></article>
+          <article class="card bento-large" data-spotlight><span class="card-index">02 / PARAMETERS + EDITOR</span><h3>脚本编辑器与 10 种参数控件</h3><p>占位符高亮，写错了有波浪线。同一个参数可用 Var 复用。可用 VS Code 等外部编辑器，保存后代码自动回填。</p><div class="code-art"><code><span class="cyan">Var</span> name = <span class="amber">${名字@text:FastCMD}</span><br>Write-Output "你好，<span class="amber">${name}</span>"</code><div class="art-field"><span>名字</span><span>FastCMD <b>▏</b></span></div></div><div class="chips"><span>文本</span><span>多行</span><span>整数</span><span>浮点</span><span>布尔</span><span>下拉</span><span>单选</span><span>文件</span><span>目录</span><span class="rose">密钥</span></div><a class="text-link" href="parameters.html">查看参数语法 ↗</a></article>
+          <article class="card" data-spotlight><span class="card-index">03 / LAUNCHER</span><h3>桌面悬浮启动器</h3><p>无需切回主窗口，即可打开脚本卡片。收起启动器后，脚本仍可继续运行。</p><div class="segmented launcher-tabs" role="group" aria-label="悬浮启动器样式"><button data-launcher="edge" aria-pressed="true">边缘抽屉</button><button data-launcher="decade" aria-pressed="false">Decade 卡包</button><button data-launcher="zio" aria-pressed="false">ZIO Dock</button></div><div class="launcher-art" id="launcher-art" data-mode="edge" aria-label="悬浮启动器示意图"><div class="launcher-rail"><i></i><i></i><i></i></div><div class="launcher-card"><span>查找日志</span><small>D:\Logs\Day1</small><b>▶ 运行</b></div><div class="launcher-card back"><span>乘法计算</span><small>乘数 12</small><b>▶</b></div><span class="art-label">形态示意</span></div><p class="small-note" id="launcher-description">从屏幕边缘呼出脚本列表，再打开独立卡片。</p><a class="text-link" href="guide.html#launcher">悬浮运行指南 ↗</a></article>
+          <article class="card" data-spotlight><span class="card-index">04 / EXECUTION</span><h3>四类脚本统一管理</h3><div class="chips languages"><span>PowerShell .ps1</span><span>Python .py</span><span>Batch .bat</span><span>Bash .sh</span></div><div class="security-art"><code><span class="rose">@secret</span> → ••••••••</code><code>console: <span class="rose">***</span> <span class="green">✓</span></code><span>UTF-8 / GBK 自动解码</span></div><p>分享自动剥离参数默认值；Python Doctor 检查缺失依赖。分享前仍需检查源码。</p><a class="text-link" href="guide.html#python">运行环境与依赖 ↗</a></article>
+          <article class="card" data-spotlight><span class="card-index">05 / PRESETS</span><h3>调设备、看视频、取颜色</h3><img class="feature-photo" src="assets/device-link.jpg" alt="Android 设备与数据线" width="1448" height="1086" loading="lazy"><div class="preset-grid"><span>◉ 录屏 + Logcat</span><span>▣ scrcpy 多屏投屏</span><span>▸ 帧级视频预览</span><span>◈ 屏幕调色盘</span></div><a class="text-link" href="guide.html#presets">预设工具 ↗</a></article>
+          <article class="card" data-spotlight><span class="card-index">06 / NATIVE DESIGN</span><h3>主题与外观</h3><div class="theme-art" aria-label="主题色彩示意"><span class="swatch light">Material 浅色</span><span class="swatch dark">Material 深色</span><span class="swatch glass">Glass</span><span class="swatch warm">热烈</span><span class="swatch classic">经典</span></div><p>Material 3、Glass 液态玻璃；热烈与经典采用浅色模式。</p><a class="text-link" href="guide.html#appearance">主题与外观 ↗</a> · <a class="text-link" href="guide.html#backup">脚本备份 ↗</a></article>
+        </div>
+        <p class="under-note"><a href="guide.html#features">打开完整功能索引 ↗</a></p>
+      </div>
+    </section>
+
+    <section class="section wrap" id="guide" data-reveal>
+      <div class="section-heading"><div><p class="eyebrow">03 / GET STARTED</p><h2>快速上手</h2></div><a class="button secondary" href="guide.html">完整使用指南 ↗</a></div>
+      <div class="card stepper">
+        <div class="step-tabs" role="group" aria-label="快速上手步骤"><button type="button" data-step="1" aria-pressed="true"><b>01</b> 装好应用</button><button type="button" data-step="2" aria-pressed="false"><b>02</b> 右键存命令</button><button type="button" data-step="3" aria-pressed="false"><b>03</b> 标出参数</button><button type="button" data-step="4" aria-pressed="false"><b>04</b> 点开就跑</button></div>
+        <div class="step-panel" data-step-panel="1"><div><p class="eyebrow">STEP 01</p><h3>安装 FastCMD，准备运行环境</h3><p>Windows 10/11 x64。在本站选好安装包，或下载 ZIP 完整解压。确认 PowerShell 7 运行环境可用。</p><a class="button secondary small" href="guide.html#install">查看安装步骤 ↗</a></div><div class="step-art"><img src="assets/fastcmd.png" width="88" height="88" alt=""><strong>FastCMD</strong><span>Windows x64 · v2.0.0-alpha.1</span><span class="green">✓ 安装包 / 便携版</span></div></div>
+        <div class="step-panel" data-step-panel="2" hidden><div><p class="eyebrow">STEP 02</p><h3>把终端命令存为脚本</h3><p>按 Ctrl+T 新建 PWSH 会话，执行命令。拖选命令（避开提示符和输出），右键「添加到自定义脚本」，填写名称并创建。</p><a class="button secondary small" href="guide.html#terminal-guide">终端操作 ↗</a></div><img class="step-image" src="assets/script-tour-poster.jpg" width="1280" height="720" alt="右键终端命令并添加到自定义脚本" loading="lazy"></div>
+        <div class="step-panel" data-step-panel="3" hidden><div><p class="eyebrow">STEP 03</p><h3>把常改的值设为参数</h3><p>提取选区为参数，配置 10 种表单控件与默认值。路径等文本仍要按脚本语言保留引号。</p><a class="button secondary small" href="parameters.html">完整语法速查 ↗</a></div><div class="syntax-list"><code>${名称@text:默认值}</code><code>${数量@integer:3}</code><code>${目录@dir}</code><code>${启用@boolean:true}</code><code>${密钥@secret}</code></div></div>
+        <div class="step-panel" data-step-panel="4" hidden><div><p class="eyebrow">STEP 04</p><h3>填写参数并运行脚本</h3><p>在「自定义」里打开脚本，填好参数，点击运行。也可以启用悬浮启动器，从脚本卡片运行。常用值可以保存为默认值。</p><a class="button secondary small" href="guide.html#scripts-guide">查看脚本运行步骤 ↗</a></div><div class="step-art"><span class="green">✓ 脚本已完成</span><code>PS&gt; application.log<br>PS&gt; network.log</code><a href="guide.html#backup">脚本备份 ↗</a></div></div>
+      </div>
+      <div class="guide-grid">
+        <a class="card guide-link" href="guide.html#install"><span class="guide-icon">↗</span><strong>快速开始</strong><span>安装、认识界面、第一条脚本</span></a><a class="card guide-link" href="guide.html#scripts-guide"><span class="guide-icon">〈/〉</span><strong>自定义脚本</strong><span>编辑、运行、分享及悬浮窗</span></a><a class="card guide-link" href="guide.html#terminal-guide"><span class="guide-icon">›_</span><strong>原生终端</strong><span>执行命令、会话、标签分组</span></a><a class="card guide-link" href="parameters.html"><span class="guide-icon">{ }</span><strong>参数语法</strong><span>控件、默认值、变量复用</span></a><a class="card guide-link" href="guide.html#settings-guide"><span class="guide-icon">⚙</span><strong>设置与备份</strong><span>环境、主题、依赖与备份</span></a><a class="card guide-link" href="guide.html#faq"><span class="guide-icon">?</span><strong>常见问题</strong><span>启动、执行与设备连接排查</span></a>
+      </div>
+    </section>
+
+    <section class="download section" id="download">
+      <div class="wrap download-inner">
+        <img src="assets/fastcmd.png" alt="" width="74" height="74">
+        <p class="eyebrow">WINDOWS 10 / 11 · X64</p>
+        <h2>下载 FastCMD（本站直连）</h2>
+        <p>MIT 开源免费 · <span id="release-version">最新版</span> <span id="release-date"></span></p>
+        <p id="release-status" role="status">正在查询版本信息…</p>
+        <div class="edition-grid">
+          <article class="card edition-card recommended" data-edition="bundled">
+            <p class="eyebrow">推荐 · EXE 安装包</p><h3>集成插件版</h3>
+            <p>推荐首次使用。内置 PowerShell 7、Python 和 scrcpy，安装后即可使用。</p>
+            <p class="edition-meta"><span data-edition-size>体积待查询</span> · <span data-edition-version>最新版</span></p>
+            <a class="button primary" href="/downloads/latest/bundled" download="FastCmd-windows-x64-Setup.exe" data-download aria-disabled="true">直接下载</a>
+            <button class="subtle-button" type="button" data-checksum disabled>查看 SHA-256 校验</button>
+            <div class="checksum-panel" hidden><code data-checksum-value></code><button class="subtle-button" type="button" data-copy-checksum hidden>复制 SHA-256</button><p data-checksum-status role="status"></p></div>
+          </article>
+          <article class="card edition-card " data-edition="clean">
+            <p class="eyebrow">EXE 安装包</p><h3>纯净安装版</h3>
+            <p>适合已有运行环境或希望自行安装插件的用户，安装包更小。</p>
+            <p class="edition-meta"><span data-edition-size>体积待查询</span> · <span data-edition-version>最新版</span></p>
+            <a class="button secondary" href="/downloads/latest/clean" download="FastCmd-windows-x64-Clean-Setup.exe" data-download aria-disabled="true">直接下载</a>
+            <button class="subtle-button" type="button" data-checksum disabled>查看 SHA-256 校验</button>
+            <div class="checksum-panel" hidden><code data-checksum-value></code><button class="subtle-button" type="button" data-copy-checksum hidden>复制 SHA-256</button><p data-checksum-status role="status"></p></div>
+          </article>
+          <article class="card edition-card " data-edition="portable">
+            <p class="eyebrow">ZIP 压缩包</p><h3>免安装便携版</h3>
+            <p>无需安装，完整解压到文件夹后即可打开 FastCMD。</p>
+            <p class="edition-meta"><span data-edition-size>体积待查询</span> · <span data-edition-version>最新版</span></p>
+            <a class="button secondary" href="/downloads/latest/portable" download="FastCmd-windows-x64-Portable.zip" data-download aria-disabled="true">直接下载</a>
+            <button class="subtle-button" type="button" data-checksum disabled>查看 SHA-256 校验</button>
+            <div class="checksum-panel" hidden><code data-checksum-value></code><button class="subtle-button" type="button" data-copy-checksum hidden>复制 SHA-256</button><p data-checksum-status role="status"></p></div>
+          </article>
+        </div>
+        <details class="download-fallback"><summary>备用通道</summary><p>如果站内下载暂不可用，也可从 <a href="https://github.com/popkter/FastCMD/releases">GitHub Releases</a> 获取安装包和校验文件。</p></details>
+        <noscript><p>启用 JavaScript 即可查询版本与校验值；也可以使用上方备用通道。</p></noscript>
+        <div class="download-links"><a href="guide.html#install">安装步骤</a><a href="assets/sample-logs.zip" download>下载示例日志包 sample-logs.zip</a><a href="guide.html#faq">常见问题</a></div>
+      </div>
+    </section>
+  </main>
+  <footer class="foot"><div class="wrap"><a class="wordmark" href="index.html"><img src="assets/fastcmd.png" width="28" height="28" alt="">FastCMD</a><span>v2.0.0-alpha.1 · MIT 开源（第三方组件适用各自许可）</span><a href="index.html">首页</a><a href="parameters.html">参数可视化</a><a href="guide.html">使用指南</a><a href="https://github.com/popkter/FastCMD">GitHub ↗</a><a href="#top">返回顶部 ↑</a></div></footer>
+</body>
+</html>
