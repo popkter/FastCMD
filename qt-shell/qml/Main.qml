@@ -644,6 +644,7 @@ ApplicationWindow {
                     PresetFunctionsPage {
                         id: presetFunctionsPage
                         actionsInTitleBar: window.customTitleBar
+                        videoPlaylistAnchor: titleBar.videoPlaylistButton
                         color: "transparent"
                         Layout.fillWidth: true
                         Layout.fillHeight: true

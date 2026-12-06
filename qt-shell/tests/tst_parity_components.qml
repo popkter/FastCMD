@@ -73,6 +73,14 @@ Item {
         property int scrubCalls: 0
         property real lastSeek: -1
         property int openCalls: 0
+        property int clearPlaylistCalls: 0
+        property int selectVideoCalls: 0
+        property int lastSelectedVideo: -1
+        property int removeVideoCalls: 0
+        property int lastRemovedVideo: -1
+        property int reorderVideoCalls: 0
+        property int lastReorderFrom: -1
+        property int lastReorderTo: -1
         property var androidDevices: [{serial: "fixture-1", model: "Test_Device"}, {serial: "fixture-2", model: "Other_Device"}]
         property bool androidDeviceRefreshing: false
         property var selectedAndroidDevice: ({serial: "fixture-1", available: true, label: "Test Device"})
@@ -124,7 +132,34 @@ Item {
         function chooseFiles() { ++openCalls }
         function installMediaRuntime() { ++mediaInstallCalls; mediaInstalling = true; return true }
         function cancelMediaInstall() { ++mediaCancelCalls; if (!mediaCancelDeferred) mediaInstalling = false; return true }
-        function clearPlaylist() { playlist = []; loaded = false; playing = false }
+        function clearPlaylist() { ++clearPlaylistCalls; playlist = []; loaded = false; playing = false }
+        function selectVideo(index) {
+            if (index < 0 || index >= playlist.length) return
+            ++selectVideoCalls
+            lastSelectedVideo = index
+            playlist = playlist.map((entry, i) => Object.assign({}, entry, {selected: i === index}))
+            fileName = playlist[index].name
+            position = playlist[index].position || 0
+            loaded = true
+        }
+        function removeVideo(index) {
+            if (index < 0 || index >= playlist.length) return
+            ++removeVideoCalls
+            lastRemovedVideo = index
+            const next = playlist.slice()
+            next.splice(index, 1)
+            playlist = next
+            if (!playlist.length) { loaded = false; playing = false }
+        }
+        function reorderVideo(from, to) {
+            if (from < 0 || to < 0 || from >= playlist.length || to >= playlist.length) return
+            ++reorderVideoCalls
+            lastReorderFrom = from
+            lastReorderTo = to
+            const next = playlist.slice()
+            next.splice(to, 0, next.splice(from, 1)[0])
+            playlist = next
+        }
         function step(direction) { lastStep = direction; ++stepCalls }
         function seek(target) { lastSeek = target; position = target }
         function beginScrub() {}
@@ -356,6 +391,17 @@ Item {
             backend.mediaInstallCalls = 0
             backend.mediaCancelCalls = 0
             backend.mediaCancelDeferred = false
+            backend.playlist = []
+            backend.listVisible = false
+            backend.openCalls = 0
+            backend.clearPlaylistCalls = 0
+            backend.selectVideoCalls = 0
+            backend.lastSelectedVideo = -1
+            backend.removeVideoCalls = 0
+            backend.lastRemovedVideo = -1
+            backend.reorderVideoCalls = 0
+            backend.lastReorderFrom = -1
+            backend.lastReorderTo = -1
             backend.duration = 60
             backend.fileName = "fixture.mp4"
             backend.thumbnails = []
@@ -1486,6 +1532,235 @@ Item {
             verify(!backend.playing)
             keyClick(Qt.Key_Escape)
             verify(workspace.playbackShortcutsEnabled)
+        }
+        function playlistFixture() {
+            return [
+                {name: "first.mp4", path: "C:/Videos/First/first.mp4", position: 65, selected: true},
+                {name: "second.mp4", path: "C:\\Videos\\Second\\second.mp4", position: 3661, selected: false},
+                {name: "third.mp4", path: "C:/Videos/Third/third.mp4", position: 0, selected: false}
+            ]
+        }
+        function test_videoPlaylistDrawer() {
+            backend.playlist = playlistFixture().slice(0, 1)
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            waitForRendering(workspace)
+            const button = findChild(workspace, "videoPlaylistButton")
+            const drawer = findChild(workspace, "videoPlaylistDrawer")
+            const surface = findChild(workspace, "videoSurface")
+            const list = findChild(drawer, "videoPlaylist")
+            verify(button && drawer && surface && list)
+            compare(button.text, "播放列表 1")
+            mouseMove(button, button.width / 2, button.height / 2)
+            click(button)
+            tryCompare(drawer, "opened", true)
+            tryCompare(list, "count", 1)
+            verify(drawer.height < surface.height / 2, "A single video must produce a compact popup")
+            verify(drawer.parent !== surface, "The popup must stay outside viewport captures and clipping")
+            verify(findChild(drawer, "videoPlaylistBackground"))
+            click(button)
+            tryCompare(drawer, "visible", false)
+            compare(backend.listVisible, false)
+            wait(180)
+            verify(!drawer.visible, "The playlist button must close without reopening on release")
+
+            click(button)
+            tryCompare(drawer, "opened", true)
+            const add = findChild(drawer, "videoPlaylistAddButton")
+            compare(add.showHoverTips, false)
+            click(add)
+            compare(backend.openCalls, 1)
+            backend.playlist = playlistFixture()
+            tryCompare(list, "count", 3)
+            tryVerify(() => list.itemAtIndex(1) !== null)
+            backend.position = 65
+            compare(list.itemAtIndex(0).subline, "已暂停 · 01:05 · First")
+            backend.playing = true
+            compare(list.itemAtIndex(0).subline, "正在播放 · 01:05 · First")
+            backend.playing = false
+            const second = list.itemAtIndex(1)
+            compare(second.subline, "看到 1:01:01 · Second")
+            const remove = findChild(second, "videoPlaylistRemoveButton")
+            verify(remove && remove.visible)
+            mouseMove(second, second.width / 2, second.height / 2)
+            tryCompare(remove, "opacity", 1)
+            click(remove)
+            compare(backend.removeVideoCalls, 1)
+            compare(backend.lastRemovedVideo, 1)
+            tryCompare(list, "count", 2)
+            compare(backend.playlist[1].name, "third.mp4")
+            tryVerify(() => list.itemAtIndex(1) !== null)
+            click(list.itemAtIndex(1))
+            compare(backend.selectVideoCalls, 1)
+            compare(backend.lastSelectedVideo, 1)
+            tryCompare(drawer, "visible", false)
+
+            backend.playlist = playlistFixture()
+            mouseMove(button, button.width / 2, button.height / 2)
+            click(button)
+            tryCompare(drawer, "opened", true)
+            compare(drawer.contentItem.keyboardIndex, 0)
+            keyClick(Qt.Key_Up)
+            compare(drawer.contentItem.keyboardIndex, 2)
+            keyClick(Qt.Key_Down)
+            compare(drawer.contentItem.keyboardIndex, 0)
+            keyClick(Qt.Key_Down)
+            compare(drawer.contentItem.keyboardIndex, 1)
+            keyClick(Qt.Key_Down, Qt.AltModifier)
+            compare(backend.reorderVideoCalls, 1)
+            compare(backend.lastReorderFrom, 1)
+            compare(backend.lastReorderTo, 2)
+            compare(backend.playlist[2].name, "second.mp4")
+            compare(drawer.contentItem.keyboardIndex, 2)
+            keyClick(Qt.Key_Return)
+            compare(backend.lastSelectedVideo, 2)
+            tryCompare(drawer, "visible", false)
+
+            click(button)
+            tryCompare(drawer, "opened", true)
+            compare(drawer.contentItem.keyboardIndex, 2)
+            keyClick(Qt.Key_Delete)
+            compare(backend.lastRemovedVideo, 2)
+            tryCompare(list, "count", 2)
+            compare(drawer.contentItem.keyboardIndex, 1)
+            keyClick(Qt.Key_Backspace)
+            compare(backend.lastRemovedVideo, 1)
+            tryCompare(list, "count", 1)
+            compare(drawer.contentItem.keyboardIndex, 0)
+            const clear = findChild(drawer, "videoPlaylistClearButton")
+            verify(clear && clear.visible)
+            click(clear)
+            compare(backend.clearPlaylistCalls, 1)
+            tryCompare(list, "count", 0)
+            compare(list.visible, false)
+            compare(button.text, "播放列表")
+            compare(drawer.contentItem.keyboardIndex, -1)
+            const emptyTitle = findChild(drawer, "videoPlaylistEmptyTitle")
+            verify(emptyTitle && emptyTitle.visible)
+            compare(emptyTitle.text, "播放列表为空")
+            verify(!clear.visible)
+            click(byText(drawer.contentItem, "打开视频"))
+            compare(backend.openCalls, 2)
+            drawer.contentItem.forceActiveFocus()
+            keyClick(Qt.Key_Escape)
+            tryCompare(drawer, "visible", false)
+            compare(backend.listVisible, false)
+        }
+        function test_videoPlaylistDragReorder() {
+            backend.playlist = playlistFixture()
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            waitForRendering(workspace)
+            click(findChild(workspace, "videoPlaylistButton"))
+            const drawer = findChild(workspace, "videoPlaylistDrawer")
+            const list = findChild(drawer, "videoPlaylist")
+            tryCompare(drawer, "opened", true)
+            tryVerify(() => list.itemAtIndex(2) !== null)
+            const first = list.itemAtIndex(0)
+            const destinationY = first.height / 2 + 2 * (first.height + list.spacing)
+            mousePress(first, 18, first.height / 2)
+            mouseMove(first, 18, destinationY, 20, Qt.LeftButton)
+            mouseRelease(first, 18, destinationY)
+            compare(backend.reorderVideoCalls, 1)
+            compare(backend.lastReorderFrom, 0)
+            compare(backend.lastReorderTo, 2)
+            compare(backend.playlist[2].name, "first.mp4")
+            compare(backend.selectVideoCalls, 0)
+            verify(drawer.opened)
+            backend.closeList()
+            tryCompare(drawer, "visible", false)
+        }
+        function test_videoPlaylistTitleBarAnchor() {
+            backend.playlist = playlistFixture().slice(0, 1)
+            const toolbar = createTemporaryObject(toolbarComponent, harness, {
+                controller: backend, chrome: true, x: 470, y: 8, width: 370, height: 32
+            })
+            verify(toolbar)
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {
+                controller: backend, actionsInTitleBar: true, playlistAnchor: toolbar.playlistButton,
+                y: 60, height: 540
+            })
+            verify(workspace)
+            waitForRendering(workspace)
+            const button = toolbar.playlistButton
+            verify(button && button.visible)
+            compare(workspace.effectivePlaylistAnchor, button)
+            mouseMove(button, button.width / 2, button.height / 2)
+            click(button)
+            const drawer = findChild(workspace, "videoPlaylistDrawer")
+            const surface = findChild(workspace, "videoSurface")
+            tryCompare(drawer, "opened", true)
+            const anchorBounds = button.mapToItem(drawer.parent, 0, 0, button.width, button.height)
+            const surfaceBounds = surface.mapToItem(drawer.parent, 0, 0, surface.width, surface.height)
+            fuzzyCompare(drawer.x, Math.max(8, Math.min(anchorBounds.x, drawer.parent.width - drawer.width - 8)), 1)
+            fuzzyCompare(drawer.y, Math.max(8, Math.min(Math.max(anchorBounds.y + anchorBounds.height + 6,
+                surfaceBounds.y + 8), drawer.parent.height - drawer.height - 8)), 1)
+            click(button)
+            tryCompare(drawer, "visible", false)
+            compare(backend.listVisible, false)
+            click(button)
+            tryCompare(drawer, "opened", true)
+            const hostWindow = harness.Window.window
+            const originalWidth = hostWindow.width
+            try {
+                hostWindow.width = 680
+                tryCompare(drawer.parent, "width", 680)
+                tryVerify(() => Math.abs(drawer.x - Math.max(8, Math.min(anchorBounds.x,
+                    drawer.parent.width - drawer.width - 8))) <= 1)
+            } finally {
+                hostWindow.width = originalWidth
+            }
+            tryCompare(drawer.parent, "width", originalWidth)
+            mouseMove(harness, harness.width - 10, harness.height - 10)
+            tryCompare(button, "hovered", false)
+            mouseClick(harness, harness.width - 10, harness.height - 10)
+            tryCompare(drawer, "visible", false)
+            compare(backend.listVisible, false)
+        }
+        function test_videoPlaylistScrollAndDrag() {
+            const entries = []
+            for (let i = 0; i < 12; ++i)
+                entries.push({name: "video-" + i + ".mp4", path: "C:/Videos/video-" + i + ".mp4",
+                    position: i * 65, selected: i === 0})
+            backend.playlist = entries
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            waitForRendering(workspace)
+            click(findChild(workspace, "videoPlaylistButton"))
+            const drawer = findChild(workspace, "videoPlaylistDrawer")
+            const list = findChild(drawer, "videoPlaylist")
+            tryCompare(drawer, "opened", true)
+            verify(list.contentHeight > list.height)
+            verify(list.height <= drawer.maxListHeight)
+            verify(drawer.height < findChild(workspace, "videoSurface").height)
+            verify(drawer.contentItem.activeFocus)
+            keyClick(Qt.Key_Up)
+            compare(drawer.contentItem.keyboardIndex, 11)
+            tryVerify(() => list.contentY > 0 && list.itemAtIndex(11) !== null)
+            verify(list.itemAtIndex(11).keyboardFocused)
+            keyClick(Qt.Key_Down)
+            compare(drawer.contentItem.keyboardIndex, 0)
+            tryCompare(list, "contentY", 0)
+            tryVerify(() => list.itemAtIndex(0) !== null)
+            const first = list.itemAtIndex(0)
+            mousePress(first, 18, first.height / 2)
+            mouseMove(list, 18, list.height - 4, 20, Qt.LeftButton)
+            tryVerify(() => list.contentY >= first.height * 3)
+            const destination = drawer.dropTargetIndex
+            verify(destination > 3, "Dragging near the lower edge must scroll to offscreen videos")
+            mouseRelease(list, 18, list.height - 4)
+            compare(backend.reorderVideoCalls, 1)
+            compare(backend.lastReorderFrom, 0)
+            compare(backend.lastReorderTo, destination)
+            compare(backend.playlist[destination].name, "video-0.mp4")
+            compare(drawer.contentItem.keyboardIndex, destination)
+            verify(drawer.contentItem.activeFocus)
+            tryVerify(() => list.itemAtIndex(destination) !== null)
+            verify(list.itemAtIndex(destination).keyboardFocused)
+            keyClick(Qt.Key_Up)
+            compare(drawer.contentItem.keyboardIndex, destination - 1)
+            keyClick(Qt.Key_Escape)
+            tryCompare(drawer, "visible", false)
         }
         function test_videoPluginInstallAndCancel() {
             backend.loaded = false

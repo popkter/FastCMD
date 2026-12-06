@@ -19,6 +19,7 @@ Rectangle {
     property bool compact: false
     property bool overlaysVisible: false
     property bool actionsInTitleBar: false
+    property Item videoPlaylistAnchor: null
     property real preferredContentWidth: 288
     property real resizedToolListWidth: minimumToolListWidth
     property real expandedToolListWidth: Math.min(preferredContentWidth, maximumToolListWidth)
@@ -226,6 +227,7 @@ Rectangle {
                 utilities: root.presetUtilities
                 androidBackend: root.androidBackend
                 videoBackend: root.videoBackend
+                videoPlaylistAnchor: root.videoPlaylistAnchor
                 shortcutsEnabled: !root.overlaysVisible
                 compact: root.compact
                 actionsInTitleBar: root.actionsInTitleBar

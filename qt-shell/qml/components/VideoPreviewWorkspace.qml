@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Window
 import "../theme"
@@ -11,6 +12,9 @@ Item {
     id: root
     property var controller: null
     property bool actionsInTitleBar: false
+    property Item playlistAnchor: null
+    readonly property Item effectivePlaylistAnchor: actionsInTitleBar && playlistAnchor
+        ? playlistAnchor : localFileToolbar.playlistButton
     property bool shortcutsEnabled: true
     property bool captureBusy: false
     property bool viewportReported: false
@@ -86,6 +90,7 @@ Item {
         anchors.fill: parent
         spacing: 6
         VideoToolbar {
+            id: localFileToolbar
             Layout.fillWidth: true
             controller: root.controller
             visible: !root.actionsInTitleBar
@@ -363,142 +368,491 @@ Item {
     Popup {
         id: listDrawer
         objectName: "videoPlaylistDrawer"
-        parent: videoSurface
-        x: 0
-        y: 0
-        width: Math.min(300, videoSurface.width * 0.85)
-        height: videoSurface.height
-        clip: true
+        // Keep both the popup and its shadow outside the captured video subtree.
+        parent: root.Overlay.overlay || videoSurface
+        padding: 10
+        width: Math.min(316, Math.max(240, videoSurface.width - 20),
+                        parent ? Math.max(0, parent.width - 16) : 316)
+        implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
+        readonly property int playlistCount: root.controller ? root.controller.playlist.length : 0
+        readonly property real maxListHeight: Math.max(120, videoSurface.height - 148)
+        property int dragSourceIndex: -1
+        property int dropTargetIndex: -1
+        property real dragPointerY: 0
+
+        function positionPlaylistPopup() {
+            const host = parent
+            if (!host) return
+            const surfaceBounds = videoSurface.mapToItem(host, 0, 0, videoSurface.width, videoSurface.height)
+            let desiredX = surfaceBounds.x + 10
+            let desiredY = surfaceBounds.y + 10
+            const anchor = root.effectivePlaylistAnchor
+            if (anchor && anchor.visible) {
+                const anchorBounds = anchor.mapToItem(host, 0, 0, anchor.width, anchor.height)
+                desiredX = anchorBounds.x
+                desiredY = Math.max(anchorBounds.y + anchorBounds.height + 6, surfaceBounds.y + 8)
+            }
+            x = Math.max(8, Math.min(desiredX, host.width - width - 8))
+            y = Math.max(8, Math.min(desiredY, host.height - height - 8))
+        }
+        function formatTime(seconds) {
+            if (!isFinite(seconds) || seconds <= 0) return ""
+            const total = Math.floor(seconds)
+            const hours = Math.floor(total / 3600)
+            const minutes = Math.floor(total / 60) % 60
+            const secs = String(total % 60).padStart(2, "0")
+            return hours > 0 ? hours + ":" + String(minutes).padStart(2, "0") + ":" + secs
+                             : String(minutes).padStart(2, "0") + ":" + secs
+        }
+        function folderName(filePath) {
+            const parts = String(filePath || "").replace(/\\/g, "/").split("/")
+            return parts.length > 1 ? parts[parts.length - 2] : ""
+        }
+        function updateDropTarget() {
+            dropTargetIndex = Math.max(0, Math.min(playlist.count - 1,
+                Math.floor((dragPointerY + playlist.contentY) / (52 + playlist.spacing))))
+        }
+        function cancelDrag() { dragSourceIndex = -1; dropTargetIndex = -1 }
+
         enter: Transition {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 }
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionFast }
+                NumberAnimation {
+                    target: listDrawer.contentItem; property: "y"
+                    from: listDrawer.topPadding + 5; to: listDrawer.topPadding
+                    duration: Theme.motionFast; easing.type: Easing.OutCubic
+                }
+            }
         }
         exit: Transition {
-            NumberAnimation { property: "opacity"; to: 0; duration: 100 }
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; to: 0; duration: 100 }
+                NumberAnimation {
+                    target: listDrawer.contentItem; property: "y"
+                    to: listDrawer.topPadding + 5; duration: 100; easing.type: Easing.InCubic
+                }
+            }
         }
         modal: false
         dim: false
         focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        closePolicy: Popup.CloseOnEscape | (root.effectivePlaylistAnchor && root.effectivePlaylistAnchor.hovered
+            ? Popup.NoAutoClose : Popup.CloseOnPressOutside)
         visible: root.visible && root.controller && root.controller.listVisible
+        onOpened: {
+            positionPlaylistPopup()
+            let selectedIndex = -1
+            for (let i = 0; i < playlistCount; ++i) {
+                if (root.controller.playlist[i].selected) { selectedIndex = i; break }
+            }
+            playlistContent.keyboardIndex = selectedIndex >= 0 ? selectedIndex : playlistCount > 0 ? 0 : -1
+            playlistContent.revealKeyboardIndex()
+            contentItem.forceActiveFocus()
+        }
+        onAboutToShow: positionPlaylistPopup()
+        onAboutToHide: cancelDrag()
         onClosed: if (root.controller) root.controller.closeList()
-        background: Rectangle {
+        onHeightChanged: if (opened) positionPlaylistPopup()
+        onWidthChanged: if (opened) positionPlaylistPopup()
+        Connections {
+            target: videoSurface
+            function onWidthChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+            function onHeightChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+            function onXChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+            function onYChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+        }
+        Connections {
+            target: listDrawer.parent
+            function onWidthChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+            function onHeightChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+        }
+        Connections {
+            target: root.effectivePlaylistAnchor
+            function onXChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+            function onYChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+            function onWidthChanged() { if (listDrawer.opened) listDrawer.positionPlaylistPopup() }
+        }
+        background: AppPopupSurface {
             objectName: "videoPlaylistBackground"
-            color: _visualPalette.glassMode ? "transparent"
-                : Qt.alpha(_visualPalette.popupSurface, 1)
-            border.color: _visualPalette.outlineVariant
-            border.width: 1
-            radius: Theme.radiusSmall
-            GlassSurface {
-                objectName: "videoPlaylistGlass"
+            cornerRadius: Theme.radiusMedium
+            fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
+            // The shared surface's opaque shadow mask is transparent in glass mode.
+            layer.enabled: _visualPalette.glassMode && GraphicsInfo.api !== GraphicsInfo.Software
+            layer.effect: MultiEffect {
+                shadowEnabled: true
+                shadowColor: _visualPalette.popupShadow
+                shadowBlur: 0.65
+                shadowVerticalOffset: 10
+                autoPaddingEnabled: true
+            }
+            DropArea {
                 anchors.fill: parent
-                z: -0.5
-                cornerRadius: parent.radius
-                // Sample only the video image, excluding controls and the empty-state text.
-                backgroundSource: videoPicture
-                backgroundBaseColor: videoSurface.color
-                tintColor: _visualPalette.popupSurface
-                minimumTintOpacity: _visualPalette.darkMode ? 0.82 : 0.78
-                blurRadius: 36
-                overlay: true
+                onEntered: drag => { drag.accepted = drag.hasUrls }
+                onDropped: drop => {
+                    if (root.controller && drop.hasUrls) {
+                        root.controller.openDroppedFiles(drop.urls.map(url => url.toString()))
+                        drop.acceptProposedAction()
+                    }
+                }
             }
         }
         contentItem: ColumnLayout {
-            spacing: 8
+            id: playlistContent
+            property int keyboardIndex: -1
+            spacing: 6
+            function revealKeyboardIndex() {
+                if (keyboardIndex >= 0) playlist.positionViewAtIndex(keyboardIndex, ListView.Contain)
+            }
+            function moveKeyboardIndex(direction, modifiers) {
+                if (playlist.count === 0) return
+                const current = Math.max(0, keyboardIndex)
+                if ((modifiers & Qt.AltModifier) && playlist.count > 1
+                        && root.controller && typeof root.controller.reorderVideo === "function") {
+                    const next = Math.max(0, Math.min(playlist.count - 1, current + direction))
+                    if (next !== current) root.controller.reorderVideo(current, next)
+                    keyboardIndex = next
+                } else {
+                    keyboardIndex = (current + direction + playlist.count) % playlist.count
+                }
+                revealKeyboardIndex()
+            }
+            function selectKeyboardIndex() {
+                if (!root.controller || keyboardIndex < 0 || keyboardIndex >= playlist.count) return
+                const index = keyboardIndex
+                // Selection can rebuild the delegates; close before switching.
+                root.controller.closeList()
+                root.controller.selectVideo(index)
+            }
+            function removeKeyboardIndex() {
+                if (!root.controller || keyboardIndex < 0 || keyboardIndex >= playlist.count) return
+                const index = keyboardIndex
+                const next = Math.min(index, playlist.count - 2)
+                root.controller.removeVideo(index)
+                keyboardIndex = next
+                revealKeyboardIndex()
+            }
+            Keys.onUpPressed: event => { moveKeyboardIndex(-1, event.modifiers); event.accepted = true }
+            Keys.onDownPressed: event => { moveKeyboardIndex(1, event.modifiers); event.accepted = true }
+            Keys.onReturnPressed: event => { selectKeyboardIndex(); event.accepted = true }
+            Keys.onEnterPressed: event => { selectKeyboardIndex(); event.accepted = true }
+            Keys.onDeletePressed: event => { removeKeyboardIndex(); event.accepted = true }
+            Keys.onEscapePressed: event => { if (root.controller) root.controller.closeList(); event.accepted = true }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Backspace) { removeKeyboardIndex(); event.accepted = true }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                Layout.leftMargin: 2
+                spacing: 6
                 Text {
-                    Layout.fillWidth: true
-                    text: "播放列表（" + (root.controller ? root.controller.playlist.length : 0) + "）"
+                    Layout.alignment: Qt.AlignVCenter
+                    text: "播放列表"
+                    font.pixelSize: Theme.fontSupporting
+                    font.weight: Font.DemiBold
                     color: _visualPalette.textPrimary
-                    font.pixelSize: Theme.fontBody
+                }
+                Rectangle {
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: countLabel.implicitWidth + 12
+                    implicitHeight: 18
+                    visible: listDrawer.playlistCount > 0
+                    radius: height / 2
+                    color: _visualPalette.surfaceContainerHigh
+                    Text {
+                        id: countLabel
+                        anchors.centerIn: parent
+                        text: listDrawer.playlistCount
+                        font.pixelSize: Theme.fontMicro
+                        color: _visualPalette.textSecondary
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                PrimaryButton {
+                    objectName: "videoPlaylistAddButton"
+                    enabled: !root.mediaMissing
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredHeight: 26
+                    Layout.minimumHeight: 26; Layout.maximumHeight: 26
+                    text: "添加"; iconName: "add"; tonal: true
+                    showHoverTips: false; border.width: 0
+                    labelFontSize: Theme.fontCaption; glyphSize: 15
+                    onClicked: if (root.controller) root.controller.chooseFiles()
                 }
                 PrimaryButton {
-                    Layout.preferredWidth: 28; Layout.preferredHeight: 28
-                    text: "关闭播放列表"; iconName: "close"; compact: true
-                    color: "transparent"; border.width: 0
+                    objectName: "videoPlaylistClearButton"
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: 26; Layout.preferredHeight: 26
+                    Layout.minimumHeight: 26; Layout.maximumHeight: 26
+                    visible: listDrawer.playlistCount > 0
+                    text: "清空"; iconName: "delete_sweep"; compact: true; glyphSize: 16
+                    showHoverTips: false; border.width: 0
+                    color: hovered ? Qt.alpha(_visualPalette.errorColor, 0.14) : "transparent"
+                    foregroundColor: hovered ? _visualPalette.errorColor : _visualPalette.textSecondary
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 650
+                    ToolTip.text: "清空播放列表"
+                    onClicked: if (root.controller) root.controller.clearPlaylist()
+                }
+                PrimaryButton {
+                    objectName: "videoPlaylistCloseButton"
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: 26; Layout.preferredHeight: 26
+                    Layout.minimumHeight: 26; Layout.maximumHeight: 26
+                    text: "关闭播放列表"; iconName: "close"; compact: true; glyphSize: 16
+                    showHoverTips: false; border.width: 0
+                    color: hovered ? _visualPalette.surfaceContainerHigh : "transparent"
                     foregroundColor: _visualPalette.textSecondary
-                    onClicked: root.controller.closeList()
+                    onClicked: if (root.controller) root.controller.closeList()
                 }
             }
-            PrimaryButton {
-                objectName: "videoPlaylistAddButton"
-                enabled: !root.mediaMissing
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 34
-                text: "添加视频"; iconName: "folder_open"
-                labelFontSize: Theme.fontSupporting
-                foregroundColor: _visualPalette.textPrimary
-                color: hovered ? _visualPalette.navigationHover : "transparent"
-                border.color: _visualPalette.outline
-                onClicked: if (root.controller) root.controller.chooseFiles()
+                Layout.preferredHeight: 1
+                Layout.topMargin: 2; Layout.bottomMargin: 4
+                color: _visualPalette.outlineVariant
             }
             ListView {
                 id: playlist
                 objectName: "videoPlaylist"
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.preferredHeight: visible ? Math.min(contentHeight, listDrawer.maxListHeight) : 0
+                visible: count > 0
                 clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                // Retain the pressed delegate while auto-scrolling beyond its viewport.
+                cacheBuffer: listDrawer.dragSourceIndex >= 0
+                    ? Math.max(height, Math.abs(contentY - listDrawer.dragSourceIndex * (52 + spacing)) + 52)
+                    : height
                 model: root.controller ? root.controller.playlist : []
                 spacing: 4
+                onCountChanged: {
+                    playlistContent.keyboardIndex = count > 0
+                        ? Math.max(0, Math.min(playlistContent.keyboardIndex, count - 1)) : -1
+                }
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
                     id: row
                     objectName: "videoPlaylistRow"
                     required property var modelData
                     required property int index
-                    width: playlist.width
-                    height: 48
-                    radius: Theme.radiusSmall
-                    color: modelData.selected
-                        ? Qt.rgba(_visualPalette.primary.r, _visualPalette.primary.g, _visualPalette.primary.b, 0.24)
-                        : rowPointer.containsMouse
-                          ? Qt.rgba(_visualPalette.textPrimary.r, _visualPalette.textPrimary.g, _visualPalette.textPrimary.b, 0.08)
-                          : "transparent"
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 8
-                        anchors.right: remove.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: row.modelData.name
-                        color: _visualPalette.textPrimary
-                        font.pixelSize: Theme.fontSupporting
-                        elide: Text.ElideMiddle
+                    readonly property bool selected: !!modelData.selected
+                    readonly property bool rowHovered: rowPointer.containsMouse || remove.hovered
+                    readonly property bool keyboardFocused: playlistContent.activeFocus && playlistContent.keyboardIndex === index
+                    readonly property bool highlighted: rowHovered || keyboardFocused
+                    readonly property bool dragging: listDrawer.dragSourceIndex === index
+                    readonly property string subline: {
+                        const posText = listDrawer.formatTime(selected && root.controller
+                            ? root.controller.position : (modelData.position || 0))
+                        const dirText = listDrawer.folderName(modelData.path || "")
+                        const parts = []
+                        if (selected) parts.push(root.controller && root.controller.playing ? "正在播放" : "已暂停")
+                        if (posText) parts.push(selected ? posText : "看到 " + posText)
+                        if (dirText) parts.push(dirText)
+                        return parts.join(" · ")
                     }
+                    width: playlist.width
+                    height: 52
+                    radius: Theme.radiusSmall
+                    opacity: dragging ? 0.65 : 1
+                    color: _visualPalette.glassMode ? "transparent" : selected ? _visualPalette.popupSelected
+                        : highlighted ? _visualPalette.popupHover : "transparent"
+                    GlassListHighlight {
+                        anchors.fill: parent
+                        cornerRadius: row.radius
+                        selected: row.selected; hovered: row.highlighted; pressed: rowPointer.pressed
+                    }
+                    Rectangle {
+                        anchors.left: parent.left; anchors.leftMargin: 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3; height: 20; radius: 1.5
+                        color: _visualPalette.primary
+                        visible: row.selected
+                    }
+                    Item {
+                        id: rowStatus
+                        anchors.left: parent.left; anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 24; height: 24
+                        readonly property bool showHandle: playlist.count > 1 && (row.rowHovered || row.dragging)
+                        MaterialIcon {
+                            anchors.centerIn: parent
+                            visible: rowStatus.showHandle || row.selected
+                            icon: rowStatus.showHandle ? "drag_indicator"
+                                : root.controller && root.controller.playing ? "pause" : "play_arrow"
+                            iconSize: 16
+                            color: rowStatus.showHandle ? _visualPalette.textSecondary : _visualPalette.primary
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !rowStatus.showHandle && !row.selected
+                            text: String(row.index + 1).padStart(2, "0")
+                            font.pixelSize: Theme.fontSmall
+                            color: _visualPalette.textSecondary
+                        }
+                    }
+                    ColumnLayout {
+                        anchors.left: rowStatus.right; anchors.leftMargin: 6
+                        anchors.right: remove.left; anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.modelData.name
+                            color: row.selected ? _visualPalette.primary : _visualPalette.textPrimary
+                            font.pixelSize: Theme.fontSupporting
+                            font.weight: row.selected ? Font.DemiBold : Font.Normal
+                            elide: Text.ElideMiddle
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: row.subline.length > 0
+                            text: row.subline
+                            color: _visualPalette.textSecondary
+                            font.pixelSize: Theme.fontSmall
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: 2
+                        y: row.index < listDrawer.dragSourceIndex ? 0 : row.height - height
+                        color: _visualPalette.primary
+                        visible: listDrawer.dragSourceIndex >= 0 && listDrawer.dropTargetIndex === row.index
+                            && listDrawer.dragSourceIndex !== row.index
+                    }
+                    ToolTip.visible: rowPointer.containsMouse && !remove.hovered && !row.dragging
+                        && (row.modelData.path || row.modelData.name || "").length > 0
+                    ToolTip.delay: 650
+                    ToolTip.text: row.modelData.path || row.modelData.name
                     MouseArea {
                         id: rowPointer
+                        property real pressY: 0
                         hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                        preventStealing: true
+                        cursorShape: row.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         anchors.fill: parent
                         anchors.rightMargin: 30
-                        onClicked: {
-                            // Selection rebuilds the delegates, so close before switching.
-                            root.controller.closeList()
-                            root.controller.selectVideo(row.index)
+                        onPressed: mouse => {
+                            pressY = mouse.y
+                            playlistContent.keyboardIndex = row.index
+                            playlistContent.forceActiveFocus()
                         }
+                        onPositionChanged: mouse => {
+                            if (!pressed) return
+                            if (!row.dragging && playlist.count > 1 && Math.abs(mouse.y - pressY) > 10)
+                                listDrawer.dragSourceIndex = row.index
+                            if (row.dragging) {
+                                listDrawer.dragPointerY = mapToItem(playlist, mouse.x, mouse.y).y
+                                listDrawer.updateDropTarget()
+                            }
+                        }
+                        onReleased: {
+                            const from = row.index
+                            const to = listDrawer.dropTargetIndex
+                            const wasDragging = row.dragging
+                            const content = playlistContent
+                            listDrawer.cancelDrag()
+                            if (!root.controller) return
+                            if (wasDragging) {
+                                if (to >= 0 && to !== from) {
+                                    root.controller.reorderVideo(from, to)
+                                    content.keyboardIndex = to
+                                    content.revealKeyboardIndex()
+                                }
+                            } else if (containsMouse) {
+                                root.controller.closeList()
+                                root.controller.selectVideo(from)
+                            }
+                        }
+                        onCanceled: listDrawer.cancelDrag()
                     }
                     PrimaryButton {
                         id: remove
                         objectName: "videoPlaylistRemoveButton"
-                        anchors.right: parent.right
+                        anchors.right: parent.right; anchors.rightMargin: 2
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 28; height: 28
+                        width: 26; height: 26
                         text: "移出列表"; iconName: "close"; compact: true
-                        color: "transparent"; border.width: 0
-                        foregroundColor: _visualPalette.textSecondary
-                        onClicked: root.controller.removeVideo(row.index)
+                        glyphSize: 16
+                        showHoverTips: false; border.width: 0
+                        color: hovered ? Qt.alpha(_visualPalette.errorColor, 0.14) : "transparent"
+                        foregroundColor: hovered ? _visualPalette.errorColor : _visualPalette.textSecondary
+                        opacity: row.rowHovered || hovered || row.keyboardFocused ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 100 } }
+                        onClicked: {
+                            playlistContent.keyboardIndex = row.index
+                            playlistContent.removeKeyboardIndex()
+                        }
                     }
                 }
             }
+            ColumnLayout {
+                visible: listDrawer.playlistCount === 0
+                Layout.fillWidth: true
+                Layout.topMargin: 12; Layout.bottomMargin: 12
+                spacing: 6
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    width: 36; height: 36; radius: 18
+                    color: _visualPalette.surfaceContainerHigh
+                    MaterialIcon {
+                        anchors.centerIn: parent
+                        icon: "video_library"; iconSize: 18; color: _visualPalette.textSecondary
+                    }
+                }
+                Text {
+                    objectName: "videoPlaylistEmptyTitle"
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "播放列表为空"
+                    font.pixelSize: Theme.fontSupporting
+                    color: _visualPalette.textPrimary
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "点击上方添加或拖入视频文件"
+                    font.pixelSize: Theme.fontSmall
+                    color: _visualPalette.textSecondary
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                }
+                PrimaryButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredHeight: 26
+                    Layout.minimumHeight: 26; Layout.maximumHeight: 26
+                    text: "打开视频"; iconName: "folder_open"; tonal: true
+                    enabled: !root.mediaMissing
+                    showHoverTips: false; border.width: 0
+                    labelFontSize: Theme.fontCaption
+                    glyphSize: 15
+                    onClicked: if (root.controller) root.controller.chooseFiles()
+                }
+            }
             Text {
-                visible: !root.controller || root.controller.playlist.length === 0
-                text: "打开或拖入视频以添加到列表"
+                visible: listDrawer.playlistCount > 0
+                text: listDrawer.playlistCount > 1 ? "拖动可调整顺序 · 支持直接拖入视频" : "支持直接拖入视频添加到列表"
                 color: _visualPalette.textSecondary
-                font.pixelSize: Theme.fontSupporting
+                font.pixelSize: Theme.fontMicro
+                opacity: 0.85
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
         }
-        padding: 12
+        Timer {
+            interval: 50
+            repeat: true
+            running: listDrawer.dragSourceIndex >= 0
+            onTriggered: {
+                const direction = listDrawer.dragPointerY < 24 ? -1
+                    : listDrawer.dragPointerY > playlist.height - 24 ? 1 : 0
+                if (!direction) return
+                playlist.contentY = Math.max(0, Math.min(Math.max(0, playlist.contentHeight - playlist.height),
+                    playlist.contentY + direction * 12))
+                listDrawer.updateDropTarget()
+            }
+        }
     }
     Shortcut {
         sequence: "Space"

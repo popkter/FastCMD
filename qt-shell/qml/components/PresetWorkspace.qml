@@ -13,6 +13,7 @@ ColumnLayout {
     property bool shortcutsEnabled: true
     property bool compact: false
     property bool actionsInTitleBar: false
+    property Item videoPlaylistAnchor: null
     readonly property string workspaceCommand: toolController.selectedTool.executor
         ? toolController.selectedTool.executor.command : ""
 
@@ -49,6 +50,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             controller: root.videoBackend
+            playlistAnchor: root.videoPlaylistAnchor
             actionsInTitleBar: root.actionsInTitleBar
             shortcutsEnabled: root.shortcutsEnabled
         }

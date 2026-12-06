@@ -31,6 +31,7 @@ Item {
     property var recordingController: null
     property var videoController: null
     property bool videoActionsVisible: false
+    readonly property Item videoPlaylistButton: videoActions.playlistButton
     readonly property bool presetDevicePopupVisible:
         presetDevicePicker.popupVisible || presetDisplayPicker.popupVisible
     readonly property bool presetRunning: recordingSelected

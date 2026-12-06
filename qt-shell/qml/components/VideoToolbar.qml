@@ -12,6 +12,7 @@ RowLayout {
     property bool chrome: false
     property string mode: "file"
     property real zoomLevel: 0
+    readonly property Item playlistButton: playlistAction
     signal locateRequested()
     signal zoomLevelEdited(real level)
     signal resetZoomRequested()
@@ -219,9 +220,10 @@ RowLayout {
         onClicked: root.controller.fit()
     }
     Action {
+        id: playlistAction
         objectName: "videoPlaylistButton"
         text: "播放列表" + (root.controller && root.controller.playlist.length > 0
-            ? "（" + root.controller.playlist.length + "）" : "")
+            ? " " + root.controller.playlist.length : "")
         iconName: "playlist_play"
         visible: root.mode === "file"
         Layout.preferredWidth: -1
