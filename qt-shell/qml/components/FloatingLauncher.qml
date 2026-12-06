@@ -234,8 +234,8 @@ Item {
                 return;
             panelSlide.from = revealProgress;
             panelSlide.to = targetProgress;
-            panelSlide.easing.type = LauncherStyle.decade ? Easing.Linear
-                : requested ? Easing.OutCubic : Easing.InCubic;
+            panelSlide.easing.type = LauncherStyle.decade ? Easing.Linear : Easing.BezierSpline;
+            if (!LauncherStyle.decade) panelSlide.easing.bezierCurve = Theme.motionEaseOut;
             panelSlide.start();
         }
         Connections {
@@ -261,7 +261,7 @@ Item {
             objectName: "floatingPanelSlideAnimation"
             target: panel
             property: "revealProgress"
-            duration: LauncherStyle.decade ? 450 : Theme.motionStandard
+            duration: LauncherStyle.decade ? 450 : Theme.reducedMotion ? 0 : Theme.motionStandard
             onRunningChanged: {
                 if (LauncherStyle.zio) return;
                 if (running) {
@@ -345,12 +345,12 @@ Item {
                     + (panel.caseWidth - LauncherStyle.floatingTipWidth) * panel.packExpansion : LauncherStyle.floatingTipWidth
                 height: LauncherStyle.decade ? LauncherStyle.floatingTipHeight
                     + (panel.height - LauncherStyle.floatingTipHeight) * panel.packExpansion : LauncherStyle.floatingTipHeight
-                topLeftRadius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusMedium
-                bottomLeftRadius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusMedium
+                topLeftRadius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusLarge
+                bottomLeftRadius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusLarge
                 color: LauncherStyle.decade || _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
                 GlassSurface {
                     anchors.fill: parent
-                    cornerRadius: Theme.radiusMedium
+                    cornerRadius: LauncherStyle.decade ? Theme.radiusMedium : Theme.radiusLarge
                     variant: "prominent"
                     elevated: false
                     tintColor: _visualPalette.surfaceContainerLow
@@ -359,21 +359,38 @@ Item {
                 border.width: LauncherStyle.decade ? 0 : 1
                 border.color: LauncherStyle.decade ? LauncherStyle.decadePackRail : _visualPalette.outlineVariant
                 opacity: grip.containsMouse || root.controller.dragging || root.controller.expanded
-                    ? 1 : LauncherStyle.decade ? 0.92 : Theme.floatingIdleOpacity
+                    ? 1 : LauncherStyle.decade ? 0.92 : 0.72
                 Behavior on opacity {
-                    NumberAnimation { duration: Theme.motionStandard }
+                    NumberAnimation { duration: !LauncherStyle.decade && Theme.reducedMotion ? 0 : Theme.motionStandard }
                 }
-                Image {
-                    objectName: "floatingTipAppIcon"
+                Column {
                     anchors.centerIn: parent
-                    width: 28
-                    height: 28
-                    source: "../../../resources/icons/app-icon-ui.png"
-                    sourceSize: Qt.size(width * Screen.devicePixelRatio,
-                                        height * Screen.devicePixelRatio)
-                    fillMode: Image.PreserveAspectFit
-                    smooth: true
                     visible: !LauncherStyle.decade
+                    spacing: 5
+                    Image {
+                        objectName: "floatingTipAppIcon"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 22
+                        height: 22
+                        source: "../../../resources/icons/app-icon-ui.png"
+                        sourceSize: Qt.size(width * Screen.devicePixelRatio,
+                                            height * Screen.devicePixelRatio)
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 14; height: 3; radius: height / 2
+                        color: _visualPalette.textSecondary
+                        opacity: 0.45
+                    }
+                }
+                Rectangle {
+                    objectName: "floatingTipActiveDot"
+                    visible: !LauncherStyle.decade && root.controller.openCardCount > 0
+                    x: 6; y: 6
+                    width: 6; height: 6; radius: 3
+                    color: _visualPalette.primary
                 }
                 Flipable {
                     objectName: "decadePackCoverBook"
@@ -539,7 +556,7 @@ Item {
 
                 // Join the grip to the panel without an internal border or corner gap.
                 Rectangle {
-                    visible: !LauncherStyle.decade
+                    visible: !LauncherStyle.decade && !_visualPalette.glassMode
                     x: -1
                     y: tip.y + panelSurface.border.width
                     width: 2
@@ -559,33 +576,52 @@ Item {
                         visible: !LauncherStyle.decade
                         Layout.fillWidth: true
                         Layout.topMargin: Theme.space12
-                        Layout.leftMargin: Theme.space16
+                        Layout.leftMargin: Theme.space12
                         Layout.rightMargin: Theme.space8
+                        Layout.bottomMargin: Theme.space8
+                        spacing: Theme.space4
                         Text {
                             visible: !LauncherStyle.decade
-                            Layout.fillWidth: true
                             text: "自定义脚本"
                             color: _visualPalette.textPrimary
-                            font.pixelSize: Theme.fontComponentTitle
+                            font.pixelSize: 14
                             font.weight: Font.DemiBold
                         }
+                        Rectangle {
+                            objectName: "floatingOpenCountBadge"
+                            visible: root.controller.openCardCount > 0
+                            implicitWidth: openCountText.implicitWidth + 12
+                            implicitHeight: 20
+                            radius: height / 2
+                            color: _visualPalette.primaryContainer
+                            Text {
+                                id: openCountText
+                                anchors.centerIn: parent
+                                text: root.controller.openCardCount + " 张已打开"
+                                color: _visualPalette.primaryText
+                                font.pixelSize: Theme.fontSmall
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
 
                         PrimaryButton {
                             objectName: LauncherStyle.decade ? "standardHiddenPin" : "floatingPinButton"
-                            Layout.preferredWidth: Theme.controlHeightSmall
-                            Layout.preferredHeight: Theme.controlHeightSmall
-                            width: Theme.controlHeightSmall
-                            height: Theme.controlHeightSmall
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            width: 30
+                            height: 30
                             compact: true
                             showHoverTips: false
-                            text: root.controller.pinned ? "取消置顶" : "置顶卡包"
+                            text: root.controller.pinned ? "取消置顶" : "置顶抽屉"
                             iconName: "push_pin"
                             tonal: true
                             radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
-                            border.width: 0
+                            border.width: root.controller.pinned ? 1 : 0
+                            border.color: _visualPalette.primary
                             color: root.controller.pinned ? _visualPalette.primaryContainer
                                 : hovered ? _visualPalette.surfaceContainer : "transparent"
-                            foregroundColor: LauncherStyle.decade ? _visualPalette.primaryText : root.controller.pinned ? _visualPalette.primary : _visualPalette.textSecondary
+                            foregroundColor: LauncherStyle.decade || root.controller.pinned ? _visualPalette.primaryText
+                                : hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: text
                             Accessible.checked: root.controller.pinned
@@ -594,10 +630,10 @@ Item {
                         }
                         PrimaryButton {
                             objectName: LauncherStyle.decade ? "standardHiddenRecall" : "floatingRecallAllButton"
-                            Layout.preferredWidth: Theme.controlHeightSmall
-                            Layout.preferredHeight: Theme.controlHeightSmall
-                            width: Theme.controlHeightSmall
-                            height: Theme.controlHeightSmall
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            width: 30
+                            height: 30
                             compact: true
                             showHoverTips: false
                             text: LauncherStyle.decade ? "收回全部卡牌" : "关闭全部脚本弹窗"
@@ -605,9 +641,11 @@ Item {
                             tonal: true
                             radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
                             border.width: 0
-                            disabledOpacity: LauncherStyle.decade ? 0.4 : 1
+                            disabledOpacity: LauncherStyle.decade ? 0.4 : 0.45
                             enabled: root.controller.openCardCount > 0 || scripts.pendingLaunchCount > 0
                             color: hovered ? _visualPalette.surfaceContainer : "transparent"
+                            foregroundColor: LauncherStyle.decade && enabled ? _visualPalette.primaryText
+                                : !LauncherStyle.decade && enabled && hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
                             Accessible.role: Accessible.Button
                             Accessible.name: text
                             function recall() {
@@ -619,10 +657,10 @@ Item {
                         }
                         PrimaryButton {
                             objectName: LauncherStyle.decade ? "standardHiddenCollapse" : "floatingCollapseButton"
-                            Layout.preferredWidth: Theme.controlHeightSmall
-                            Layout.preferredHeight: Theme.controlHeightSmall
-                            width: Theme.controlHeightSmall
-                            height: Theme.controlHeightSmall
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            width: 30
+                            height: 30
                             compact: true
                             showHoverTips: false
                             text: LauncherStyle.decade ? "合上卡包" : "收起"
@@ -631,8 +669,17 @@ Item {
                             radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
                             border.width: 0
                             color: hovered ? _visualPalette.surfaceContainer : "transparent"
+                            foregroundColor: LauncherStyle.decade ? _visualPalette.primaryText
+                                : hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
+                            disabledOpacity: LauncherStyle.decade ? 1 : 0.45
                             onClicked: root.controller.collapse()
                         }
+                    }
+                    Rectangle {
+                        visible: !LauncherStyle.decade
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: _visualPalette.outlineVariant
                     }
                     CustomScriptList {
                         deckCardWidth: LauncherStyle.decade ? Math.max(1, Math.min(

@@ -41,6 +41,20 @@ Item {
     property real spinAngle: 0
     property real activationScan: 0
     property real focusScanProgress: 0
+    property real focusPulseStrength: 0
+    function pulseFocus() {
+        if (!mechanicalEnabled && !Theme.reducedMotion)
+            focusPulse.restart()
+    }
+    Connections {
+        target: Theme
+        function onReducedMotionChanged() {
+            if (Theme.reducedMotion) {
+                focusPulse.stop()
+                root.focusPulseStrength = 0
+            }
+        }
+    }
     property real returnScan: 1
     property real returnProgress: 0
     property bool returning: false
@@ -70,6 +84,7 @@ Item {
     readonly property bool portFlight: desktopFlight && flightGeometry.preserveSource && portBounds.height > 0
     readonly property bool sleeveFlight: desktopFlight && flightGeometry.preserveSource && isFinite(packTop)
     readonly property bool mechanicalEnabled: LauncherStyle.mechanical
+    property bool nativeFrame: false
     property real fadeOpacity: 1
     readonly property bool desktopFlight: flightGeometry !== null
     readonly property bool entering: prepared || entry.running || fadeEntry.running
@@ -320,7 +335,7 @@ Item {
         if (mechanicalEnabled) {
             entry.duration = flightDuration
             entry.start()
-        } else {
+        } else if (!nativeFrame) {
             fadeEntry.start()
         }
         prepared = false
@@ -342,8 +357,10 @@ Item {
         finish()
         ensureFace()
         progress = mechanicalEnabled ? 0 : 1
-        fadeOpacity = mechanicalEnabled ? 1 : 0
-        prepared = true
+        // DWM draws the native frame as soon as the window becomes visible.
+        // Its client area must be complete from the very first frame.
+        fadeOpacity = mechanicalEnabled || nativeFrame ? 1 : 0
+        prepared = mechanicalEnabled || !nativeFrame
     }
     function finish() {
         waitingForContent = false
@@ -353,6 +370,8 @@ Item {
         recycleSequence.stop()
         fadeEntry.stop()
         fadeExit.stop()
+        focusPulse.stop()
+        focusPulseStrength = 0
         prepared = false
         packClip = Qt.rect(0, 0, 0, 0)
         packTop = NaN
@@ -408,6 +427,11 @@ Item {
     function fadeOut() {
         if (returning)
             return
+        if (!mechanicalEnabled && nativeFrame) {
+            finish()
+            recycled()
+            return
+        }
         // Preserve the current alpha when closing during fade-in.
         const alpha = fadeOpacity
         finish()
@@ -420,14 +444,22 @@ Item {
         id: fadeEntry
         objectName: "cardFadeInAnimation"
         target: root; property: "fadeOpacity"
-        to: 1; duration: 180; easing.type: Easing.OutCubic
+        to: 1; duration: Theme.reducedMotion ? 0 : Theme.motionStandard
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Theme.motionEaseOut
     }
     NumberAnimation {
         id: fadeExit
         objectName: "cardFadeOutAnimation"
         target: root; property: "fadeOpacity"
-        to: 0; duration: 140; easing.type: Easing.InCubic
+        to: 0; duration: Theme.reducedMotion ? 0 : Theme.motionFast; easing.type: Easing.InCubic
         onFinished: root.recycled()
+    }
+
+    SequentialAnimation {
+        id: focusPulse
+        NumberAnimation { target: root; property: "focusPulseStrength"; to: 0.55; duration: 100 }
+        NumberAnimation { target: root; property: "focusPulseStrength"; to: 0; duration: 220; easing.type: Easing.OutCubic }
     }
 
     NumberAnimation {
@@ -487,11 +519,12 @@ Item {
             },
             Scale {
                 origin.x: card.width / 2; origin.y: card.height / 2
-                xScale: root.desktopFlight ? root.flightScaleX * root.fit * root.settleScale
+                xScale: !root.mechanicalEnabled ? (root.nativeFrame || Theme.reducedMotion ? 1 : 0.96 + 0.04 * root.fadeOpacity)
+                    : root.desktopFlight ? root.flightScaleX * root.fit * root.settleScale
                     : root.progress < 0.78
                     ? 0.72 + 0.28 * root.easeOut(root.phase(0, 0.78))
                     : 1 - 0.012 * Math.sin(Math.PI * root.phase(0.78, 1))
-                yScale: root.desktopFlight ? root.flightScale * root.fit * root.settleScale : xScale
+                yScale: root.mechanicalEnabled && root.desktopFlight ? root.flightScale * root.fit * root.settleScale : xScale
             },
             Rotation {
                 origin.x: card.width / 2; origin.y: card.height / 2
@@ -504,7 +537,8 @@ Item {
             },
             Translate {
                 x: root.desktopFlight ? 0 : card.width * 0.10 * (1 - root.draw)
-                y: root.desktopFlight ? 0 : card.height * 0.06 * (1 - root.draw)
+                y: !root.mechanicalEnabled ? (root.nativeFrame || Theme.reducedMotion ? 0 : 8 * (1 - root.fadeOpacity))
+                    : root.desktopFlight ? 0 : card.height * 0.06 * (1 - root.draw)
             }
         ]
 
@@ -517,6 +551,18 @@ Item {
                 id: liveContent
                 objectName: "liveScriptCardContent"
                 width: card.width; height: card.height
+            }
+
+            Rectangle {
+                objectName: "standardCardFocusOutline"
+                anchors.fill: parent
+                visible: !root.mechanicalEnabled && !Theme.reducedMotion && opacity > 0
+                opacity: root.focusPulseStrength
+                color: "transparent"
+                radius: root.nativeFrame ? 8 : Theme.radiusMedium
+                border.width: 2
+                border.color: _visualPalette.primary
+                z: 20
             }
 
             Item {

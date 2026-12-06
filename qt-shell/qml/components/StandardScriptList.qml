@@ -9,7 +9,7 @@ ScriptCollectionView {
 
     id: root
     property bool quickLaunch: false
-    readonly property int rowIconSize: 26
+    readonly property int rowIconSize: root.quickLaunch ? 24 : 26
     readonly property real rowPadding: (Theme.scriptRowHeight - Theme.space4 - rowIconSize) / 2
     readonly property real rowActionSize: width < 280 ? 24 : 26
     readonly property bool reorderEnabled: !quickLaunch && controller.toolSortMode === "custom"
@@ -19,8 +19,9 @@ ScriptCollectionView {
     property real dropLineY: 0
     property real dragPointerY: 0
     property bool committingReorder: false
+    property bool pointerSelecting: false
     interactive: !reordering
-    actionText: quickLaunch ? "点击出卡" : reorderEnabled ? "拖动左侧手柄排序 · 双击运行" : "双击运行 · ↑ / ↓ 切换"
+    actionText: quickLaunch ? "点击弹出 / 聚焦卡片" : reorderEnabled ? "拖动左侧手柄排序 · 双击运行" : "双击运行 · ↑ / ↓ 切换"
     onReorderEnabledChanged: if (!reorderEnabled) cancelReorder()
     onKindFilterChanged: cancelReorder()
 
@@ -133,6 +134,7 @@ ScriptCollectionView {
             toolActivated(id);
             return;
         }
+        listModel.select(id);
         row = row || findRow(id);
         if (!row) {
             toolActivated(id);
@@ -141,6 +143,33 @@ ScriptCollectionView {
         const point = row.mapToGlobal(0, 0);
         toolActivatedAt(id, Qt.rect(point.x, point.y, row.width, row.height));
     }
+
+    // Keep the hover and alternating row fills below the moving selection.
+    Item {
+        id: rowUnderlays
+        parent: root.contentItem
+        z: -2
+    }
+    SlidingSelection {
+        id: selection
+        objectName: "scriptListSelectionBackground"
+        parent: root.contentItem
+        z: -1
+        currentItem: root.contentItem.children.find(item => item.toolId === root.listModel.selectedToolId
+            && item.height > 0) ?? null
+        targetRect: currentItem ? currentItem.selectionRect : Qt.rect(0, 0, 0, 0)
+        animateChange: root.pointerSelecting && !root.reordering
+        opacity: currentItem?.opacity ?? 1
+        color: _visualPalette.glassMode ? "transparent" : _visualPalette.listSelected
+        border.width: root.quickLaunch && currentItem?.cardOpen ? 1 : 0
+        border.color: Qt.alpha(_visualPalette.primary, 0.35)
+        GlassListHighlight {
+            anchors.fill: parent
+            cornerRadius: selection.radius
+            selected: true
+        }
+    }
+
     delegate: Item {
         id: scriptRow
         required property string toolId
@@ -151,30 +180,37 @@ ScriptCollectionView {
         required property bool running
         required property int index
         readonly property bool cardOpen: root.quickLaunch && root.controller.openCardIds.indexOf(toolId) >= 0
+        readonly property rect selectionRect: Qt.rect(x, y, rowSurface.width, rowSurface.height)
         objectName: "scriptRow_" + toolId
         width: root.width - (root.needsVerticalScroll ? root.scrollGutter : 0)
-        height: root.kindFilter === "all" || root.kindFilter === executorKind ? Theme.scriptRowHeight : 0
+        height: root.kindFilter === "all" || root.kindFilter === executorKind ? (root.quickLaunch ? 40 : Theme.scriptRowHeight) : 0
         visible: height > 0
         opacity: root.reordering && root.draggedToolId === toolId ? 0.45 : 1
-        Rectangle {
-            id: rowBackground
-            objectName: "scriptRowBackground"
+        Item {
+            id: rowSurface
             anchors.fill: parent
             anchors.bottomMargin: Theme.space4
+        }
+        Rectangle {
+            objectName: "scriptRowBackground"
+            parent: rowUnderlays
+            x: scriptRow.x; y: scriptRow.y
+            width: rowSurface.width; height: rowSurface.height
+            visible: scriptRow.visible
+            opacity: scriptRow.opacity
             radius: Theme.radiusSmall
-            color: _visualPalette.glassMode ? "transparent" : scriptRow.selected ? _visualPalette.listSelected
-                : rowMouse.containsMouse ? _visualPalette.surfaceContainer
+            color: _visualPalette.glassMode ? "transparent"
+                : !scriptRow.selected && rowMouse.containsMouse ? _visualPalette.surfaceContainer
                 : _visualPalette.darkMode && scriptRow.index % 2 === 0 ? _visualPalette.listAlternate : "transparent"
             GlassListHighlight {
                 anchors.fill: parent
                 cornerRadius: parent.radius
-                selected: scriptRow.selected
-                hovered: rowMouse.containsMouse
+                hovered: !scriptRow.selected && rowMouse.containsMouse
             }
         }
         RowLayout {
             z: 1
-            anchors.fill: rowBackground
+            anchors.fill: rowSurface
             anchors.margins: root.quickLaunch ? 0 : root.rowPadding
             anchors.leftMargin: root.quickLaunch ? Theme.space12 : root.rowPadding
             anchors.rightMargin: root.quickLaunch ? Theme.space8 : root.rowPadding
@@ -215,7 +251,7 @@ ScriptCollectionView {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 text: scriptRow.title
-                color: scriptRow.selected ? _visualPalette.primary : _visualPalette.textPrimary
+                color: selection.coversRect(scriptRow.selectionRect) ? _visualPalette.primary : _visualPalette.textPrimary
                 font.pixelSize: Theme.fontSupporting
                 font.weight: scriptRow.selected ? Font.Bold : Font.Normal
                 elide: Text.ElideRight
@@ -260,21 +296,39 @@ ScriptCollectionView {
                 }
             }
             MaterialIcon {
-                icon: scriptRow.running ? "hourglass_top" : "chevron_right"
+                visible: !root.quickLaunch || !scriptRow.cardOpen
+                icon: !root.quickLaunch && scriptRow.running ? "hourglass_top" : "chevron_right"
                 iconSize: 14
                 color: scriptRow.running ? _visualPalette.primary : _visualPalette.textSecondary
                 Layout.preferredWidth: 14
             }
-            Text {
+            Rectangle {
                 visible: root.quickLaunch && scriptRow.cardOpen
-                text: "已打开"
-                color: _visualPalette.primary
-                font.pixelSize: Theme.fontCaption
+                implicitWidth: openStateRow.implicitWidth + 12
+                implicitHeight: 22
+                radius: height / 2
+                color: _visualPalette.surfaceContainerLow
+                border.color: Qt.alpha(_visualPalette.primary, 0.32)
+                Row {
+                    id: openStateRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 6; height: 6; radius: 3
+                        color: _visualPalette.primary
+                    }
+                    Text {
+                        text: scriptRow.running ? "运行中" : "已打开"
+                        color: _visualPalette.primaryText
+                        font.pixelSize: Theme.fontSmall
+                    }
+                }
             }
         }
         MouseArea {
             id: rowMouse
-            anchors.fill: rowBackground
+            anchors.fill: rowSurface
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onDoubleClicked: function(mouse) {
@@ -283,7 +337,12 @@ ScriptCollectionView {
             }
             onClicked: {
                 root.forceActiveFocus();
-                root.activateTool(scriptRow.toolId, scriptRow);
+                root.pointerSelecting = selection.visible;
+                try {
+                    root.activateTool(scriptRow.toolId, scriptRow);
+                } finally {
+                    root.pointerSelecting = false;
+                }
             }
         }
     }

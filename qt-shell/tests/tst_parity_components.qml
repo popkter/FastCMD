@@ -23,6 +23,14 @@ Item {
         property string statusText: "就绪"
         property string consoleText: ""
         property var selectedTool: ({})
+        readonly property var toolsModel: drawerTools
+        readonly property string toolSortMode: "added_time"
+        readonly property string toolSortModeLabel: "按添加时间"
+        function selectTool(id) {
+            const entry = toolsModel.get(toolsModel.indexOfTool(id))
+            selectedTool = { id: id, title: entry.title, executor: { kind: entry.executorKind }, editable: true }
+            toolsModel.select(id)
+        }
         signal stateChanged()
         property int guideCalls: 0
         property string pythonEnvironmentDirectory: "test-python"
@@ -194,7 +202,7 @@ Item {
         QtObject {
             property bool externalEditActive: false
             property string externalEditPath: ""
-            property string externalEditStatus: "已在外部编辑器打开，保存后自动同步"
+            property string externalEditStatus: ""
             property string openedContent: ""
             property int attachCalls: 0
             property int updateCalls: 0
@@ -206,12 +214,14 @@ Item {
             function detachHighlighter(document) {}
             function openInExternalEditor(content, language, titleHint) {
                 openedContent = content
+                externalEditStatus = "已在外部编辑器打开，保存后自动同步"
                 externalEditActive = true
                 externalEditStateChanged()
                 return true
             }
             function stopExternalEdit() {
                 ++stopCalls
+                externalEditStatus = ""
                 externalEditActive = false
                 externalEditStateChanged()
             }
@@ -226,12 +236,210 @@ Item {
         CommandEditorDialog {}
     }
     Component {
+        id: commandEditorLayoutWindow
+        ApplicationWindow {
+            width: Theme.windowDefaultWidth
+            height: Theme.windowDefaultHeight
+            minimumWidth: Theme.windowMinimumWidth
+            minimumHeight: Theme.windowMinimumHeight
+            visible: true
+        }
+    }
+    Component {
+        id: motionDialogComponent
+        AppDialog { width: 260; height: 180 }
+    }
+    Component {
+        id: runConfirmationComponent
+        ConfirmRunDialog {}
+    }
+    Component {
+        id: motionComboComponent
+        AppComboBox { width: 160; model: ["First", "Second"] }
+    }
+    Component {
+        id: navigationMotionComponent
+        Item {
+            width: 64; height: 160
+            property alias firstItem: first
+            property alias secondItem: second
+            property alias marker: marker
+            NavigationIndicator { id: marker; currentItem: first }
+            NavItem {
+                id: first
+                z: 1; y: 8; width: parent.width; height: 40
+                label: "终端"; iconName: "terminal"; compact: true
+                sharedSelectionBackground: true
+                selected: marker.currentItem === first
+                selectedForeground: marker.covers(first)
+            }
+            NavItem {
+                id: second
+                z: 1; y: 54; width: parent.width; height: 40
+                label: "自定义"; iconName: "code"; compact: true
+                sharedSelectionBackground: true
+                selected: marker.currentItem === second
+                selectedForeground: marker.covers(second)
+            }
+        }
+    }
+    Component {
+        id: statusToastComponent
+        StatusToast { width: 320; y: 10 }
+    }
+    QtObject {
+        id: testMotionPreferences
+        property bool reducedMotion: false
+    }
+    Component {
+        id: modernCardComponent
+        RecentToolDialog {}
+    }
+    QtObject {
+        id: nativeCardBackdrop
+        property bool cardFramesSupported: true
+        function prepareCardWindow(window) {}
+    }
+    ListModel {
+        id: drawerTools
+        property string selectedToolId: "custom.modern"
+        readonly property int totalCount: count
+        ListElement {
+            toolId: "custom.modern"; title: "Modern fixture"; iconName: "terminal"
+            executorKind: "powershell"; selected: true; running: false
+        }
+        ListElement {
+            toolId: "custom.second"; title: "Second fixture"; iconName: "terminal"
+            executorKind: "python"; selected: false; running: false
+        }
+        function countForKind(kind) { return kind === "all" ? count : kind === "powershell" || kind === "python" ? 1 : 0 }
+        function indexOfTool(id, kind = "all") {
+            for (let i = 0; i < count; ++i) {
+                const entry = get(i)
+                if (entry.toolId === id && (kind === "all" || kind === entry.executorKind))
+                    return i
+            }
+            return -1
+        }
+        function select(id) {
+            for (let i = 0; i < count; ++i)
+                setProperty(i, "selected", get(i).toolId === id)
+            selectedToolId = id
+        }
+        function adjacentToolId(direction, kind) {
+            const next = indexOfTool(selectedToolId, kind) + direction
+            return next >= 0 && next < count ? get(next).toolId : ""
+        }
+    }
+    QtObject {
+        id: drawerBackend
+        property var toolsModel: drawerTools
+        property bool visible: true
+        property bool expanded: true
+        property bool dragging: false
+        property bool pinned: false
+        property int drawerTipOffset: 0
+        property var openCardIds: []
+        readonly property int openCardCount: openCardIds.length
+        property string toolSortMode: "added_time"
+        property string toolSortModeLabel: "按添加时间"
+        property string launchedToolId: ""
+        property rect launchSource
+        signal stateChanged()
+        property var attachedDimensions: []
+        function attachDrawerWindow(window, tipWidth, tipHeight, panelWidth, panelHeight) {
+            attachedDimensions = [tipWidth, tipHeight, panelWidth, panelHeight]
+            // Real native placement is applied after the window is attached.
+            Qt.callLater(() => {
+                window.width = tipWidth + panelWidth
+                window.height = panelHeight
+            })
+        }
+        function setDrawerAnimating(value) {}
+        function setDrawerProgress(value) {}
+        function setMenuOpen(value) {}
+        function launchToolFrom(id, source) { launchedToolId = id; launchSource = source }
+        function pointerChanged() {}
+        function togglePinned() { pinned = !pinned }
+        function collapse() { expanded = false; stateChanged() }
+        function toggleExpanded() { expanded = !expanded; stateChanged() }
+    }
+    Component {
+        id: modernDrawerComponent
+        FloatingLauncher { controller: drawerBackend }
+    }
+    Component {
         id: detailPanelComponent
         CustomToolDetailPanel { width: 800; height: 620 }
     }
     Component {
         id: guideComponent
         GuideTemplatePreview { width: 600 }
+    }
+    QtObject {
+        id: tabbedViewsBackend
+        readonly property var userGuideSections: [
+            { id: "overview", title: "概览", icon: "info", cards: [] },
+            { id: "tools", title: "工具与运行环境", icon: "extension", cards: [] }
+        ]
+        readonly property var selectedTool: ({})
+        readonly property var toolsModel: ListModel {
+            property string selectedToolId: "picker"
+            ListElement { toolId: "picker"; title: "Color picker"; description: "Colors"; iconName: "palette"; selected: true }
+            ListElement { toolId: "recording"; title: "Recording"; description: "Capture"; iconName: "radio_button_checked"; selected: false }
+        }
+        property string toolSortModeLabel: "按添加时间"
+        property bool running: false
+        property bool recording: false
+        property bool exporting: false
+        property string recordingOutputDirectory: ""
+        property var androidDevices: []
+        property bool androidDeviceRefreshing: false
+        property var selectedAndroidDevice: ({ serial: "", available: false, label: "未连接设备" })
+        property var scrcpyDisplays: null
+        signal recordingError(string message)
+        signal recordingSaved(string path)
+        signal stateChanged()
+        signal screenColorPicked(string color)
+        signal screenColorPickingCancelled()
+        function markUserGuideSeen() {}
+        function updateScrcpyGeometry(x, y, width, height, visible) {}
+        function selectTool(id) {
+            const model = toolsModel
+            model.selectedToolId = id
+            for (let i = 0; i < model.count; ++i)
+                model.setProperty(i, "selected", model.get(i).toolId === id)
+        }
+    }
+    Component {
+        id: tabbedGuideComponent
+        UserGuideDialog { controller: tabbedViewsBackend; parentWindow: harness.Window.window }
+    }
+    Component {
+        id: scriptFilterComponent
+        CustomScriptList { controller: tabbedViewsBackend; listModel: drawerTools; width: 150; height: 380 }
+    }
+    Component {
+        id: customScriptsPageComponent
+        CustomScriptsPage {
+            width: 900; height: 650
+            controller: backend
+            androidBackend: backend
+            parentWindow: harness.Window.window
+            parameterValues: ({})
+        }
+    }
+    Component {
+        id: presetNavigationComponent
+        PresetFunctionsPage {
+            controller: tabbedViewsBackend
+            parentWindow: harness.Window.window
+            parameterValues: ({})
+            presetUtilities: tabbedViewsBackend
+            androidBackend: tabbedViewsBackend
+            resizedToolListWidth: 210
+            width: 720; height: 380
+        }
     }
     Component {
         id: doctorComponent
@@ -305,6 +513,12 @@ Item {
             themeMode = mode
             return true
         }
+        function saveFloatingLauncherStyle(style) {
+            if (style !== "off")
+                floatingLauncherStyle = style
+            floatingLauncherEnabled = style !== "off"
+            return true
+        }
     }
     QtObject {
         id: updateBackend
@@ -375,6 +589,253 @@ Item {
             verify(item.enabled)
             mouseClick(item, item.width / 2, item.height / 2)
         }
+
+        function test_dialogPresentationCanReverse() {
+            const dialog = createTemporaryObject(motionDialogComponent, harness)
+            verify(dialog)
+            dialog.open()
+            verify(dialog.opened)
+            dialog.close()
+            verify(!dialog.visible)
+
+            dialog.animatePresentation = true
+            dialog.open()
+            verify(dialog.visible && !dialog.opened)
+            compare(dialog.opacity, 0)
+            compare(dialog.scale, 0.96)
+            tryVerify(() => dialog.opened)
+            compare(dialog.opacity, 1)
+            compare(dialog.scale, 1)
+
+            dialog.close()
+            verify(dialog.visible && dialog.closing)
+            tryVerify(() => dialog.opacity < 1 && dialog.opacity > 0)
+            const opacityWhileClosing = dialog.opacity
+            dialog.open()
+            compare(dialog.opacity, opacityWhileClosing)
+            verify(!dialog.closing)
+            tryVerify(() => dialog.opened)
+            compare(dialog.opacity, 1)
+            compare(dialog.scale, 1)
+
+            dialog.close()
+            tryVerify(() => !dialog.visible)
+            verify(!dialog.closing)
+        }
+
+        function test_runConfirmationSubmitsOnlyOnceWhileClosing() {
+            const dialog = createTemporaryObject(runConfirmationComponent, harness, {
+                controller: backend, parentWindow: harness.Window.window
+            })
+            verify(dialog)
+            dialog.openForRun({ name: "fixture" })
+            verify(dialog.visible && !dialog.opened)
+            tryCompare(dialog, "opened", true)
+            const run = byText(dialog.contentItem, "继续运行")
+            click(run)
+            verify(dialog.visible && dialog.closing)
+            run.clicked()
+            compare(backend.runCalls, 1)
+            tryCompare(dialog, "visible", false)
+        }
+
+        function test_primaryButtonPressPreservesHitArea() {
+            const button = createTemporaryObject(primaryButtonComponent, harness)
+            verify(button)
+            const surface = findChild(button, "hoverTipSurface")
+            const content = findChild(button, "hoverTipControlContent")
+            verify(surface && content)
+            const spy = createTemporaryObject(signalSpyComponent, harness, {
+                target: button, signalName: "clicked"
+            })
+            verify(spy.valid)
+            mousePress(button, 1, button.height / 2)
+            tryCompare(surface, "scale", 0.97)
+            compare(content.scale, 0.97)
+            mouseRelease(button, 1, button.height / 2)
+            compare(spy.count, 1)
+            tryCompare(surface, "scale", 1)
+            compare(content.scale, 1)
+        }
+
+        function test_comboPresentationTracksPointerAndKeepsKeyboardInstant() {
+            const combo = createTemporaryObject(motionComboComponent, harness, { x: 200, y: 140 })
+            verify(combo)
+            waitForRendering(combo)
+            click(combo)
+            verify(combo.popup.visible && !combo.popup.opened)
+            compare(combo.popup.transformOrigin, Popup.Top)
+            compare(combo.popup.scale, 0.95)
+            tryVerify(() => combo.popup.opened)
+            compare(combo.popup.opacity, 1)
+
+            keyClick(Qt.Key_Escape)
+            verify(!combo.popup.visible)
+            click(combo)
+            verify(combo.popup.visible && !combo.popup.opened)
+            keyClick(Qt.Key_Escape)
+            verify(!combo.popup.visible)
+
+            combo.forceActiveFocus()
+            keyClick(Qt.Key_Space)
+            verify(combo.popup.opened)
+            compare(combo.popup.scale, 1)
+            compare(combo.popup.opacity, 1)
+            keyClick(Qt.Key_Down)
+            keyClick(Qt.Key_Return)
+            compare(combo.currentIndex, 1)
+            verify(!combo.popup.visible)
+        }
+
+        function test_navigationSelectionBackgroundMovesBetweenItems() {
+            const rail = createTemporaryObject(navigationMotionComponent, harness)
+            verify(rail)
+            const marker = rail.marker
+            const translation = marker.transform[0]
+            const navInset = Theme.navigationItemInset
+            const firstOffset = rail.firstItem.y + navInset
+            const secondOffset = rail.secondItem.y + navInset
+            compare(marker.x, navInset)
+            compare(marker.width, rail.firstItem.width - 2 * navInset)
+            compare(marker.height, rail.firstItem.height - 2 * navInset)
+            compare(marker.radius, Theme.radiusSmall)
+            const firstBackground = findChild(rail.firstItem, "navItemBackground")
+            compare(firstBackground.color, Qt.rgba(0, 0, 0, 0))
+            compare(translation.y, firstOffset)
+            verify(rail.firstItem.selectedForeground)
+            marker.animateChange = true
+            marker.currentItem = rail.secondItem
+            marker.animateChange = false
+            verify(translation.y < secondOffset)
+            const secondBackground = findChild(rail.secondItem, "navItemBackground")
+            compare(secondBackground.color, Qt.rgba(0, 0, 0, 0))
+            tryVerify(() => translation.y > firstOffset && translation.y < secondOffset)
+            tryCompare(translation, "y", secondOffset)
+            verify(rail.secondItem.selectedForeground)
+            verify(!rail.firstItem.selectedForeground)
+            marker.currentItem = rail.firstItem
+            compare(translation.y, firstOffset)
+
+            const previousPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = true
+                marker.animateChange = true
+                marker.currentItem = rail.secondItem
+                compare(translation.y, secondOffset)
+            } finally {
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = previousPreferences
+            }
+        }
+
+        function test_statusToastReappearsFromCurrentOpacity() {
+            const toast = createTemporaryObject(statusToastComponent, harness)
+            verify(toast)
+            toast.showMessage("first", false)
+            compare(toast.opacity, 0)
+            tryCompare(toast, "opacity", 1)
+            toast.close()
+            tryVerify(() => toast.opacity > 0 && toast.opacity < 1)
+            const closingOpacity = toast.opacity
+            toast.showMessage("updated", true)
+            compare(toast.opacity, closingOpacity)
+            compare(toast.message, "updated")
+            compare(toast.error, true)
+            tryCompare(toast, "opacity", 1)
+            toast.close()
+            tryCompare(toast, "visible", false)
+        }
+
+        function test_wrappedScriptFilterBackgroundSlidesAndResizes() {
+            const scriptList = createTemporaryObject(scriptFilterComponent, harness)
+            const first = findChild(scriptList, "scriptFilter_all")
+            const target = findChild(scriptList, "scriptFilter_powershell")
+            const marker = findChild(scriptList, "scriptFilterSelectionBackground")
+            verify(first && target && marker)
+            waitForRendering(scriptList)
+            tryVerify(() => target.y > first.y)
+            compare(marker.currentItem, first)
+            mouseClick(target)
+            compare(scriptList.kindFilter, "powershell")
+            verify(marker._visualRect.y < target.y)
+            verify(marker._visualRect.width < target.width)
+            tryVerify(() => marker._visualRect === marker.targetRect)
+        }
+
+        function test_mainScriptListSelectionSlidesAndKeyboardSnaps() {
+            backend.selectTool("custom.modern")
+            const page = createTemporaryObject(customScriptsPageComponent, harness)
+            const list = findChild(page, "sharedScriptList")
+            const marker = findChild(list, "scriptListSelectionBackground")
+            verify(list && marker)
+            tryVerify(() => list.itemAtIndex(1) !== null)
+            const first = list.itemAtIndex(0)
+            const second = list.itemAtIndex(1)
+            compare(marker.currentItem, first)
+
+            mouseClick(second, 32, second.height / 2)
+            compare(backend.selectedTool.id, "custom.second")
+            verify(findChild(second, "scriptRowActions_custom.second").visible)
+            verify(marker._visualRect.y < second.selectionRect.y)
+            tryCompare(marker, "_visualRect", second.selectionRect)
+
+            keyClick(Qt.Key_Up)
+            compare(backend.selectedTool.id, "custom.modern")
+            compare(marker._visualRect, first.selectionRect)
+            page.kindFilter = "python"
+            tryCompare(marker, "visible", false)
+            page.kindFilter = "all"
+            tryCompare(marker, "visible", true)
+            compare(marker._visualRect, first.selectionRect)
+        }
+
+        function test_guideSectionPointerSlidesAndKeyboardSnaps() {
+            const guide = createTemporaryObject(tabbedGuideComponent, harness)
+            guide.open()
+            tryCompare(guide, "opened", true)
+            const first = findChild(guide.contentItem, "guideSection_overview")
+            const target = findChild(guide.contentItem, "guideSection_tools")
+            const marker = findChild(guide.contentItem, "guideSectionSelectionBackground")
+            verify(first && target && marker)
+            mouseClick(target)
+            compare(guide.sectionIndex, 1)
+            verify(marker._visualRect.x < target.x)
+            tryCompare(marker, "_visualRect", Qt.rect(target.x, target.y, target.width, target.height))
+            first.forceActiveFocus()
+            keyClick(Qt.Key_Space)
+            compare(guide.sectionIndex, 0)
+            compare(marker._visualRect, Qt.rect(first.x, first.y, first.width, first.height))
+            guide.close()
+        }
+
+        function test_presetNavigationBackgroundSlidesAndRespectsReducedMotion() {
+            tabbedViewsBackend.selectTool("picker")
+            const page = createTemporaryObject(presetNavigationComponent, harness)
+            const marker = findChild(page, "presetToolSelectionBackground")
+            const list = findChild(page, "presetToolList")
+            verify(marker && list)
+            tryVerify(() => list.itemAtIndex(1) !== null)
+            const first = list.itemAtIndex(0)
+            const target = list.itemAtIndex(1)
+            compare(marker.currentItem, first)
+            mouseClick(target, target.width / 2, target.height / 2)
+            compare(tabbedViewsBackend.toolsModel.selectedToolId, "recording")
+            verify(marker._visualRect.y < target.y)
+            tryCompare(marker, "_visualRect", Qt.rect(target.x, target.y, target.width, target.height))
+
+            const previousPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = true
+                mouseClick(first, first.width / 2, first.height / 2)
+                compare(marker._visualRect, Qt.rect(first.x, first.y, first.width, first.height))
+            } finally {
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = previousPreferences
+            }
+        }
+
         function init() {
             backend.savedDefaults = ({})
             backend.saveDefaultsOk = true
@@ -424,6 +885,7 @@ Item {
             updateBackend.status = ""
             updateBackend.canChangeUpdateChannel = true
             updateBackend.updateCheckFrequency = "weekly"
+            drawerTools.select("custom.modern")
         }
         function test_hoverTipInScaledClippedWindow() {
             const window = createTemporaryObject(hoverTipWindow, harness)
@@ -604,6 +1066,438 @@ Item {
             compare(backend.savedDefaults.message, "saved from form")
             compare(field.parameterValues.message, "saved from form")
         }
+        function test_commandEditorDialogLayoutAndMargins() {
+            const window = createTemporaryObject(commandEditorLayoutWindow, harness)
+            verify(window)
+            const dialog = createTemporaryObject(commandEditorComponent, window.contentItem, {
+                controller: backend
+            })
+            verify(dialog)
+            const overlay = window.Overlay.overlay
+            verify(overlay)
+
+            function verifyMargins(horizontal, vertical) {
+                tryVerify(() => dialog.opened)
+                compare(dialog.scale, 1)
+                waitForRendering(dialog.contentItem)
+                // Measure the actual rendered bounds, not only the requested position.
+                const origin = dialog.contentItem.mapToItem(overlay, 0, 0)
+                const left = origin.x
+                const right = overlay.width - origin.x - dialog.width
+                const top = origin.y
+                const bottom = overlay.height - origin.y - dialog.height
+                verify(Math.abs(left - right) <= 1, "horizontal margins: " + left + ", " + right)
+                verify(Math.abs(top - bottom) <= 1, "vertical margins: " + top + ", " + bottom)
+                verify(left >= horizontal && right >= horizontal)
+                verify(top >= vertical && bottom >= vertical)
+            }
+
+            function verifyFormFits() {
+                const scroll = findChild(dialog.contentItem, "commandEditorFormScroll")
+                const preview = findChild(dialog.contentItem, "commandEditorTemplatePreview")
+                verify(scroll && preview)
+                waitForRendering(dialog.contentItem)
+                verify(scroll.contentItem.contentHeight <= scroll.height + 1,
+                       "form content height: " + scroll.contentItem.contentHeight + ", viewport: " + scroll.height)
+                const bottom = preview.mapToItem(scroll, 0, preview.height).y
+                verify(bottom <= scroll.height + 1, "preview card bottom: " + bottom)
+            }
+
+            function verifyFullscreenRoundTrip() {
+                const expand = findChild(dialog.contentItem, "commandEditorExpandButton")
+                const fields = findChild(dialog.contentItem, "commandEditorMetadataFields")
+                const codePanel = findChild(dialog.contentItem, "commandEditorCodePanel")
+                const viewport = findChild(dialog.contentItem, "scriptEditorViewport")
+                const header = findChild(dialog.contentItem, "commandEditorHeader")
+                const heading = findChild(header, "commandEditorHeading")
+                const preview = findChild(dialog.contentItem, "commandEditorTemplatePreview")
+                verify(expand && fields && codePanel && viewport && header && heading && preview)
+                verify(waitForPolish(window))
+                const fieldWidth = fields.width
+                const codeText = dialog.commandArea.text
+                const compactY = codePanel.y
+                const headerHeight = header.height
+                const headingInset = heading.mapToItem(header, 0, 0).y
+                verify(headingInset >= Theme.space8)
+                dialog.commandArea.forceActiveFocus()
+                dialog.commandArea.select(0, 4)
+
+                function pathPoints() {
+                    return {
+                        heading: heading.mapToItem(overlay, 0, 0),
+                        panelTopLeft: codePanel.mapToItem(overlay, 0, 0),
+                        panelBottomRight: codePanel.mapToItem(overlay, codePanel.width, codePanel.height),
+                        toolbarButton: expand.mapToItem(overlay, expand.width / 2, expand.height / 2),
+                        preview: preview.mapToItem(overlay, 0, 0)
+                    }
+                }
+
+                function verifyIntermediateLayout(documentWidth, documentHeight) {
+                    let sample = null
+                    function captureFrame() {
+                        const progress = dialog.expandProgress
+                        if (sample || progress <= 0.15 || progress >= 0.85
+                                || codePanel.y <= dialog.expandedCodeTopMargin || codePanel.y >= compactY)
+                            return
+                        sample = {
+                            progress, points: pathPoints(), fieldsWidth: fields.width,
+                            documentWidth: dialog.commandArea.width, documentHeight: dialog.commandArea.height,
+                            headerHeight: header.height
+                        }
+                    }
+                    window.frameSwapped.connect(captureFrame)
+                    try {
+                        tryVerify(() => sample !== null)
+                    } finally {
+                        window.frameSwapped.disconnect(captureFrame)
+                    }
+                    compare(sample.fieldsWidth, fieldWidth)
+                    compare(sample.documentWidth, documentWidth)
+                    compare(sample.documentHeight, documentHeight)
+                    compare(sample.headerHeight, headerHeight)
+                    return sample
+                }
+
+                const compactPath = pathPoints()
+                const compactDocumentWidth = dialog.commandArea.width
+                const compactDocumentHeight = dialog.commandArea.height
+                compare(dialog.expandMotion.easing.type, Easing.InOutSine)
+                click(expand)
+                verify(dialog.expandedEditor)
+                const entering = Theme.reducedMotion ? null
+                    : verifyIntermediateLayout(compactDocumentWidth, compactDocumentHeight)
+                tryCompare(dialog, "expandProgress", 1)
+                tryCompare(codePanel, "y", dialog.expandedCodeTopMargin)
+                compare(dialog.width, dialog.expandedWidth)
+                compare(dialog.height, dialog.expandedHeight)
+                compare(dialog.commandArea.selectedText, "echo")
+                verifyMargins(20, 20)
+                compare(header.height, headerHeight)
+                compare(heading.mapToItem(header, 0, 0).y, headingInset)
+                fuzzyCompare(codePanel.mapToItem(header, 0, 0).y - header.height,
+                    dialog.expandedCodeTopMargin, 1)
+                verifyFormFits()
+                compare(dialog.commandArea.width, viewport.width)
+                const expandedDocumentWidth = dialog.commandArea.width
+                const expandedDocumentHeight = dialog.commandArea.height
+                const expandedPath = pathPoints()
+
+                function verifyPath(sample, direction) {
+                    for (const name of Object.keys(compactPath)) {
+                        for (const axis of ["x", "y"]) {
+                            const start = compactPath[name][axis]
+                            const end = expandedPath[name][axis]
+                            const expected = start + (end - start) * sample.progress
+                            fuzzyCompare(sample.points[name][axis], expected, 3,
+                                direction + " " + name + "." + axis + " at " + sample.progress)
+                        }
+                    }
+                }
+                if (entering)
+                    verifyPath(entering, "expand")
+
+                click(expand)
+                verify(!dialog.expandedEditor)
+                if (!Theme.reducedMotion)
+                    verifyPath(verifyIntermediateLayout(expandedDocumentWidth, expandedDocumentHeight), "collapse")
+                tryCompare(dialog, "expandProgress", 0)
+                tryCompare(codePanel, "y", compactY)
+                compare(dialog.width, dialog.normalWidth)
+                compare(dialog.height, dialog.normalHeight)
+                compare(dialog.commandArea.width, viewport.width)
+                compare(dialog.commandArea.text, codeText)
+                compare(dialog.commandArea.selectedText, "echo")
+            }
+
+            dialog.openForCreate("echo new", "powershell")
+            tryVerify(() => dialog.androidDetectionText.length > 0)
+            compare(dialog.width, 740)
+            compare(dialog.height, 640)
+            verifyMargins(32, 40)
+            verifyFormFits()
+            verifyFullscreenRoundTrip()
+            dialog.close()
+            tryCompare(dialog, "visible", false)
+
+            backend.selectedTool = {
+                title: "Layout fixture",
+                executor: {kind: "powershell", command: "echo ${Name:old}"}
+            }
+            dialog.openForEdit()
+            verify(dialog.editMode)
+            verifyMargins(32, 40)
+            verifyFormFits()
+
+            window.width = Theme.windowMinimumWidth
+            window.height = Theme.windowMinimumHeight
+            tryCompare(overlay, "width", Theme.windowMinimumWidth)
+            tryCompare(overlay, "height", Theme.windowMinimumHeight)
+            tryCompare(dialog, "height", 576)
+            verifyMargins(24, 24)
+
+            verifyFullscreenRoundTrip()
+            if (!Theme.reducedMotion) {
+                const expand = findChild(dialog.contentItem, "commandEditorExpandButton")
+                click(expand)
+                tryVerify(() => dialog.expandProgress > 0.2 && dialog.expandProgress < 0.85)
+                click(expand)
+                verify(!dialog.expandedEditor)
+                verify(dialog.width > dialog.normalWidth)
+                tryCompare(dialog, "expandProgress", 0)
+                compare(dialog.width, dialog.normalWidth)
+            }
+            dialog.close()
+            tryCompare(dialog, "visible", false)
+            backend.selectedTool = ({})
+        }
+
+        function test_commandEditorLastLineSelectionAcrossFullscreen_data() {
+            return [
+                {tag: "unwrapped", wrapped: false, reduced: false},
+                {tag: "wrapped", wrapped: true, reduced: false},
+                {tag: "wrappedReducedMotion", wrapped: true, reduced: true}
+            ]
+        }
+
+        function test_commandEditorLastLineSelectionAcrossFullscreen(data) {
+            const previousPreferences = Theme.motionPreferences
+            const previousReduced = testMotionPreferences.reducedMotion
+            const previousTool = backend.selectedTool
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = data.reduced
+                const marker = "last-line-selection"
+                const lines = []
+                for (let i = 1; i <= 150; ++i)
+                    lines.push("echo line-" + i + (i % 10 === 0 ? " long-column".repeat(18) : ""))
+                lines[149] += " " + marker
+                backend.selectedTool = {title: "150 lines", executor: {kind: "powershell", command: lines.join("\n")}}
+                const window = createTemporaryObject(commandEditorLayoutWindow, harness)
+                verify(window)
+                const dialog = createTemporaryObject(commandEditorComponent, window.contentItem, {controller: backend})
+                verify(dialog)
+                dialog.openForEdit()
+                tryCompare(dialog, "opened", true)
+                verify(waitForPolish(window))
+                const script = dialog.commandArea
+                const viewport = findChild(dialog.contentItem, "scriptEditorViewport")
+                const toggle = findChild(dialog.contentItem, "commandEditorExpandButton")
+                verify(viewport && toggle)
+                if (data.wrapped)
+                    click(findChild(dialog.contentItem, "scriptEditorWrapToggle"))
+                compare(script.wrapMode, data.wrapped ? TextEdit.Wrap : TextEdit.NoWrap)
+                script.forceActiveFocus()
+                script.cursorPosition = 0
+                script.select(script.length - marker.length, script.length)
+
+                function caretInViewport() {
+                    const rect = script.cursorRectangle
+                    const topLeft = script.mapToItem(viewport, rect.x, rect.y)
+                    const bottomRight = script.mapToItem(viewport, rect.x + rect.width, rect.y + rect.height)
+                    return rect.height > 0 && topLeft.x >= -1 && topLeft.y >= -1
+                        && bottomRight.x <= viewport.width + 1 && bottomRight.y <= viewport.height + 1
+                }
+                function verifyLastLineVisible(state) {
+                    compare(script.selectedText, marker, state)
+                    compare(script.cursorPosition, script.length, state)
+                    tryVerify(caretInViewport, 1000, state + ": last-line caret outside the editor viewport")
+                }
+
+                verifyLastLineVisible("before expanding")
+                for (const target of [1, 0]) {
+                    click(toggle)
+                    if (target === 0 && !data.wrapped && !data.reduced) {
+                        let visibleOnFrame
+                        function captureFrame() {
+                            const progress = dialog.expandProgress
+                            if (visibleOnFrame === undefined && progress >= 0.2 && progress <= 0.65)
+                                visibleOnFrame = caretInViewport()
+                        }
+                        window.frameSwapped.connect(captureFrame)
+                        try {
+                            tryVerify(() => visibleOnFrame !== undefined, 1000, "missing mid-collapse frame")
+                            verify(visibleOnFrame, "last-line caret left the viewport during collapse")
+                        } finally {
+                            window.frameSwapped.disconnect(captureFrame)
+                        }
+                    }
+                    tryCompare(dialog, "expandProgress", target)
+                    verify(waitForPolish(window))
+                    if (data.wrapped)
+                        tryCompare(script, "width", viewport.width)
+                    verifyLastLineVisible(target ? "expanded" : "collapsed")
+                }
+                dialog.close()
+                tryCompare(dialog, "visible", false)
+            } finally {
+                backend.selectedTool = previousTool
+                testMotionPreferences.reducedMotion = previousReduced
+                Theme.motionPreferences = previousPreferences
+            }
+        }
+
+        function test_commandEditorToolbarStopSyncAndExpandMotion_data() {
+            return [
+                {tag: "standardMotion", reduced: false},
+                {tag: "reducedMotion", reduced: true}
+            ]
+        }
+
+        function test_commandEditorToolbarStopSyncAndExpandMotion(data) {
+            const previousPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = data.reduced
+                const mock = createTemporaryObject(mockEditorComponent, harness)
+                const dialog = createTemporaryObject(commandEditorComponent, harness, {
+                    controller: backend, editorController: mock
+                })
+                verify(mock && dialog)
+                dialog.openForCreate("echo test", "powershell")
+                tryVerify(() => dialog.opened)
+                verify(waitForPolish(harness.Window.window))
+
+                const expand = findChild(dialog.contentItem, "commandEditorExpandButton")
+                const external = findChild(dialog.contentItem, "commandEditorExternalEditButton")
+                const insert = findChild(dialog.contentItem, "commandEditorInsertParamButton")
+                const stop = findChild(dialog.contentItem, "commandEditorStopExternalButton")
+                const slot = findChild(dialog.contentItem, "commandEditorStopExternalSlot")
+                const banner = findChild(dialog.contentItem, "commandEditorExternalBanner")
+                const statusText = findChild(banner, "commandEditorExternalStatusText")
+                const metadata = findChild(dialog.contentItem, "commandEditorMetadataSection")
+                const title = findChild(dialog.contentItem, "commandEditorTitleField")
+                const expandAnimation = dialog.expandMotion
+                const stopAnimation = dialog.stopSyncMotion
+                verify(expand && external && insert && stop && slot && banner && metadata && title)
+                verify(expandAnimation && stopAnimation)
+                compare(expandAnimation.duration, data.reduced ? 0 : Theme.motionDialog)
+                compare(stopAnimation.duration, data.reduced ? 0 : Theme.motionStandard)
+
+                // The insert button has a different parent; compare all coordinates
+                // in the same space so its movement and alignment are measured correctly.
+                function position(button) {
+                    return button.mapToItem(dialog.contentItem, 0, button.height / 2)
+                }
+                function verifyProgress(property, target, intermediate) {
+                    if (!data.reduced) {
+                        verify(dialog[property] !== target)
+                        tryVerify(() => dialog[property] > 0 && dialog[property] < 1
+                            && (!intermediate || intermediate()))
+                        tryCompare(dialog, property, target)
+                    } else {
+                        compare(dialog[property], target)
+                    }
+                    verify(waitForPolish(harness.Window.window))
+                }
+                function verifyCentered() {
+                    const overlay = dialog.parent
+                    const origin = dialog.contentItem.mapToItem(overlay, 0, 0)
+                    verify(Math.abs(2 * origin.x + dialog.width - overlay.width) <= 1)
+                    verify(Math.abs(2 * origin.y + dialog.height - overlay.height) <= 1)
+                }
+
+                const buttons = [expand, external, insert]
+                const before = buttons.map(button => position(button).x)
+                compare(dialog.stopSyncProgress, 0)
+                verify(!slot.visible || slot.width === 0)
+                verify(!banner.visible)
+                click(external)
+                verify(mock.externalEditActive)
+                verifyProgress("stopSyncProgress", 1, () => slot.width > 0 && slot.width < slot.targetWidth
+                    && stop.opacity === 0 && !stop.visible && position(expand).x < before[0])
+                verify(banner.visible)
+                compare(banner.height, 26)
+                verify(statusText && statusText.text.length > 0)
+                const syncingStatus = statusText.text
+                verify(stop.visible && stop.enabled)
+                const allButtons = buttons.concat([stop])
+                const positions = allButtons.map(position)
+                for (let i = 0; i < allButtons.length; ++i) {
+                    const button = allButtons[i]
+                    compare(button.height, 28)
+                    compare(button.glyphSize, 16)
+                    compare(button.tonal, true)
+                    compare(button.labelFontSize, Theme.fontCaption)
+                    compare(button.horizontalPadding, expand.horizontalPadding)
+                    compare(button.radius, expand.radius)
+                    verify(Math.abs(positions[i].y - positions[0].y) <= 1)
+                    if (i < buttons.length) {
+                        verify(positions[i].x < before[i])
+                        verify(positions[i].x + button.width <= positions[i + 1].x)
+                    }
+                }
+                compare(stop.x + stop.width, slot.width)
+
+                click(stop)
+                verify(!mock.externalEditActive)
+                compare(mock.externalEditStatus, "")
+                if (!data.reduced) {
+                    compare(statusText.text, syncingStatus)
+                    compare(slot.width, slot.targetWidth)
+                    verify(!stop.enabled)
+                }
+                verifyProgress("stopSyncProgress", 0, () => stop.opacity < 1 && slot.width === slot.targetWidth)
+                verify(!slot.visible && !banner.visible)
+                for (let i = 0; i < buttons.length; ++i)
+                    verify(Math.abs(position(buttons[i]).x - before[i]) <= 1)
+
+                const normalWidth = dialog.width
+                const normalHeight = dialog.height
+                const normalX = dialog.x
+                const normalY = dialog.y
+                const normalMetadataHeight = metadata.height
+                const command = dialog.commandArea.text
+                function betweenDialogSizes() {
+                    return dialog.width > normalWidth && dialog.width < dialog.expandedWidth
+                        && dialog.height > normalHeight && dialog.height < dialog.expandedHeight
+                }
+                verifyCentered()
+                click(expand)
+                verify(dialog.expandedEditor)
+                verify(dialog.commandArea.activeFocus)
+                verifyProgress("expandProgress", 1, betweenDialogSizes)
+                compare(dialog.width, dialog.expandedWidth)
+                compare(dialog.height, dialog.expandedHeight)
+                verify(dialog.width > normalWidth && dialog.height > normalHeight)
+                verify(!metadata.visible && !title.visible)
+                compare(dialog.commandArea.text, command)
+                verifyCentered()
+
+                click(expand)
+                verify(!dialog.expandedEditor)
+                verify(dialog.commandArea.activeFocus)
+                verifyProgress("expandProgress", 0, betweenDialogSizes)
+                compare(dialog.width, normalWidth)
+                compare(dialog.height, normalHeight)
+                compare(dialog.x, normalX)
+                compare(dialog.y, normalY)
+                compare(metadata.height, normalMetadataHeight)
+                verify(metadata.visible && title.visible)
+                compare(dialog.commandArea.text, command)
+                verifyCentered()
+
+                // Reopen after closing in fullscreen with active sync; both
+                // progress bindings must reset and remain live on the next open.
+                click(expand)
+                tryCompare(dialog, "expandProgress", 1)
+                verify(waitForPolish(harness.Window.window))
+                click(external)
+                tryCompare(dialog, "stopSyncProgress", 1)
+                dialog.close()
+                tryCompare(dialog, "visible", false)
+                dialog.openForCreate("echo test", "powershell")
+                tryVerify(() => dialog.opened)
+                compare(dialog.expandProgress, 0)
+                compare(dialog.stopSyncProgress, 0)
+                verify(!slot.visible && metadata.visible)
+                dialog.close()
+                tryCompare(dialog, "visible", false)
+            } finally {
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = previousPreferences
+            }
+        }
+
         function test_commandEditorContentInsets() {
             const dialog = createTemporaryObject(commandEditorComponent, harness, { controller: backend })
             verify(dialog)
@@ -655,9 +1549,16 @@ Item {
             verify(!result.visible)
             const toggle = findChild(editor.contentItem, "commandEditorPreviewResultToggle")
             verify(toggle, "preview toggle")
+            const form = findChild(editor.contentItem, "commandEditorFormScroll").contentItem
+            function revealInForm(item) {
+                const y = item.mapToItem(form.contentItem, 0, 0).y
+                form.contentY = Math.max(0, Math.min(y - form.height / 2, form.contentHeight - form.height))
+            }
+            revealInForm(toggle)
             click(toggle)
             tryVerify(() => result.visible)
             compare(result.text, "echo old")
+            revealInForm(toggle)
             click(toggle)
             tryVerify(() => !result.visible)
 
@@ -674,6 +1575,7 @@ Item {
             script.cursorPosition = 5
             const insertButton = findChild(editor.contentItem, "commandEditorInsertParamButton")
             verify(insertButton, "snippet picker button")
+            revealInForm(insertButton)
             click(insertButton)
             const popup = findChild(editor.contentItem, "commandEditorInsertParamPopup")
             tryVerify(() => popup.opened)
@@ -684,6 +1586,7 @@ Item {
             compare(script.selectedText, "参数名")
             verify(script.activeFocus)
             editor.close()
+            tryCompare(editor, "visible", false)
         }
         function dragText(editor, rectA, rectB) {
             const a = Qt.point(Math.round(rectA.x), Math.round(rectA.y + rectA.height / 2))
@@ -983,36 +1886,46 @@ Item {
             const normalWidth = dialog.width
             click(findChild(dialog.contentItem, "commandEditorExpandButton"))
             verify(dialog.expandedEditor)
+            tryCompare(dialog, "expandProgress", 1)
             verify(dialog.width > normalWidth)
             verify(!title.visible)
             click(findChild(dialog.contentItem, "commandEditorExpandButton"))
             verify(!dialog.expandedEditor)
+            tryCompare(dialog, "expandProgress", 0)
             verify(title.visible)
             click(findChild(dialog.contentItem, "commandEditorExpandButton"))
             verify(dialog.expandedEditor)
-            waitForRendering(dialog.contentItem)
+            tryCompare(dialog, "expandProgress", 1)
+            verify(waitForPolish(harness.Window.window))
             click(findChild(dialog.contentItem, "commandEditorExternalEditButton"))
             verify(mock.externalEditActive)
             compare(mock.openedContent, script.text)
+            tryCompare(dialog, "stopSyncProgress", 1)
             verify(findChild(dialog.contentItem, "commandEditorExternalBanner").visible)
             mock.externalContentUpdated("echo ${Name:old}")
             compare(script.text, "echo ${Name:old}")
             compare(dialog.templatePreviewResult, "echo old")
             click(findChild(dialog.contentItem, "commandEditorStopExternalButton"))
             verify(!mock.externalEditActive)
+            tryCompare(dialog, "stopSyncProgress", 0)
+            tryCompare(findChild(dialog.contentItem, "commandEditorExternalBanner"), "visible", false)
             click(findChild(dialog.contentItem, "commandEditorExternalEditButton"))
             verify(mock.externalEditActive)
+            const hostWindow = harness.Window.window
+            hostWindow.requestActivate()
+            tryCompare(hostWindow, "active", true)
             script.forceActiveFocus()
             keyClick(Qt.Key_Escape)
             const confirm = findChild(dialog, "commandEditorDiscardConfirm")
             tryVerify(() => confirm.opened)
             click(findChild(confirm.contentItem, "commandEditorKeepEditingButton"))
-            tryCompare(confirm, "opened", false)
+            tryCompare(confirm, "visible", false)
+            verify(script.activeFocus)
             verify(dialog.opened)
             dialog.requestClose()
             tryVerify(() => confirm.opened)
             click(findChild(confirm.contentItem, "commandEditorConfirmDiscardButton"))
-            tryCompare(dialog, "opened", false)
+            tryCompare(dialog, "visible", false)
             tryCompare(mock, "externalEditActive", false)
             compare(mock.stopCalls, 2)
         }
@@ -1065,6 +1978,257 @@ Item {
             click(byText(field.item, "设为默认值"))
             compare(Array.from(saved.signalArguments[1]), ["value", false])
         }
+        function test_modernDefaultDrawer() {
+            const originalMotionPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = true
+                drawerBackend.openCardIds = []
+                drawerBackend.expanded = true
+                const drawer = createTemporaryObject(modernDrawerComponent, harness)
+                verify(drawer)
+                const window = findChild(drawer, "floatingScriptPanelWindow")
+                tryCompare(window, "revealProgress", 1)
+                const tip = findChild(drawer, "floatingDrawerTip")
+                compare(tip.width, 40)
+                compare(tip.height, 56)
+                compare(drawerBackend.attachedDimensions, [40, 56, 304, 440])
+                tryCompare(findChild(drawer, "floatingPanelSurface"), "width", 304)
+                const animation = findChild(drawer, "floatingPanelSlideAnimation")
+                compare(animation.duration, 0)
+                const dot = findChild(drawer, "floatingTipActiveDot")
+                const badge = findChild(drawer, "floatingOpenCountBadge")
+                verify(!dot.visible && !badge.visible)
+                const recall = findChild(drawer, "floatingRecallAllButton")
+                verify(!recall.enabled)
+                compare(recall.opacity, 0.45)
+                drawerBackend.openCardIds = ["custom.modern"]
+                tryVerify(() => dot.visible && badge.visible)
+                const list = findChild(drawer, "floatingScriptList")
+                tryVerify(() => list.collectionView && list.collectionView.itemAtIndex(0))
+                const row = list.collectionView.itemAtIndex(0)
+                compare(row.height, 40)
+                compare(findChild(drawer, "scriptListSearch").height, 34)
+                const pin = findChild(drawer, "floatingPinButton")
+                const collapse = findChild(drawer, "floatingCollapseButton")
+                compare(pin.width, 30)
+                compare(recall.disabledOpacity, 0.45)
+                mouseMove(collapse, collapse.width / 2, collapse.height / 2)
+                tryVerify(() => collapse.hovered)
+                compare(collapse.contentColor, Theme.textPrimary)
+                compare(pin.contentColor, Theme.textSecondary)
+                compare(recall.contentColor, Theme.textSecondary)
+                mouseMove(recall, recall.width / 2, recall.height / 2)
+                tryVerify(() => recall.hovered)
+                compare(recall.contentColor, Theme.textPrimary)
+                // Activation opens the card immediately while the background moves.
+                testMotionPreferences.reducedMotion = false
+                const marker = findChild(list.collectionView, "scriptListSelectionBackground")
+                compare(marker.color, Theme.listSelected)
+                compare(marker.border.width, 1)
+                tryVerify(() => list.collectionView.itemAtIndex(1) !== null)
+                const second = list.collectionView.itemAtIndex(1)
+                mouseClick(second, second.width / 2, second.height / 2)
+                compare(drawerBackend.launchedToolId, "custom.second")
+                verify(drawerBackend.launchSource.width > 0)
+                compare(drawerTools.selectedToolId, "custom.second")
+                compare(marker.border.width, 0)
+                verify(marker._visualRect.y < second.selectionRect.y)
+                tryCompare(marker, "_visualRect", second.selectionRect)
+
+                testMotionPreferences.reducedMotion = true
+                mouseClick(row, row.width / 2, row.height / 2)
+                compare(drawerBackend.launchedToolId, "custom.modern")
+                compare(marker._visualRect, row.selectionRect)
+                compare(marker.border.width, 1)
+                drawerBackend.collapse()
+                tryCompare(window, "revealProgress", 0)
+            } finally {
+                drawerTools.select("custom.modern")
+                drawerBackend.openCardIds = []
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = originalMotionPreferences
+            }
+        }
+
+        function test_modernNativeFrameCard() {
+            backend.selectedTool = {id: "custom.modern", title: "Native frame fixture",
+                section: "custom", workspace: "command", executor: {kind: "powershell"}, parameters: []}
+            const card = createTemporaryObject(modernCardComponent, harness, {
+                toolController: backend, deviceController: backend, toolId: "custom.modern",
+                backdropBackend: nativeCardBackdrop
+            })
+            verify(card)
+            verify(card.nativeCardFrame)
+            const loader = findChild(card, "recentToolFormLoader")
+            loader.setSource(Qt.resolvedUrl("../qml/components/RecentToolContent.qml"), {dialog: card})
+            compare(loader.status, Loader.Ready)
+            const motion = findChild(card, "mechanicalCardMotion")
+            const movingCard = findChild(motion, "movingScriptCard")
+            motion.play()
+            card.visible = true
+            compare(motion.fadeOpacity, 1)
+            compare(movingCard.transform[1].xScale, 1)
+            compare(movingCard.transform[1].yScale, 1)
+            compare(movingCard.transform[4].y, 0)
+            motion.startPreparedEntry()
+            verify(!findChild(motion, "cardFadeInAnimation").running)
+            compare(motion.fadeOpacity, 1)
+            verify(!card.entryAnimationRunning)
+            const surface = findChild(loader.item, "recentToolCardSurface")
+            compare(surface.border.width, 0)
+            compare(surface.radius, 0)
+            compare(findChild(motion, "standardCardFocusOutline").radius, 8)
+            const header = findChild(loader.item, "recentToolTitleBar")
+            compare(header.y, 0)
+            compare(header.height, 46)
+            const title = findChild(header, "recentToolTitle")
+            fuzzyCompare(title.mapToItem(header, 0, title.height / 2).y, header.height / 2, 1)
+            card.closeCardAnimated()
+            verify(!card.visible)
+            verify(!findChild(motion, "cardFadeOutAnimation").running)
+            compare(motion.fadeOpacity, 1)
+        }
+
+        function test_modernDefaultCard() {
+            compare(LauncherStyle.style, "default")
+            compare(LauncherStyle.floatingTipWidth, 40)
+            compare(LauncherStyle.floatingTipHeight, 56)
+            compare(LauncherStyle.floatingPanelWidth, 304)
+            compare(LauncherStyle.floatingPanelHeight, 440)
+            backend.selectedTool = {id: "custom.modern", title: "Modern fixture",
+                section: "custom", workspace: "command", executor: {kind: "powershell"},
+                description: "Compact card", parameters: []}
+            const card = createTemporaryObject(modernCardComponent, harness, {
+                toolController: backend, deviceController: backend, toolId: "custom.modern"
+            })
+            verify(card)
+            compare(card.cardUiScale, 1)
+            compare(card.width, 336)
+            compare(card.height, Math.min(448, Screen.height - 80))
+            const loader = findChild(card, "recentToolFormLoader")
+            loader.setSource(Qt.resolvedUrl("../qml/components/RecentToolContent.qml"), {dialog: card})
+            verify(!card.nativeCardFrame)
+            const motion = findChild(card, "mechanicalCardMotion")
+            motion.play()
+            compare(motion.fadeOpacity, 0)
+            card.visible = true
+            tryCompare(loader, "status", Loader.Ready)
+            tryCompare(motion, "fadeOpacity", 1)
+            const content = loader.item
+            const surface = findChild(content, "recentToolCardSurface")
+            compare(surface.border.width, 1)
+            compare(surface.radius, Theme.radiusMedium)
+            const header = findChild(content, "recentToolTitleBar")
+            compare(header.height, 46)
+            compare(findChild(header, "recentToolAppIcon").width, 28)
+            compare(findChild(header, "recentToolPinButton").height, 28)
+            compare(findChild(header, "recentToolCloseButton").height, 28)
+            const actions = findChild(content, "recentToolActionRow")
+            verify(!actions.visible)
+            const footer = findChild(content, "standardCardFooter")
+            const run = findChild(content, "recentToolRunButton")
+            verify(footer.visible && run.visible)
+            compare(footer.height, 42)
+            compare(run.height, 30)
+            backend.selectedTool = Object.assign({}, backend.selectedTool, {uses_android_device: true})
+            tryVerify(() => actions.visible)
+            const selector = findChild(content, "recentToolDeviceSelector")
+            compare(selector.controlHeight, 32)
+            tryCompare(actions, "height", 32 + Theme.space8)
+            backend.selectedTool = Object.assign({}, backend.selectedTool, {
+                uses_android_device: false, requires_android_device: true
+            })
+            tryVerify(() => actions.visible)
+            backend.selectedTool = Object.assign({}, backend.selectedTool, {requires_android_device: false})
+            tryVerify(() => !actions.visible)
+            const panel = findChild(content, "customToolDetailPanel")
+            const consolePanel = findChild(panel, "customConsolePanel")
+            tryCompare(panel, "height", surface.height - 2 * surface.border.width - header.height - footer.height)
+            verify(panel.cardMode && panel.splitConsole)
+            compare(panel.panelPadding, Theme.space8)
+            compare(panel.separatorHeight, Theme.space8)
+            compare(findChild(panel, "customParameterEmptyState").height, 36)
+            verify(panel.consoleExpanded)
+            tryCompare(panel, "consoleReveal", 1)
+            compare(consolePanel.height, consolePanel.maximumSplitHeight)
+            verify(consolePanel.height >= 200)
+            const bottom = consolePanel.y + consolePanel.height
+            findChild(panel, "customConsoleToggle").clicked()
+            tryCompare(consolePanel, "height", 34)
+            findChild(panel, "customConsoleToggle").clicked()
+            tryCompare(panel, "consoleReveal", 1)
+            compare(consolePanel.height, consolePanel.maximumSplitHeight)
+            compare(consolePanel.y + consolePanel.height, bottom)
+            const splitHeight = consolePanel.height
+            const maximize = findChild(panel, "customConsoleMaximizeButton")
+            maximize.clicked()
+            tryCompare(panel, "consoleMaximizeProgress", 1)
+            compare(consolePanel.height, panel.height - 2 * panel.panelPadding)
+            compare(consolePanel.y + consolePanel.height, bottom)
+            compare(findChild(panel, "customParameterPanel").opacity, 0)
+            maximize.clicked()
+            tryCompare(panel, "consoleMaximizeProgress", 0)
+            tryVerify(() => Math.abs(consolePanel.height - splitHeight) < 0.1)
+            const revealAnimation = findChild(panel, "customConsoleRevealAnimation")
+            const maximizeAnimation = findChild(panel, "customConsoleMaximizeAnimation")
+            compare(revealAnimation.easing.type, Easing.BezierSpline)
+            compare(maximizeAnimation.easing.type, Easing.BezierSpline)
+            // Changing mode must not leak the standard card's easing into
+            // the old split or mechanical console.
+            panel.cardMode = false
+            compare(revealAnimation.easing.type, Easing.InOutCubic)
+            compare(maximizeAnimation.easing.type, Easing.InOutCubic)
+            panel.cardMode = true
+            backend.selectedTool = Object.assign({}, backend.selectedTool, {
+                id: "custom.modern.parameters",
+                parameters: [{id: "name", label: "名称", kind: "text", required: true, default: ""}]
+            })
+            verify(!panel.consoleExpanded)
+            panel.consoleExpanded = true
+            tryCompare(panel, "consoleReveal", 1)
+            compare(panel.consoleHeightRatioCard, 0.54)
+            compare(consolePanel.height, Math.max(consolePanel.minimumSplitHeight,
+                Math.min(consolePanel.maximumSplitHeight, panel.height * 0.54)))
+            run.clicked()
+            compare(backend.runCalls, 0)
+            compare(panel.missingParameterIds, ["name"])
+            verify(findChild(panel, "customParameterMissingHint_name").visible)
+            findChild(panel, "customParameterInput_name").item.text = "fixture"
+            run.clicked()
+            compare(backend.runCalls, 1)
+            compare(findChild(motion, "cardFadeInAnimation").duration, Theme.reducedMotion ? 0 : Theme.motionStandard)
+            compare(findChild(motion, "cardFadeOutAnimation").duration, Theme.reducedMotion ? 0 : Theme.motionFast)
+            const originalMotionPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = true
+                verify(Theme.reducedMotion)
+                compare(findChild(motion, "cardFadeInAnimation").duration, 0)
+                compare(findChild(motion, "cardFadeOutAnimation").duration, 0)
+                compare(findChild(panel, "customConsoleRevealAnimation").duration, 0)
+                compare(findChild(panel, "customConsoleMaximizeAnimation").duration, 0)
+                panel.consoleExpanded = false
+                compare(panel.consoleReveal, 0)
+                motion.pulseFocus()
+                compare(motion.focusPulseStrength, 0)
+                backend.running = true
+                verify(findChild(content, "recentToolRunningDot").visible)
+                verify(panel.consoleExpanded)
+                backend.running = false
+                backend.selectedTool = Object.assign({}, backend.selectedTool, {
+                    id: "custom.modern.empty", parameters: []
+                })
+                verify(panel.consoleExpanded)
+                compare(consolePanel.height, consolePanel.maximumSplitHeight)
+            } finally {
+                backend.running = false
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = originalMotionPreferences
+                card.visible = false
+            }
+        }
+
         function test_splitScriptDetail() {
             backend.consoleText = ""
             const panel = createTemporaryObject(detailPanelComponent, harness, {
@@ -1244,6 +2408,39 @@ Item {
             updateBackend.state = "idle"
             tryCompare(button, "visible", false)
         }
+        function clickSlidingSettingsChoice(row, from, to) {
+            const background = findChild(row, "settingsChoiceBackground")
+            verify(background && background.visible)
+            const slide = background.transform[0]
+            compare(slide.x, from.x)
+            compare(slide.y, from.y)
+            compare(background.width, from.width)
+            click(to)
+            verify(to.chosen)
+            verify(slide.x !== to.x || slide.y !== to.y)
+            tryCompare(slide, "x", to.x)
+            tryCompare(slide, "y", to.y)
+            compare(background.width, to.width)
+        }
+
+        function test_themeModeAndLauncherBackgroundsSlide() {
+            settingsBackend.themeStyle = "material3"
+            settingsBackend.themeMode = "system"
+            settingsBackend.floatingLauncherEnabled = true
+            settingsBackend.floatingLauncherStyle = "default"
+            const page = createTemporaryObject(settingsComponent, harness, {
+                controller: settingsBackend, updateBackend: updateBackend
+            })
+            verify(page)
+            waitForRendering(page)
+            clickSlidingSettingsChoice(findChild(page, "themeModeRow"),
+                findChild(page, "themeChoice_system"), findChild(page, "themeChoice_dark"))
+            compare(settingsBackend.themeMode, "dark")
+            clickSlidingSettingsChoice(findChild(page, "launcherStyleRow"),
+                findChild(page, "launcherStyleChoice_default"), findChild(page, "launcherStyleChoice_zio"))
+            compare(settingsBackend.floatingLauncherStyle, "zio")
+        }
+
         function test_updateFrequencyChoiceStyle() {
             const page = createTemporaryObject(settingsComponent, harness, {
                 controller: settingsBackend, updateBackend: updateBackend
@@ -1255,7 +2452,7 @@ Item {
             const scroll = findChild(page, "settingsScroll")
             verify(weekly && daily && scroll)
             verify(weekly.chosen)
-            compare(weekly.border.width, 1)
+            compare(weekly.border.width, 0)
             verify(weekly.iconName.length > 0)
             compare(weekly.implicitHeight, 32)
             verify(!daily.chosen)
@@ -1264,10 +2461,14 @@ Item {
             scroll.contentY = Math.max(0, Math.min(y - scroll.height / 2,
                 scroll.contentHeight - scroll.height))
             waitForRendering(page)
-            click(daily)
+            const row = findChild(page, "updateFrequencyChoice")
+            const background = findChild(row, "settingsChoiceBackground")
+            compare(background.border.width, 1)
+            clickSlidingSettingsChoice(row, weekly, daily)
             compare(updateBackend.updateCheckFrequency, "daily")
-            compare(daily.border.width, 1)
-            compare(weekly.border.width, 0)
+            compare(daily.border.width, 0)
+            updateBackend.setUpdateCheckFrequency("weekly")
+            compare(background.transform[0].x, weekly.x)
         }
         function test_themeStyleSelection() {
             settingsBackend.themeStyle = "material3"
@@ -1283,6 +2484,8 @@ Item {
             const material = findChild(page, "themeStyleChoice_material3")
             const mario = findChild(page, "themeStyleChoice_mario")
             const winxp = findChild(page, "themeStyleChoice_winxp")
+            const styleRow = findChild(page, "themeChoiceRow")
+            const styleBackground = findChild(styleRow, "settingsChoiceBackground")
             verify(material && mario && winxp)
             compare(material.text, "Material")
             compare(mario.text, "热烈")
@@ -1308,6 +2511,7 @@ Item {
                 verify(!button.contentFillWidth)
             }
             const modeRow = findChild(page, "themeModeRow")
+            const modeBackground = findChild(modeRow, "settingsChoiceBackground")
             const light = findChild(page, "themeChoice_light")
             const dark = findChild(page, "themeChoice_dark")
             const system = findChild(page, "themeChoice_system")
@@ -1333,11 +2537,14 @@ Item {
             verify(material.chosen)
             verify(!glassToggle.checked)
             const expectedStyles = ["glass", "material3"]
+            let previousChoice = material
             for (const choice of [mario, winxp]) {
-                click(choice)
+                clickSlidingSettingsChoice(styleRow, previousChoice, choice)
+                previousChoice = choice
                 expectedStyles.push(choice === mario ? "mario" : "winxp")
                 compare(settingsBackend.savedThemeStyles, expectedStyles)
-                compare(choice.color, Theme.primaryContainer)
+                compare(styleBackground.color, Theme.primaryContainer)
+                compare(choice.color.a, 0)
                 verify(choice.chosen)
                 verify(modeRow.visible)
                 verify(!modeRow.enabled)
@@ -1353,10 +2560,11 @@ Item {
                 verify(!system.chosen)
                 for (const button of [light, dark, system]) {
                     verify(!button.enabled)
-                    compare(button.border.color, Theme.outline)
                     compare(button.foregroundColor, Theme.textSecondary)
                 }
-                compare(light.color, Theme.surfaceContainerHigh)
+                compare(modeBackground.color, Theme.surfaceContainerHigh)
+                compare(modeBackground.border.color, Theme.outline)
+                compare(light.color.a, 0)
                 compare(dark.color.a, 0)
                 compare(system.color.a, 0)
                 waitForRendering(page)
@@ -1378,9 +2586,8 @@ Item {
             tryVerify(() => custom.width >= custom.implicitWidth - Theme.space32)
             tryVerify(() => custom.y > findChild(page, "themeStyleChoice_material3").y)
             waitForRendering(page)
-            click(custom)
+            clickSlidingSettingsChoice(styleRow, findChild(page, "themeStyleChoice_winxp"), custom)
             compare(settingsBackend.savedThemeStyles, ["glass", "material3", "mario", "winxp", "custom"])
-            const styleRow = findChild(page, "themeChoiceRow")
             verify(styleRow)
             compare(styleRow.description, "")
             click(findChild(page, "themeStyleChoice_material3"))
@@ -1426,7 +2633,7 @@ Item {
             compare(backend.cancelCalls, 1)
             verify(!dialog.installing)
             click(byText(dialog.contentItem, "取消"))
-            tryCompare(dialog, "opened", false)
+            tryCompare(dialog, "visible", false)
         }
         function test_videoToolbar() {
             const toolbar = createTemporaryObject(toolbarComponent, harness, {controller: backend, mode: "playback"})
@@ -1445,6 +2652,23 @@ Item {
             resolution.activated(1)
             compare(backend.resolution, 240)
         }
+        function test_videoHoverPreviewHidesImmediatelyForScrubbing() {
+            const timeline = createTemporaryObject(timelineComponent, harness, { controller: backend, y: 220 })
+            verify(timeline)
+            waitForRendering(timeline)
+            const track = findChild(timeline, "videoTimelinePointer")
+            const preview = findChild(timeline, "videoHoverPreview")
+            verify(track && preview)
+            mouseMove(harness, 10, 10)
+            mouseMove(track, track.width / 2, track.height / 2)
+            tryCompare(preview, "opened", true)
+            verify(preview.enter !== null)
+            mousePress(track, track.width / 2, track.height / 2)
+            verify(!preview.visible)
+            verify(backend.scrubCalls > 0)
+            mouseRelease(track, track.width / 2, track.height / 2)
+        }
+
         function test_videoTimelinePlayheadVisibility() {
             const timeline = createTemporaryObject(timelineComponent, harness, {controller: backend})
             verify(timeline)
@@ -1641,6 +2865,9 @@ Item {
             const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
             verify(workspace)
             waitForRendering(workspace)
+            const hostWindow = harness.Window.window
+            hostWindow.requestActivate()
+            tryCompare(hostWindow, "active", true)
             workspace.forceActiveFocus()
             keyClick(Qt.Key_Left, Qt.ShiftModifier)
             compare(backend.lastStep, -5)
@@ -1974,7 +3201,7 @@ Item {
             tryCompare(dialog, "opened", true)
             verify(findChild(dialog, "pluginUninstallDescription").text.indexOf("视频预览与逐帧播放将不可用。") >= 0)
             click(byText(dialog.contentItem, "取消"))
-            tryCompare(dialog, "opened", false)
+            tryCompare(dialog, "visible", false)
             manager.plugins = [{
                 id: "python", name: "Python", version: "3.14", installed: true,
                 recorded: true, managed: true, supportsCustom: true, busy: false,
@@ -2018,7 +3245,7 @@ Item {
             compare(backend.mediaCancelCalls, 1)
             backend.mediaInstalling = false
             backend.mediaInstallFinished(false, "已取消安装")
-            tryCompare(dialog, "opened", false)
+            tryCompare(dialog, "visible", false)
             verify(!dialog.cancelRequested)
         }
         function test_ffmpegPluginDialogRepairAndClose() {
@@ -2046,11 +3273,14 @@ Item {
             verify(!install.enabled)
             compare(findChild(dialog, "ffmpegPluginHeading").title, "FFmpeg 视频插件")
             click(findChild(dialog, "ffmpegPluginCancelButton"))
-            tryCompare(dialog, "opened", false)
+            tryCompare(dialog, "visible", false)
             dialog.open()
             tryCompare(dialog, "opened", true)
+            const hostWindow = harness.Window.window
+            hostWindow.requestActivate()
+            tryCompare(dialog, "activeFocus", true)
             keyClick(Qt.Key_Escape)
-            tryCompare(dialog, "opened", false)
+            tryCompare(dialog, "visible", false)
         }
         function test_deviceSelectorHoverTipsDisabled() {
             const selector = createTemporaryObject(deviceSelectorComponent, harness, {

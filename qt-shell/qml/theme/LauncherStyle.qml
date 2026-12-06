@@ -46,7 +46,7 @@ QtObject {
     readonly property int decadePackRadius: 6
 
     readonly property int floatingTipWidth: decade ? 76 : 40
-    readonly property int floatingTipHeight: decade ? 112 : 40
-    readonly property int floatingPanelWidth: decade ? 560 : 360
-    readonly property int floatingPanelHeight: decade ? 440 : 480
+    readonly property int floatingTipHeight: decade ? 112 : 56
+    readonly property int floatingPanelWidth: decade ? 560 : 304
+    readonly property int floatingPanelHeight: decade ? 440 : 440
 }

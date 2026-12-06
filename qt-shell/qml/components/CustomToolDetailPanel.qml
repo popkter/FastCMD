@@ -24,6 +24,8 @@ Rectangle {
         consoleMaximized = false
         runStartedAtMs = 0
         lastRunDurationText = ""
+        if (cardMode)
+            consoleExpanded = (displayedTool.parameters || []).length === 0 || controller.running
     }
     property bool consoleMaximized: false
     property real consoleMaximizeProgress: consoleMaximized ? 1 : 0
@@ -31,23 +33,28 @@ Rectangle {
         enabled: root.splitConsole
         NumberAnimation {
             objectName: "customConsoleMaximizeAnimation"
-            duration: Theme.motionStandard
-            easing.type: Easing.InOutCubic
+            duration: root.cardMode && Theme.reducedMotion ? 0 : Theme.motionStandard
+            easing.type: root.cardMode ? Easing.BezierSpline : Easing.InOutCubic
+            easing.bezierCurve: root.cardMode ? Theme.motionEaseOut : []
         }
     }
     property bool splitConsole: false
-    property bool consoleExpanded: decadeCardLayout ? controller.running : !splitConsole || controller.running
+    property bool cardMode: false
+    property bool consoleExpanded: cardMode ? (displayedTool.parameters || []).length === 0 || controller.running
+        : decadeCardLayout ? controller.running : !splitConsole || controller.running
     property real consoleReveal: consoleExpanded ? 1 : 0
     Behavior on consoleReveal {
         enabled: root.splitConsole || root.decadeCardLayout
         NumberAnimation {
             objectName: "customConsoleRevealAnimation"
-            duration: Theme.motionStandard
-            easing.type: Easing.InOutCubic
+            duration: root.cardMode && Theme.reducedMotion ? 0 : Theme.motionStandard
+            easing.type: root.cardMode ? Easing.BezierSpline : Easing.InOutCubic
+            easing.bezierCurve: root.cardMode ? Theme.motionEaseOut : []
         }
     }
     property real consoleHeightRatio: 0.4
-    readonly property real separatorHeight: splitConsole ? Theme.space12 : Theme.space8
+    property real consoleHeightRatioCard: 0.54
+    readonly property real separatorHeight: splitConsole && !cardMode ? Theme.space12 : Theme.space8
     property double runStartedAtMs: 0
     property string lastRunDurationText: ""
     readonly property bool executionRunning: !!controller.running
@@ -71,13 +78,13 @@ Rectangle {
     property bool decadeCardLayout: false
     property bool sharedCardBackground: false
     property bool showHeading: true
-    readonly property bool cardTypography: sharedCardBackground || decadeCardLayout
+    readonly property bool cardTypography: decadeCardLayout
     property real panelPadding: decadeCardLayout ? LauncherStyle.decadeCardPadding : compactLayout ? Theme.space8 : Theme.detailPanelPadding
     property real minimumFormReservedHeight: Theme.detailFormReservedHeight
     readonly property bool narrowManagementLayout: allowManagement && width < Theme.detailCompactWidth
     readonly property bool compactConsoleActions: consolePanel.width < (splitConsole ? 560 : 458)
     readonly property bool showConsoleStatusText: !compactConsoleActions
-        || consolePanel.width >= (splitConsole ? 340 : 280)
+        || cardMode || consolePanel.width >= (splitConsole ? 340 : 280)
     readonly property color consoleStatusColor: controller.running ? _visualPalette.consoleWarning
         : controller.statusText === "执行成功" ? _visualPalette.success
         : controller.statusText.indexOf("执行失败") === 0 ? _visualPalette.consoleError
@@ -120,7 +127,7 @@ Rectangle {
     }
 
     function runSelectedTool() {
-        if (root.externalRun) {
+        if (root.externalRun && !root.cardMode) {
             if (root.splitConsole && root.displayedTool.id && !root.controller.running)
                 root.consoleExpanded = true
             root.runRequested()
@@ -141,6 +148,11 @@ Rectangle {
             }
             root.missingParameterIds = missingIds
             if (missingIds.length > 0) {
+                if (root.cardMode && root.consoleMaximized) {
+                    root.consoleMaximized = false
+                    root.consoleExpanded = false
+                    Qt.callLater(() => parameterForm.focusParameter(missingIds[0]))
+                }
                 const field = parameterForm.focusParameter(missingIds[0])
                 if (field) {
                     const top = field.mapToItem(parameterColumn, 0, 0).y
@@ -153,7 +165,9 @@ Rectangle {
             if (root.splitConsole && root.displayedTool.id)
                 root.consoleExpanded = true
         }
-        if (root.controller.running) {
+        if (root.externalRun) {
+            root.runRequested()
+        } else if (root.controller.running) {
             root.controller.stopExecution()
         } else if (root.displayedTool.presentation
                    && root.displayedTool.presentation.confirm_before_run) {
@@ -171,10 +185,10 @@ Rectangle {
         opacity: root.splitConsole ? 1 - root.consoleMaximizeProgress : 1
         enabled: !root.splitConsole || !root.consoleMaximized
         radius: Theme.radiusMedium
-        color: !_visualPalette.glassMode && root.splitConsole ? _visualPalette.surfaceContainerLow : "transparent"
+        color: !root.sharedCardBackground && !_visualPalette.glassMode && root.splitConsole ? _visualPalette.surfaceContainerLow : "transparent"
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
-            visible: _visualPalette.glassMode && root.splitConsole
+            visible: !root.sharedCardBackground && _visualPalette.glassMode && root.splitConsole
         }
         border.width: 0
         clip: true
@@ -324,7 +338,7 @@ Rectangle {
             objectName: "customParameterArea"
             x: root.panelPadding
             anchors.top: header.bottom
-            anchors.topMargin: header.visible ? (root.compactLayout ? Theme.space8 : Theme.space12) : 0
+            anchors.topMargin: root.cardMode ? Theme.space8 : header.visible ? (root.compactLayout ? Theme.space8 : Theme.space12) : 0
             width: parent.width - root.panelPadding * 2
             height: Math.max(0, actionArea.y - y - (root.actionsInTitleBar ? (root.splitConsole ? 0 : root.panelPadding) : Theme.space8))
             clip: true
@@ -377,6 +391,7 @@ Rectangle {
                         onClicked: parameterForm.resetToDefaults()
                     }
                     Text {
+                        visible: !root.cardMode
                         text: "Enter 运行"
                         color: _visualPalette.textSecondary
                         font.pixelSize: Theme.fontSmall
@@ -388,12 +403,34 @@ Rectangle {
                     width: parent.width
                     visible: root.splitConsole && !!root.displayedTool.id
                         && (root.displayedTool.parameters || []).length === 0 && !inlineDeviceSelector.visible
-                    height: visible ? Theme.inputHeight : 0
+                    height: visible ? (root.cardMode ? 36 : Theme.inputHeight) : 0
                     radius: Theme.radiusSmall
-                    color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
-                    border.width: _visualPalette.glassMode ? 0 : 1
+                    color: _visualPalette.glassMode && !root.cardMode ? "transparent" : _visualPalette.surfaceContainer
+                    border.width: root.cardMode || !_visualPalette.glassMode ? 1 : 0
                     border.color: _visualPalette.outlineVariant
+                    RowLayout {
+                        visible: root.cardMode
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space8
+                        anchors.rightMargin: Theme.space8
+                        spacing: Theme.space8
+                        MaterialIcon {
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            icon: "task_alt"
+                            iconSize: 16
+                            color: _visualPalette.success
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "无需配置参数，直接运行即可"
+                            color: _visualPalette.textSecondary
+                            font.pixelSize: Theme.fontCaption
+                            elide: Text.ElideRight
+                        }
+                    }
                     Text {
+                        visible: !root.cardMode
                         anchors.fill: parent
                         anchors.margins: Theme.space8
                         anchors.leftMargin: Theme.space12
@@ -574,7 +611,8 @@ Rectangle {
         id: consoleSeparator
         objectName: "customConsoleSeparator"
         visible: root.splitConsole && root.consoleMaximizeProgress < 0.99
-        width: parent.width
+        x: root.cardMode ? root.panelPadding : 0
+        width: parent.width - x * 2
         y: formPanel.height
         height: root.splitConsole ? root.separatorHeight * (1 - root.consoleMaximizeProgress) : root.separatorHeight
         opacity: 1 - root.consoleMaximizeProgress
@@ -583,7 +621,7 @@ Rectangle {
             anchors.centerIn: parent
             width: separatorMouse.containsMouse || separatorMouse.pressed ? 64 : 40
             height: separatorMouse.containsMouse || separatorMouse.pressed ? 4 : 3
-            Behavior on width { NumberAnimation { duration: Theme.motionStandard } }
+            Behavior on width { NumberAnimation { duration: root.cardMode && Theme.reducedMotion ? 0 : Theme.motionStandard } }
             radius: height / 2
             color: separatorMouse.containsMouse || separatorMouse.pressed
                 ? _visualPalette.primary : _visualPalette.outline
@@ -630,8 +668,12 @@ Rectangle {
                     return
                 }
                 dragOvershoot = overshoot
-                root.consoleHeightRatio = Math.max(consolePanel.minimumSplitHeight,
+                const ratio = Math.max(consolePanel.minimumSplitHeight,
                     Math.min(consolePanel.maximumSplitHeight, requested)) / Math.max(1, root.height)
+                if (root.cardMode)
+                    root.consoleHeightRatioCard = ratio
+                else
+                    root.consoleHeightRatio = ratio
             }
         }
     }
@@ -644,7 +686,7 @@ Rectangle {
         y: Math.max(Theme.space8, consoleSeparator.y - height - Theme.space8)
         opacity: root.splitConsole && separatorMouse.pressed && separatorMouse.dragOvershoot > 2 ? 1 : 0
         visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
+        Behavior on opacity { NumberAnimation { duration: root.cardMode && Theme.reducedMotion ? 0 : Theme.motionFast } }
         width: Math.min(root.width - Theme.space24, dragHintText.implicitWidth + Theme.space20)
         height: dragHintText.implicitHeight + Theme.space12
         radius: Theme.radiusSmall
@@ -669,7 +711,7 @@ Rectangle {
     Rectangle {
         id: consolePanel
         objectName: "customConsolePanel"
-        x: root.splitConsole ? 0 : root.panelPadding
+        x: root.splitConsole && !root.cardMode ? 0 : root.panelPadding
         width: parent.width - x * 2
         readonly property real minimumSplitFormHeight: (header.visible ? header.height : 0)
             + (header.visible ? (root.compactLayout ? Theme.space8 : Theme.space12) : 0)
@@ -677,33 +719,37 @@ Rectangle {
             + (paramSectionHeader.visible ? paramSectionHeader.height + parameterColumn.spacing : 0)
             + ((root.displayedTool.parameters || []).length > 0 ? Math.max(Theme.inputHeight, parameterForm.firstItemHeight)
                 : inlineDeviceSelector.visible ? inlineDeviceSelector.height : paramEmptyState.visible ? paramEmptyState.height : 0)
-        readonly property real maximumSplitHeight: Math.max(Theme.consoleHeaderHeight,
-            root.height - minimumSplitFormHeight - root.separatorHeight)
+        readonly property real effectiveConsoleHeaderHeight: root.cardMode ? 34 : Theme.consoleHeaderHeight
+        readonly property real availableConsoleHeight: root.cardMode
+            ? Math.max(effectiveConsoleHeaderHeight, root.height - root.panelPadding * 2) : root.height
+        readonly property real maximumSplitHeight: Math.max(effectiveConsoleHeaderHeight,
+            availableConsoleHeight - minimumSplitFormHeight - root.separatorHeight)
         readonly property real minimumSplitHeight: Math.min(140, maximumSplitHeight)
         readonly property real formReservedHeight: Math.max(root.minimumFormReservedHeight,
             parameterArea.y + Math.min(parameterColumn.height, Theme.detailFormMaximumVisibleHeight)
             + actionArea.height + Theme.space8 * 2 + root.panelPadding)
         readonly property real expandedHeight: root.splitConsole
-                ? Math.max(minimumSplitHeight,
-                    Math.min(maximumSplitHeight, root.height * root.consoleHeightRatio))
+                ? (root.cardMode && (root.displayedTool.parameters || []).length === 0
+                    ? maximumSplitHeight : Math.max(minimumSplitHeight,
+                        Math.min(maximumSplitHeight, root.height * (root.cardMode ? root.consoleHeightRatioCard : root.consoleHeightRatio))))
                 : Math.min(root.compactLayout ? root.height : Theme.consoleMaximumHeight,
                        Math.max(Math.min(Theme.consoleMinimumHeight,
                            Math.max(Theme.consoleHeaderHeight, root.height - parameterArea.y
                                - actionArea.height - root.panelPadding * 2)),
                            root.height - formReservedHeight))
-        readonly property real normalHeight: Theme.consoleHeaderHeight
-            + (expandedHeight - Theme.consoleHeaderHeight) * root.consoleReveal
-        height: root.splitConsole ? normalHeight + (root.height - normalHeight) * root.consoleMaximizeProgress : normalHeight
+        readonly property real normalHeight: effectiveConsoleHeaderHeight
+            + (expandedHeight - effectiveConsoleHeaderHeight) * root.consoleReveal
+        height: root.splitConsole ? normalHeight + (availableConsoleHeight - normalHeight) * root.consoleMaximizeProgress : normalHeight
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.splitConsole ? 0 : root.panelPadding
-        radius: root.splitConsole ? Theme.radiusMedium : Theme.radiusSmall
+        anchors.bottomMargin: root.splitConsole && !root.cardMode ? 0 : root.panelPadding
+        radius: root.splitConsole && !root.cardMode ? Theme.radiusMedium : Theme.radiusSmall
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
             tintColor: _visualPalette.consoleBackground; tintStrength: 0.94
         }
-        border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
-        border.color: _visualPalette.outline
+        border.width: root.decadeCardLayout || root.cardMode ? Theme.borderWidthThin : 0
+        border.color: root.cardMode ? _visualPalette.consoleBorder : _visualPalette.outline
         clip: true
 
         function scrollConsoleToBottom() {
@@ -721,8 +767,8 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: Theme.consoleHeaderHeight
-            radius: root.splitConsole ? Theme.radiusMedium : Theme.radiusSmall
+            height: consolePanel.effectiveConsoleHeaderHeight
+            radius: root.splitConsole && !root.cardMode ? Theme.radiusMedium : Theme.radiusSmall
             bottomLeftRadius: root.splitConsole ? 0 : radius
             bottomRightRadius: root.splitConsole ? 0 : radius
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleHeaderBackground
@@ -732,18 +778,19 @@ Rectangle {
                 tintStrength: 0.82; minimumTintOpacity: 0.74
             }
             RowLayout {
+                id: consoleHeaderRow
                 objectName: "customConsoleHeader"
                 anchors.fill: parent
-                anchors.leftMargin: root.compactConsoleActions ? 12 : 15
-                anchors.rightMargin: root.compactConsoleActions ? 12 : 15
-                spacing: root.compactConsoleActions ? 6 : 10
+                anchors.leftMargin: root.cardMode ? 8 : root.compactConsoleActions ? 12 : 15
+                anchors.rightMargin: root.cardMode ? 8 : root.compactConsoleActions ? 12 : 15
+                spacing: root.cardMode ? 4 : root.compactConsoleActions ? 6 : 10
                 MaterialIcon {
                     visible: root.decadeCardLayout
                     icon: "terminal"; iconSize: 24; color: _visualPalette.consoleText
                 }
                 Text {
                     text: "控制台输出"; color: _visualPalette.consoleText
-                    font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTextSize : Theme.fontSupporting
+                    font.pixelSize: root.cardMode ? Theme.fontCaption : root.cardTypography ? LauncherStyle.decadeCardTextSize : Theme.fontSupporting
                     font.weight: _visualPalette.glassMode && root.cardTypography ? Font.Bold : Font.DemiBold
                     MouseArea {
                         anchors.fill: parent
@@ -762,7 +809,7 @@ Rectangle {
                 }
                 Text {
                     visible: !root.decadeCardLayout && root.showConsoleStatusText
-                    Layout.maximumWidth: root.splitConsole ? (root.compactConsoleActions ? 74 : 140) : implicitWidth
+                    Layout.maximumWidth: root.cardMode ? 62 : root.splitConsole ? (root.compactConsoleActions ? 74 : 140) : implicitWidth
                     elide: Text.ElideRight
                     text: root.controller.statusText
                     color: root.consoleStatusColor
@@ -788,11 +835,12 @@ Rectangle {
                 }
                 Item { Layout.fillWidth: true }
                 PrimaryButton {
+                    id: consoleCopyButton
                     objectName: "customConsoleCopyButton"
                     showHoverTips: !root.decadeCardLayout && compact
                     visible: !root.decadeCardLayout
-                    implicitWidth: root.compactConsoleActions ? 30 : 62
-                    implicitHeight: 30
+                    implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 62
+                    implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
                     text: "复制"
                     enabled: consoleText.text.length > 0
@@ -822,8 +870,8 @@ Rectangle {
                     objectName: "customConsoleClearButton"
                     showHoverTips: !root.decadeCardLayout && compact
                     visible: !root.decadeCardLayout || root.consoleExpanded
-                    implicitWidth: root.compactConsoleActions ? 30 : 62
-                    implicitHeight: 30
+                    implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 62
+                    implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
                     text: "清空"
                     enabled: consoleText.text.length > 0
@@ -854,8 +902,8 @@ Rectangle {
                     objectName: "customConsoleMaximizeButton"
                     showHoverTips: !root.decadeCardLayout && compact
                     visible: root.splitConsole
-                    implicitWidth: root.compactConsoleActions ? 30 : 76
-                    implicitHeight: 30
+                    implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 76
+                    implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
                     text: root.consoleMaximized ? "还原" : "最大化"
                     iconName: root.consoleMaximized ? "fullscreen_exit" : "fullscreen"
@@ -882,8 +930,8 @@ Rectangle {
                 PrimaryButton {
                     objectName: "customConsoleToggle"
                     showHoverTips: !root.decadeCardLayout && compact
-                    implicitWidth: root.compactConsoleActions ? 30 : 66
-                    implicitHeight: 30
+                    implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 66
+                    implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
                     text: root.consoleExpanded ? "收起" : "展开"
                     iconName: root.decadeCardLayout
@@ -903,6 +951,18 @@ Rectangle {
                         root.consoleMaximized = false
                         root.consoleExpanded = !root.consoleExpanded
                     }
+                }
+            }
+            MouseArea {
+                objectName: "customConsoleHeaderToggleArea"
+                visible: root.cardMode
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: consoleHeaderRow.x + consoleCopyButton.x
+                onDoubleClicked: {
+                    root.consoleMaximized = false
+                    root.consoleExpanded = !root.consoleExpanded
                 }
             }
             Rectangle {
@@ -986,7 +1046,7 @@ Rectangle {
                 wrapMode: TextEdit.WrapAnywhere
                 color: _visualPalette.consoleText
                 selectionColor: _visualPalette.primary
-                selectedTextColor: "white"
+                selectedTextColor: root.cardMode ? _visualPalette.primaryForeground : "white"
                 font.family: "Cascadia Mono"
                 font.pixelSize: Theme.fontCaption
                 background: null
@@ -1017,7 +1077,7 @@ Rectangle {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: root.splitConsole && consoleScroll.height > 96
-                text: "点击右上角「运行脚本」或在参数框按 Enter 执行"
+                text: root.cardMode ? "点击下方按钮运行脚本" : "点击右上角「运行脚本」或在参数框按 Enter 执行"
                 color: _visualPalette.consoleMuted
                 opacity: 0.78
                 font.pixelSize: Theme.fontSmall

@@ -109,6 +109,7 @@ Column {
                     x: 1
                     y: 1
                     width: root.decadeCardLayout ? Math.max(0, (parameterRow.width - 2) * 0.30)
+                        : root.compactLayout && parameterRow.width < 360 ? Math.max(78, Math.min(108, (parameterRow.width - 2) * 0.30))
                         : Math.max(108, Math.min(136, (parameterRow.width - 2) * (root.compactLayout ? 0.34 : 0.24)))
                     height: parameterInput.height
                     Rectangle {
@@ -162,7 +163,7 @@ Column {
                         Text {
                             id: requiredText
                             anchors.centerIn: parent
-                            text: "必填"
+                            text: root.compactLayout && !root.decadeCardLayout && parameterRow.width < 340 ? "*" : "必填"
                             color: _visualPalette.errorColor
                             font.pixelSize: Theme.fontSmall
                         }

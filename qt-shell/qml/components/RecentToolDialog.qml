@@ -11,7 +11,7 @@ Window {
     readonly property bool glassBackgroundReady: desktopBackground.ready
     readonly property bool glassEnabled: _visualPalette.glassMode && !LauncherStyle.mechanical
     readonly property bool systemBackdropTinted: desktopBackground.drawBackground
-    readonly property var backdropBackend: typeof systemBackdropController !== "undefined"
+    property var backdropBackend: typeof systemBackdropController !== "undefined"
         ? systemBackdropController : null
     readonly property bool nativeCardFrame: !LauncherStyle.mechanical && !!backdropBackend
         && backdropBackend.cardFramesSupported === true
@@ -116,10 +116,10 @@ Window {
     readonly property real bodySpacing: 12
 
     readonly property real cardUiScale: customScriptMode
-        ? (LauncherStyle.mechanical ? Theme.scriptCardScale : 0.95) : 1
-    width: customScriptMode ? (LauncherStyle.mechanical ? Math.round(440 * cardUiScale) : 420)
+        ? (LauncherStyle.mechanical ? Theme.scriptCardScale : 1) : 1
+    width: customScriptMode ? (LauncherStyle.mechanical ? Math.round(440 * cardUiScale) : 336)
         : presetMode ? 720 : 680
-    height: customScriptMode && !LauncherStyle.mechanical ? Math.min(560, Screen.height - 80)
+    height: customScriptMode && !LauncherStyle.mechanical ? Math.min(448, Screen.height - 80)
         : Math.min(customScriptMode ? Math.round(680 * cardUiScale)
                                     : presetMode ? 560 : 600, Screen.height - 48)
     visible: false
@@ -222,8 +222,12 @@ Window {
             showNormal()
         raise()
         requestActivate()
-        if (customScriptMode && !cardMotion.entering && !cardMotion.activating)
-            cardMotion.activate()
+        if (customScriptMode && !cardMotion.entering && !cardMotion.activating) {
+            if (LauncherStyle.mechanical)
+                cardMotion.activate()
+            else
+                cardMotion.pulseFocus()
+        }
     }
 
     function showFocusFeedback() {
@@ -336,6 +340,7 @@ Window {
     // ── Main content ───────────────────────────────────────
     MechanicalCardMotion {
         id: cardMotion
+        nativeFrame: root.nativeCardFrame
         designScale: root.cardUiScale
         width: root.width
         height: root.height

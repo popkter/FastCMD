@@ -20,6 +20,7 @@ Item {
     property bool continuousRecall: false
     property real deckCardWidth: 0
     readonly property bool deckMode: quickLaunch && LauncherStyle.decade
+    readonly property bool modernDrawer: quickLaunch && !LauncherStyle.mechanical
     readonly property bool layoutSettling: collectionView ? collectionView.settling : false
     readonly property int pendingLaunchCount: collectionView ? collectionView.pendingLaunchCount : 0
     readonly property ScriptCollectionView collectionView: viewLoader.item as ScriptCollectionView
@@ -112,7 +113,7 @@ Item {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.space16
+        anchors.margins: root.modernDrawer ? Theme.space12 : Theme.space16
         spacing: Theme.space8
         AppTextField {
             id: searchField
@@ -122,7 +123,7 @@ Item {
                 target: searchField
             }
             Layout.fillWidth: true
-            Layout.preferredHeight: 36
+            Layout.preferredHeight: root.modernDrawer ? 34 : 36
             leftPadding: 42
             baseRightPadding: 14
             clearButtonEnabled: true
@@ -149,54 +150,91 @@ Item {
             }
         }
 
-        Flow {
+        Item {
+            id: filterStrip
+            property bool pointerSelecting: false
             visible: root.showSearchAndFilters
             Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            spacing: 6
-            Repeater {
-                model: [
-                    {
-                        label: "全部",
-                        value: "all"
-                    },
-                    {
-                        label: "ADB",
-                        value: "batch"
-                    },
-                    {
-                        label: "PowerShell",
-                        value: "powershell"
-                    },
-                    {
-                        label: "Python",
-                        value: "python"
-                    },
-                ]
-                delegate: Rectangle {
-                    id: filterChip
-                    required property var modelData
-                    width: filterChip.modelData.value === "powershell" ? 95 : filterChip.modelData.value === "python" ? 69 : filterChip.modelData.value === "all" ? 52 : 54
-                    height: 28
-                    radius: Theme.radiusSmall
-                    color: _visualPalette.glassMode ? "transparent"
-                        : root.kindFilter === modelData.value ? _visualPalette.primaryContainer : _visualPalette.surfaceContainerLow
-                    GlassSurface {
-                        anchors.fill: parent; cornerRadius: parent.radius
-                        tintColor: root.kindFilter === filterChip.modelData.value
-                            ? _visualPalette.primaryContainer : _visualPalette.surfaceContainerLow
-                    }
-                    border.color: root.kindFilter === modelData.value ? _visualPalette.listSelected : _visualPalette.outline
-                    Text {
-                        anchors.centerIn: parent
-                        text: filterChip.modelData.label
-                        color: root.kindFilter === filterChip.modelData.value ? _visualPalette.primary : _visualPalette.textSecondary
-                        font.pixelSize: Theme.fontCaption
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.kindFilter = filterChip.modelData.value
+            implicitHeight: filterOptions.implicitHeight
+
+            Item { id: filterBaseLayer; anchors.fill: parent }
+
+            SlidingSelection {
+                id: filterSelection
+                objectName: "scriptFilterSelectionBackground"
+                currentItem: filterOptions.children.find(item => item.filterValue === root.kindFilter) ?? null
+                animateChange: filterStrip.pointerSelecting
+                radius: currentItem?.cornerRadius ?? Theme.radiusSmall
+                color: !root.modernDrawer && _visualPalette.glassMode ? "transparent" : _visualPalette.primaryContainer
+                border.color: root.modernDrawer ? _visualPalette.primary : _visualPalette.listSelected
+                GlassSurface {
+                    anchors.fill: parent
+                    cornerRadius: filterSelection.radius
+                    visible: !root.modernDrawer && _visualPalette.glassMode
+                    tintColor: _visualPalette.primaryContainer
+                }
+            }
+
+            Flow {
+                id: filterOptions
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: [
+                        { label: "全部", value: "all", width: 52 },
+                        { label: "ADB", value: "batch", width: 54 },
+                        { label: "PowerShell", value: "powershell", width: 95 },
+                        { label: "Python", value: "python", width: 69 }
+                    ]
+                    delegate: Item {
+                        id: filterChip
+                        required property var modelData
+                        readonly property string filterValue: modelData.value
+                        readonly property real cornerRadius: root.modernDrawer ? height / 2 : Theme.radiusSmall
+                        objectName: "scriptFilter_" + filterValue
+                        width: root.modernDrawer ? Math.ceil(labelMetrics.advanceWidth) + 18 : modelData.width
+                        height: root.modernDrawer ? 24 : 28
+
+                        TextMetrics {
+                            id: labelMetrics
+                            text: filterLabel.text
+                            font.pixelSize: Theme.fontCaption
+                            font.weight: Font.DemiBold
+                        }
+                        Rectangle {
+                            parent: filterBaseLayer
+                            x: filterChip.x; y: filterChip.y
+                            width: filterChip.width; height: filterChip.height
+                            radius: filterChip.cornerRadius
+                            color: root.modernDrawer ? (filterMouse.containsMouse ? _visualPalette.surfaceContainer : "transparent")
+                                : _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
+                            border.color: root.modernDrawer ? _visualPalette.outlineVariant : _visualPalette.outline
+                            GlassSurface {
+                                anchors.fill: parent; cornerRadius: filterChip.cornerRadius
+                                visible: !root.modernDrawer && _visualPalette.glassMode
+                                tintColor: _visualPalette.surfaceContainerLow
+                            }
+                        }
+                        Text {
+                            id: filterLabel
+                            anchors.centerIn: parent
+                            text: filterChip.modelData.label
+                            color: filterSelection.covers(filterChip)
+                                ? (root.modernDrawer ? _visualPalette.primaryText : _visualPalette.primary) : _visualPalette.textSecondary
+                            font.weight: root.modernDrawer && root.kindFilter === filterChip.filterValue ? Font.DemiBold : Font.Normal
+                            font.pixelSize: Theme.fontCaption
+                        }
+                        MouseArea {
+                            id: filterMouse
+                            hoverEnabled: root.modernDrawer
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                filterStrip.pointerSelecting = true
+                                root.kindFilter = filterChip.filterValue
+                                filterStrip.pointerSelecting = false
+                            }
+                        }
                     }
                 }
             }
