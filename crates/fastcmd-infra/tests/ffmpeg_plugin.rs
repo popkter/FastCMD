@@ -112,7 +112,7 @@ fn invalid_or_cancelled_updates_leave_the_active_installation_intact() -> Result
     let service = PluginService::new(paths.clone());
     let active = service.install(KIND, &package, &archive)?;
     let executable = service.executable(KIND)?;
-    for omitted in ["ffmpeg", "ffprobe", "LICENSE"] {
+    for omitted in ["ffmpeg", "ffprobe", "LICENSE", "README.txt"] {
         let incomplete = fixture(&archive, Some(omitted))?;
         assert!(service.install(KIND, &incomplete, &archive).is_err());
         assert_eq!(service.record(KIND)?, Some(active.clone()));
@@ -150,6 +150,65 @@ fn recovery_without_a_seed_does_not_install_ffmpeg() -> Result<(), Box<dyn Error
     Ok(())
 }
 
+#[test]
+fn corrupt_records_are_backed_up_without_removing_runtimes_and_can_be_reinstalled(
+) -> Result<(), Box<dyn Error>> {
+    for corrupt in [
+        "{broken json",
+        r#"{"removed":false,"directory":"../outside"}"#,
+    ] {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path().join("data"));
+        let archive = temp.path().join("ffmpeg.zip");
+        let package = fixture(&archive, None)?;
+        let service = PluginService::new(paths.clone());
+        service.install(KIND, &package, &archive)?;
+        let original = service.executable(KIND)?;
+        let record_path = paths.plugins_dir().join("ffmpeg/installed.json");
+        fs::write(&record_path, corrupt)?;
+
+        service.recover()?;
+        assert!(!record_path.exists());
+        assert!(
+            original.is_file(),
+            "recovery must preserve unknown runtimes"
+        );
+        assert!(service.record(KIND)?.is_none());
+        assert!(MediaRuntimeResolver::managed(paths.clone())
+            .resolve()
+            .is_err());
+        let backups = fs::read_dir(paths.backups_dir())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(backups.len(), 1);
+        assert!(backups[0]
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".corrupt"));
+        assert_eq!(fs::read_to_string(backups[0].path())?, corrupt);
+
+        let repaired = service.install(KIND, &package, &archive)?;
+        assert_eq!(service.record(KIND)?, Some(repaired));
+        assert!(MediaRuntimeResolver::managed(paths)
+            .resolve()?
+            .ffprobe
+            .is_file());
+    }
+    Ok(())
+}
+
+#[test]
+fn unavailable_backup_storage_does_not_block_recovery_or_delete_the_record(
+) -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let paths = AppPaths::new(temp.path().join("data"));
+    let record_path = paths.plugins_dir().join("ffmpeg/installed.json");
+    fs::create_dir_all(record_path.parent().ok_or("missing plugin root")?)?;
+    fs::write(&record_path, b"{broken json")?;
+    fs::write(paths.backups_dir(), b"not a directory")?;
+    PluginService::new(paths).recover()?;
+    assert_eq!(fs::read(record_path)?, b"{broken json");
+    Ok(())
+}
+
 fn stage_seed(
     paths: &AppPaths,
     package: &PluginPackage,
@@ -158,11 +217,11 @@ fn stage_seed(
     let seed = paths.plugins_dir().join("ffmpeg/seed");
     fs::create_dir_all(seed.join("runtime/bin"))?;
     fs::write(seed.join("package.json"), serde_json::to_vec(package)?)?;
-    for name in ["ffmpeg", "ffprobe", "LICENSE"] {
+    for name in ["ffmpeg", "ffprobe", "LICENSE", "README.txt"] {
         if omitted == Some(name) {
             continue;
         }
-        let relative = if name == "LICENSE" {
+        let relative = if matches!(name, "LICENSE" | "README.txt") {
             name.to_owned()
         } else {
             format!("bin/{name}{}", env::consts::EXE_SUFFIX)
@@ -175,7 +234,7 @@ fn stage_seed(
 #[test]
 fn incomplete_seeds_remain_retryable_and_uninstall_markers_prevent_reactivation(
 ) -> Result<(), Box<dyn Error>> {
-    for omitted in ["ffmpeg", "ffprobe", "LICENSE"] {
+    for omitted in ["ffmpeg", "ffprobe", "LICENSE", "README.txt"] {
         let temp = tempfile::tempdir()?;
         let paths = AppPaths::new(temp.path().join("data"));
         let service = PluginService::new(paths.clone());

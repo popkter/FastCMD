@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
 #include <QProcess>
 #include <QQuickImageProvider>
@@ -386,6 +387,80 @@ void settingsAndPlugins() {
     CHECK(report.value("missing").toStringList() == QStringList{missing});
     plugins.shutdown();
 }
+void videoMissingPlugin() {
+    Workspace w(QStringLiteral(FASTCMD_TEST_RESOURCES), true);
+    const auto history = w.directory.filePath("history.mp4");
+    const auto dropped = w.directory.filePath("dropped.mp4");
+    for (const auto &path : {history, dropped}) {
+        QFile file(path);
+        CHECK(file.open(QIODevice::WriteOnly));
+        CHECK(file.write("video fixture") > 0);
+    }
+    w.call("video_add_files", {{"files", QJsonArray{history}}});
+    w.bridge.shutdown();
+    QCoreApplication::processEvents();
+    QString startupError;
+    CHECK_INFO(w.bridge.initialize(w.resourceDirectory, w.directory.path(), &startupError), startupError);
+    PluginController plugins(&w.bridge);
+    VideoPreviewController controller(&w.bridge, &plugins);
+    WAIT(controller.playlist().size() == 1);
+    CHECK(!controller.mediaAvailable() && !controller.mediaRepairable());
+    CHECK(!controller.loaded() && !controller.busy() && controller.message().isEmpty());
+    CHECK(controller.fileName() == "history.mp4");
+    CHECK(!controller.cancelMediaInstall());
+    CHECK(controller.mediaPluginVersion() == "FFmpeg " + w.call("plugin_latest_package", {{"kind", "ffmpeg"}}).toObject().value("version").toString());
+    CHECK(QDir::cleanPath(controller.mediaPluginDirectory()) == QDir::cleanPath(w.directory.filePath("plugins/ffmpeg")));
+    controller.setPreviewActive(true);
+    CHECK(controller.message().isEmpty());
+
+    QList<QStringList> prompts;
+    QObject::connect(&controller, &VideoPreviewController::mediaInstallPromptRequested, &controller,
+        [&](const QStringList &files) { prompts.append(files); });
+    const auto playlistBeforeDrop = controller.playlist();
+    controller.openDroppedFiles({QUrl::fromLocalFile(dropped).toString(), dropped, "https://example.com/video.mp4"});
+    CHECK(prompts.size() == 1 && prompts.first() == QStringList{dropped});
+    CHECK(controller.playlist() == playlistBeforeDrop && controller.message().isEmpty());
+    controller.openDroppedFiles({w.directory.filePath("missing.mp4")});
+    CHECK(prompts.size() == 1);
+    controller.chooseFiles(); // Missing media must never open a native file picker.
+    CHECK(prompts.size() == 2 && prompts.last().isEmpty());
+
+    w.bridge.appEventReceived("plugin_state_changed", QJsonObject{
+        {"plugin", "ffmpeg"}, {"status", "downloading:37"}, {"busy", true}});
+    CHECK(controller.mediaInstalling() && controller.mediaInstallProgress() == 37);
+    const auto installStatus = controller.mediaInstallStatus();
+    plugins.refresh();
+    CHECK(controller.mediaInstalling() && controller.mediaInstallProgress() == 37);
+    CHECK(controller.mediaInstallStatus() == installStatus);
+    int pluginRefreshes = 0;
+    QObject::connect(&plugins, &PluginController::changed, &controller, [&] { ++pluginRefreshes; });
+    controller.probe();
+    CHECK(pluginRefreshes == 0 && controller.mediaInstallProgress() == 37);
+    CHECK(controller.message() == QStringLiteral("正在安装视频插件，安装完成后将自动打开视频。"));
+    controller.chooseFiles();
+    CHECK(prompts.size() == 2);
+    CHECK(controller.cancelMediaInstall());
+    w.bridge.appEventReceived("plugin_state_changed", QJsonObject{
+        {"plugin", "ffmpeg"}, {"status", "cancelled"}, {"busy", false}});
+    WAIT(!controller.mediaInstalling());
+    controller.selectVideo(0);
+    CHECK(!controller.message().isEmpty());
+    CHECK(!controller.message().contains("invalid data:") && !controller.message().contains("resource busy:"));
+
+    int completions = 0;
+    bool completedSuccessfully = true;
+    QString completionMessage;
+    QObject::connect(&controller, &VideoPreviewController::mediaInstallFinished, &controller,
+        [&](bool success, const QString &message) {
+            ++completions; completedSuccessfully = success; completionMessage = message;
+        });
+    plugins.completed("python", false, "ignored");
+    CHECK(completions == 0);
+    plugins.completed("ffmpeg", false, QStringLiteral("invalid request: resource busy: resource is busy: invalid value: 安装失败"));
+    CHECK(completions == 1 && !completedSuccessfully && completionMessage == QStringLiteral("安装失败"));
+    controller.shutdown();
+    plugins.shutdown();
+}
 void verifyVideo(const QString &resources, bool packaged, const QString &archive, const QString &seedRoot = {}) {
     const bool bundled = !seedRoot.isEmpty();
     Workspace w(resources, !packaged, seedRoot);
@@ -616,16 +691,42 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     CHECK(!controller.mediaAvailable() && !w.bridge.invoke("get_media_runtime").ok);
     controller.cancelMediaInstall();
     CHECK(w.call("plugin_cancel_install", {{"kind", "ffmpeg"}}) == false);
-    w.call("install_plugin", installArgs);
-    plugins.refresh();
+    {
+        bool sawExtraction = false, installEventsDelivered = false;
+        QObject installEventContext;
+        QObject::connect(&w.bridge, &RustBridge::appEventReceived, &installEventContext,
+            [&](const QString &type, const QJsonValue &payload) {
+                const auto event = payload.toObject();
+                if (type != "plugin_state_changed" || event.value("plugin").toString() != "ffmpeg") return;
+                const auto status = event.value("status").toString();
+                if (status == "extracting" && event.value("busy").toBool()) sawExtraction = true;
+                if (sawExtraction && status == "complete" && !event.value("busy").toBool())
+                    installEventsDelivered = true;
+            });
+        w.call("install_plugin", installArgs);
+        plugins.refresh();
+        controller.addFiles({input});
+        WAIT(controller.loaded() && !controller.busy());
+        // Wait for this install's final Rust event, then drain the zero-delay
+        // refresh it queued. A previous uninstall's complete is not this barrier.
+        WAIT(installEventsDelivered);
+        QCoreApplication::sendPostedEvents(&plugins, QEvent::MetaCall);
+        CHECK(controller.loaded() && controller.mediaAvailable() && !controller.mediaInstalling());
+    }
     const auto installedProbe = w.call("get_media_runtime").toObject().value("ffprobe").toString();
     CHECK(QFile::remove(installedProbe));
-    plugins.refresh();
-    CHECK(!controller.mediaAvailable());
+    // An already loaded video must detect external damage on the next failed
+    // media job, without requiring a Settings refresh or restarting the app.
+    controller.requestPreview(1.234);
+    WAIT(!controller.mediaAvailable());
+    CHECK(!controller.loaded() && controller.mediaRepairable());
+    CHECK(!controller.message().isEmpty() && !controller.message().contains("invalid data:"));
     CHECK(row(plugins.plugins(), "id", "ffmpeg").value("recorded").toBool());
     w.call("install_plugin", installArgs); // Repair the recorded but incomplete pair.
     plugins.refresh();
     CHECK(controller.mediaAvailable() && QFileInfo(w.call("get_media_runtime").toObject().value("ffprobe").toString()).isFile());
+    WAIT(controller.loaded() && !controller.busy());
+    controller.clearPlaylist();
     w.call("uninstall_plugin", {{"kind", "ffmpeg"}});
     plugins.refresh();
     CHECK(!controller.mediaAvailable());
@@ -768,7 +869,7 @@ int main(int argc, char **argv) {
     int failures = 0;
     for (const auto &[name, test] : QList<QPair<const char *, void(*)()>>{
         {"terminal", terminal}, {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
-        {"video", video}, {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
+        {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
         try { test(); std::fprintf(stderr, "PASS %s\n", name); }
         catch (const std::exception &error) { std::fprintf(stderr, "FAIL %s: %s\n", name, error.what()); ++failures; }
     }

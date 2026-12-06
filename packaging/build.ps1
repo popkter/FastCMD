@@ -268,6 +268,29 @@ try {
     if ($editions -contains "Bundled") {
         Prepare-PluginSeeds
         Assert-BundledPluginBuildSeeds -Directory $seeds
+        if (-not $SkipTests) {
+            $bundledSmoke = Join-Path $build "bundled-seed-smoke"
+            Reset-Directory $bundledSmoke
+            try {
+                $bundledApp = Join-Path $bundledSmoke "app"
+                $seedRoot = Join-Path $bundledSmoke "seed-root"
+                Copy-Tree $stage $bundledApp
+                Write-Json (Join-Path $bundledApp "edition.json") @{ edition = "Bundled" }
+                foreach ($kind in @("python", "android", "powershell", "ffmpeg")) {
+                    $folder = if ($kind -eq "android") { "scrcpy" } else { $kind }
+                    $seed = Join-Path $seedRoot "$kind\seed"
+                    Copy-Tree (Join-Path $seeds $folder) (Join-Path $seed "runtime")
+                    Copy-Item -LiteralPath (Join-Path $seeds "$kind-package.json") -Destination (Join-Path $seed "package.json")
+                }
+                & "$PSScriptRoot\test-media.ps1" -AppDir $bundledApp `
+                    -TestExecutable (Join-Path $qtBuild "controller_parity_test.exe") -PluginSeedDirectory $seedRoot
+            }
+            finally {
+                # Reset validates the workspace boundary and rejects redirected paths.
+                Reset-Directory $bundledSmoke
+                Remove-Item -LiteralPath $bundledSmoke -Force
+            }
+        }
     }
     if (-not $SkipInstaller) {
         New-Item -ItemType Directory -Path $build -Force | Out-Null

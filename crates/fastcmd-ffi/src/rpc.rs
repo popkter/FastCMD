@@ -267,6 +267,24 @@ pub(super) async fn dispatch(
             .await
         }
         "update_cancel_download" => value(c.updater.cancel_download()),
+        "update_get_pending" => {
+            let service = c.updater.clone();
+            blocking(move || {
+                service
+                    .pending_update(env!("CARGO_PKG_VERSION"))
+                    .map(|pending| {
+                        pending.map(|mut info| {
+                            info.path = strip_verbatim_prefix(info.path);
+                            info
+                        })
+                    })
+            })
+            .await
+        }
+        "update_clear_pending" => {
+            c.updater.clear()?;
+            Ok(Value::Null)
+        }
         "update_install_and_restart" => {
             let service = c.updater.clone();
             blocking(move || service.install_and_restart()).await
@@ -274,6 +292,8 @@ pub(super) async fn dispatch(
         "get_app_info" => Ok(json!({
             "product_name": "FastCmd",
             "version": env!("CARGO_PKG_VERSION"),
+            "edition": c.updater.current_edition().map(|edition| edition.as_str()).unwrap_or("development"),
+            "repo_url": fastcmd_infra::updating::app_updater::RELEASES_PAGE_URL.trim_end_matches("/releases"),
             "data_dir": c.paths.data_dir(),
             "resources_dir": handle.resources_dir,
             "scripts_dir": c.paths.scripts_dir(),
@@ -282,10 +302,11 @@ pub(super) async fn dispatch(
 
         // Terminal groups and PTY sessions.
         "terminal_list_tabs" => value(c.terminal.groups()),
-        "terminal_create_group" => value(
-            c.terminal
-                .create_group(a.take("title")?, a.take("color")?)?,
-        ),
+        "terminal_create_group" => value(c.terminal.create_group_with_persistence(
+            a.take("title")?,
+            a.take("color")?,
+            a.optional("persistent")?.unwrap_or(true),
+        )?),
         "terminal_update_group" => value(c.terminal.update_group(
             &a.take::<String>("group_id")?,
             a.take("title")?,
@@ -441,12 +462,24 @@ fn list_plugins(c: &ApplicationContainer) -> AppResult<Value> {
     let config = c.config_repo.load()?;
     let mut plugins = Vec::new();
     for (kind, executable) in [
-        (PluginKind::Python, Executable::Python),
-        (PluginKind::Android, Executable::Adb),
-        (PluginKind::Powershell, Executable::Powershell),
+        (PluginKind::Python, Some(Executable::Python)),
+        (PluginKind::Android, Some(Executable::Adb)),
+        (PluginKind::Powershell, Some(Executable::Powershell)),
+        (PluginKind::Ffmpeg, None),
     ] {
-        let record = c.plugin_service.record(kind)?;
-        let resolved_path = c.runtime_env.resolve(executable, &config).ok();
+        let (record, resolved_path) = match c.plugin_service.record(kind) {
+            Ok(record) => {
+                let resolved_path = match executable {
+                    Some(executable) => c.runtime_env.resolve(executable, &config).ok(),
+                    None => c.media_runtime.resolve().ok().map(|runtime| runtime.ffmpeg),
+                };
+                (record, resolved_path)
+            }
+            Err(error) => {
+                tracing::warn!(?kind, %error, "could not read plugin installation record");
+                (None, None)
+            }
+        };
         plugins.push(json!({
             "kind": kind,
             "record": record,
@@ -454,13 +487,6 @@ fn list_plugins(c: &ApplicationContainer) -> AppResult<Value> {
             "resolved_path": resolved_path,
         }));
     }
-    let resolved_path = c.media_runtime.resolve().ok().map(|runtime| runtime.ffmpeg);
-    plugins.push(json!({
-        "kind": PluginKind::Ffmpeg,
-        "record": c.plugin_service.record(PluginKind::Ffmpeg)?,
-        "available": resolved_path.is_some(),
-        "resolved_path": resolved_path,
-    }));
     value(plugins)
 }
 

@@ -21,6 +21,8 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 - **`src/controllers/update_controller.h`** -> `class UpdateController : public QObject`
   - Constructor: `explicit UpdateController(RustBridge *bridge, QObject *parent = nullptr);`
   - Public method: `Q_INVOKABLE void shutdown();`
+  - Read-only QML properties: `currentEdition`, `currentEditionLabel`, `releaseAssetName`, `releaseEditionLabel`; `releaseName` displays the release title and `releaseNotes` contains its Markdown notes.
+  - Pending downloads are restored through `update_get_pending` with Rust SemVer, size and SHA-256 validation. Check replies own release metadata and retain a validated downloaded update when checking fails or returns the same version.
 - **`src/controllers/app_controller.h`** -> `class AppController : public QObject`
   - Constructor: `explicit AppController(RustBridge *bridge, AndroidController *androidController, ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);`
   - Public methods needed by `main.cpp` / `SystemTrayController` / `FloatingLauncherController`:
@@ -51,7 +53,7 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 - **`src/controllers/preset_controller.h`** -> `class PresetController : public QObject`
   - Constructor: `explicit PresetController(RustBridge *bridge, AndroidController *androidController, QObject *parent = nullptr);`
 - **`src/controllers/video_preview_controller.h`** -> `class VideoPreviewController : public QObject`
-  - Constructor: `explicit VideoPreviewController(RustBridge *bridge, QObject *parent = nullptr);`
+  - Constructor: `explicit VideoPreviewController(RustBridge *bridge, PluginController *plugins, QObject *parent = nullptr);`
   - Public methods needed by `main.cpp`:
     - `QQuickImageProvider *createImageProvider() const;` (registered on `QQmlApplicationEngine` as `"video"`, returning a newly allocated `QQuickImageProvider*` sharing a thread-safe frame cache `std::shared_ptr` so Qt engine owns and deletes it safely!)
     - `Q_INVOKABLE void shutdown();`

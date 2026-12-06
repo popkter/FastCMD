@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::Value;
-use tokio::process::Command;
+use tokio::{process::Command, sync::watch};
 
 use super::{MediaRuntimeLease, MediaRuntimeResolver};
 use crate::{
@@ -150,6 +150,15 @@ impl VideoEngine {
     }
 
     pub async fn probe_metadata(&self, video_path: &Path) -> Result<VideoMetadata, InfraError> {
+        let (_cancel, cancelled) = watch::channel(false);
+        self.probe_metadata_cancelable(video_path, &cancelled).await
+    }
+
+    pub async fn probe_metadata_cancelable(
+        &self,
+        video_path: &Path,
+        cancelled: &watch::Receiver<bool>,
+    ) -> Result<VideoMetadata, InfraError> {
         let runtime = self.runtime.acquire()?;
         let mut cmd = Command::new(&runtime.runtime.ffprobe);
         cmd.args([
@@ -165,7 +174,9 @@ impl VideoEngine {
             "-i",
         ])
         .arg(normalized_input(video_path)?);
-        let bytes = self.run(&mut cmd, Duration::from_secs(30)).await?;
+        let bytes = self
+            .run(&mut cmd, Duration::from_secs(30), cancelled)
+            .await?;
         let json = std::str::from_utf8(&bytes)
             .map_err(|err| InfraError::Invalid(format!("invalid ffprobe output: {err}")))?;
         parse_ffprobe_metadata(json)
@@ -178,18 +189,33 @@ impl VideoEngine {
         timestamp_secs: f64,
         max_height: Option<u32>,
     ) -> Result<Vec<u8>, InfraError> {
+        let (_cancel, cancelled) = watch::channel(false);
+        self.extract_frame_cancelable(video_path, timestamp_secs, max_height, &cancelled)
+            .await
+    }
+
+    pub async fn extract_frame_cancelable(
+        &self,
+        video_path: &Path,
+        timestamp_secs: f64,
+        max_height: Option<u32>,
+        cancelled: &watch::Receiver<bool>,
+    ) -> Result<Vec<u8>, InfraError> {
         if !timestamp_secs.is_finite() || timestamp_secs < 0.0 || max_height == Some(0) {
             return Err(InfraError::Invalid(
                 "invalid frame timestamp or height".into(),
             ));
         }
-        let metadata = self.probe_metadata(video_path).await?;
-        self.extract_frame_with_metadata(
+        let metadata = self
+            .probe_metadata_cancelable(video_path, cancelled)
+            .await?;
+        self.extract_frame_with_metadata_cancelable(
             video_path,
             timestamp_secs,
             max_height,
             metadata.duration_secs,
             metadata.fps,
+            cancelled,
         )
         .await
     }
@@ -202,6 +228,27 @@ impl VideoEngine {
         max_height: Option<u32>,
         duration: f64,
         fps: f64,
+    ) -> Result<Vec<u8>, InfraError> {
+        let (_cancel, cancelled) = watch::channel(false);
+        self.extract_frame_with_metadata_cancelable(
+            video_path,
+            timestamp_secs,
+            max_height,
+            duration,
+            fps,
+            &cancelled,
+        )
+        .await
+    }
+
+    pub async fn extract_frame_with_metadata_cancelable(
+        &self,
+        video_path: &Path,
+        timestamp_secs: f64,
+        max_height: Option<u32>,
+        duration: f64,
+        fps: f64,
+        cancelled: &watch::Receiver<bool>,
     ) -> Result<Vec<u8>, InfraError> {
         if !timestamp_secs.is_finite() || timestamp_secs < 0.0 || max_height == Some(0) {
             return Err(InfraError::Invalid(
@@ -232,7 +279,7 @@ impl VideoEngine {
         }
         let retry_distance = 0.05_f64.max(1.5 / fps.max(1.0));
         match self
-            .extract_at(video_path, "-ss", timestamp, max_height)
+            .extract_at(video_path, "-ss", timestamp, max_height, cancelled)
             .await
         {
             Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
@@ -243,7 +290,7 @@ impl VideoEngine {
         }
         let previous = (timestamp - retry_distance).max(0.0);
         if let Ok(bytes) = self
-            .extract_at(video_path, "-ss", previous, max_height)
+            .extract_at(video_path, "-ss", previous, max_height, cancelled)
             .await
         {
             if !bytes.is_empty() {
@@ -251,7 +298,7 @@ impl VideoEngine {
             }
         }
         let bytes = self
-            .extract_at(video_path, "-sseof", -0.25, max_height)
+            .extract_at(video_path, "-sseof", -0.25, max_height, cancelled)
             .await?;
         if bytes.is_empty() {
             return Err(InfraError::Invalid(format!(
@@ -267,6 +314,7 @@ impl VideoEngine {
         seek_option: &str,
         timestamp: f64,
         max_height: Option<u32>,
+        cancelled: &watch::Receiver<bool>,
     ) -> Result<Vec<u8>, InfraError> {
         let (mut cmd, _runtime) = self.ffmpeg()?;
         cmd.arg(seek_option)
@@ -295,7 +343,7 @@ impl VideoEngine {
             "image2pipe",
             "pipe:1",
         ]);
-        self.run(&mut cmd, Duration::from_secs(60)).await
+        self.run(&mut cmd, Duration::from_secs(60), cancelled).await
     }
 
     /// Keep request order, including repeated timestamps.
@@ -305,6 +353,18 @@ impl VideoEngine {
         timestamps: &[f64],
         thumb_height: u32,
     ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
+        let (_cancel, cancelled) = watch::channel(false);
+        self.generate_filmstrip_cancelable(video_path, timestamps, thumb_height, &cancelled)
+            .await
+    }
+
+    pub async fn generate_filmstrip_cancelable(
+        &self,
+        video_path: &Path,
+        timestamps: &[f64],
+        thumb_height: u32,
+        cancelled: &watch::Receiver<bool>,
+    ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
         if thumb_height == 0 {
             return Err(InfraError::Invalid(
                 "thumbnail height must be positive".into(),
@@ -313,13 +373,16 @@ impl VideoEngine {
         if timestamps.is_empty() {
             return Ok(Vec::new());
         }
-        let metadata = self.probe_metadata(video_path).await?;
-        self.generate_filmstrip_with_metadata(
+        let metadata = self
+            .probe_metadata_cancelable(video_path, cancelled)
+            .await?;
+        self.generate_filmstrip_with_metadata_cancelable(
             video_path,
             timestamps,
             thumb_height,
             metadata.duration_secs,
             metadata.fps,
+            cancelled,
         )
         .await
     }
@@ -333,38 +396,61 @@ impl VideoEngine {
         duration: f64,
         fps: f64,
     ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
+        let (_cancel, cancelled) = watch::channel(false);
+        self.generate_filmstrip_with_metadata_cancelable(
+            video_path,
+            timestamps,
+            thumb_height,
+            duration,
+            fps,
+            &cancelled,
+        )
+        .await
+    }
+
+    pub async fn generate_filmstrip_with_metadata_cancelable(
+        &self,
+        video_path: &Path,
+        timestamps: &[f64],
+        thumb_height: u32,
+        duration: f64,
+        fps: f64,
+        cancelled: &watch::Receiver<bool>,
+    ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
         if thumb_height == 0 {
             return Err(InfraError::Invalid(
                 "thumbnail height must be positive".into(),
             ));
         }
-        // Borrow the engine directly so cancelling the request also drops all
-        // active decoders. Retain indices to restore order after extraction.
+        // Every decoder observes cancellation and reaps its process. Await all
+        // four even when one fails before releasing the caller's media lease.
         let extract = |offset| async move {
             let mut frames = Vec::new();
             for (index, &timestamp) in timestamps.iter().enumerate().skip(offset).step_by(4) {
                 let png = self
-                    .extract_frame_with_metadata(
+                    .extract_frame_with_metadata_cancelable(
                         video_path,
                         timestamp,
                         Some(thumb_height),
                         duration,
                         fps,
+                        cancelled,
                     )
                     .await?;
                 frames.push((index, (timestamp, png)));
             }
             Ok::<_, InfraError>(frames)
         };
-        let (mut strip, second, third, fourth) = tokio::try_join!(
+        let (first, second, third, fourth) = tokio::join!(
             Box::pin(extract(0)),
             Box::pin(extract(1)),
             Box::pin(extract(2)),
             Box::pin(extract(3)),
-        )?;
-        strip.extend(second);
-        strip.extend(third);
-        strip.extend(fourth);
+        );
+        let mut strip = first?;
+        strip.extend(second?);
+        strip.extend(third?);
+        strip.extend(fourth?);
         strip.sort_unstable_by_key(|(index, _)| *index);
         let strip = strip.into_iter().map(|(_, frame)| frame).collect();
         Ok(strip)
@@ -377,6 +463,18 @@ impl VideoEngine {
         video_path: &Path,
         output_path: &Path,
         max_height: u32,
+    ) -> Result<(), InfraError> {
+        let (_cancel, cancelled) = watch::channel(false);
+        self.build_scrub_proxy_cancelable(video_path, output_path, max_height, &cancelled)
+            .await
+    }
+
+    pub async fn build_scrub_proxy_cancelable(
+        &self,
+        video_path: &Path,
+        output_path: &Path,
+        max_height: u32,
+        cancelled: &watch::Receiver<bool>,
     ) -> Result<(), InfraError> {
         if max_height < 2 {
             return Err(InfraError::Invalid(
@@ -425,7 +523,8 @@ impl VideoEngine {
                 "-y",
             ])
             .arg(&*temp);
-        self.run(&mut cmd, Duration::from_secs(3600)).await?;
+        self.run(&mut cmd, Duration::from_secs(3600), cancelled)
+            .await?;
         if fs::metadata(&temp)?.len() == 0 {
             return Err(InfraError::Invalid("FFmpeg produced an empty proxy".into()));
         }
@@ -440,22 +539,43 @@ impl VideoEngine {
         Ok((cmd, runtime))
     }
 
-    async fn run(&self, cmd: &mut Command, limit: Duration) -> Result<Vec<u8>, InfraError> {
+    async fn run(
+        &self,
+        cmd: &mut Command,
+        limit: Duration,
+        cancelled: &watch::Receiver<bool>,
+    ) -> Result<Vec<u8>, InfraError> {
+        if *cancelled.borrow() {
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "process stopped").into(),
+            );
+        }
         let stdout = Mutex::new(Vec::new());
         let stderr = Mutex::new(Vec::new());
         let status = self
             .runner
-            .run(cmd, limit, |stream, chunk| match stream {
-                OutputStream::Stdout => stdout
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .extend_from_slice(chunk),
-                OutputStream::Stderr => {
-                    let mut log = stderr.lock().unwrap_or_else(|err| err.into_inner());
-                    let remaining = (16 * 1024usize).saturating_sub(log.len());
-                    log.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
-                }
-            })
+            .spawn(cmd)?
+            .wait_until(
+                limit,
+                |stream, chunk| match stream {
+                    OutputStream::Stdout => stdout
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .extend_from_slice(chunk),
+                    OutputStream::Stderr => {
+                        let mut log = stderr.lock().unwrap_or_else(|err| err.into_inner());
+                        let remaining = (16 * 1024usize).saturating_sub(log.len());
+                        log.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+                    }
+                },
+                async {
+                    let mut cancelled = cancelled.clone();
+                    // A dropped sender is not cancellation for compatibility callers.
+                    if cancelled.wait_for(|cancelled| *cancelled).await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                },
+            )
             .await?;
         if !status.success() {
             let log = stderr.into_inner().unwrap_or_else(|err| err.into_inner());
@@ -473,6 +593,78 @@ impl VideoEngine {
 mod tests {
     use super::*;
     use fastcmd_platform::create_platform_integration;
+
+    const CANCELLATION_FIXTURE: &str = "media::video_engine::tests::cancellation_process_fixture";
+
+    // Run only as a child of the cancellation test. Its descendant holds a real
+    // Windows file handle, so returning before the tree exits fails cleanup.
+    #[test]
+    #[ignore = "child-process fixture for cancelling_process_reaps_descendants"]
+    fn cancellation_process_fixture() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(file) = std::env::var_os("FASTCMD_MEDIA_CANCEL_FILE") else {
+            return Ok(());
+        };
+        if std::env::var_os("FASTCMD_MEDIA_CANCEL_DESCENDANT").is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe()?);
+            command.args(["--ignored", "--exact", CANCELLATION_FIXTURE]);
+            command.env("FASTCMD_MEDIA_CANCEL_DESCENDANT", "1");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            command.spawn()?.wait()?;
+        } else {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(0);
+            }
+            let _held_file = options.open(&file)?;
+            fs::write(Path::new(&file).with_extension("ready"), [])?;
+            std::thread::sleep(Duration::from_secs(10));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_process_reaps_descendants() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let held_file = dir.path().join("held.bin");
+        let engine = VideoEngine::new(
+            Arc::new(MediaRuntimeResolver::managed(
+                fastcmd_domain::AppPaths::new(dir.path()),
+            )),
+            BackgroundProcess::new(create_platform_integration().process_terminator()),
+        );
+        let mut command = Command::new(std::env::current_exe()?);
+        command.args(["--ignored", "--exact", CANCELLATION_FIXTURE]);
+        command.env("FASTCMD_MEDIA_CANCEL_FILE", &held_file);
+        let (cancel, cancelled) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            engine
+                .run(&mut command, Duration::from_secs(60), &cancelled)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !held_file.with_extension("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        #[cfg(windows)]
+        assert!(fs::remove_file(&held_file).is_err());
+        cancel.send_replace(true);
+        let result = tokio::time::timeout(Duration::from_secs(5), task).await??;
+        assert!(
+            matches!(result, Err(InfraError::Io(ref error)) if error.kind() == std::io::ErrorKind::Interrupted),
+            "{result:?}"
+        );
+        fs::remove_file(held_file)?;
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]
@@ -524,7 +716,10 @@ mod tests {
                 "3",
             ])
             .arg(&video);
-        engine.run(&mut command, Duration::from_secs(30)).await?;
+        let (_cancel, cancelled) = watch::channel(false);
+        engine
+            .run(&mut command, Duration::from_secs(30), &cancelled)
+            .await?;
         let last = engine.extract_frame(&video, 2.958333, None).await?;
         for time in [0.0, 1.5, 2.958333, 2.9791666667, 3.0] {
             let png = engine.extract_frame(&video, time, None).await?;
@@ -533,7 +728,9 @@ mod tests {
                 assert_eq!(png, last, "final frame at {time}");
             }
         }
-        let fallback = engine.extract_at(&video, "-sseof", -0.25, None).await?;
+        let fallback = engine
+            .extract_at(&video, "-sseof", -0.25, None, &cancelled)
+            .await?;
         assert_eq!(fallback, last, "fallback returns the final frame");
         let timestamps = [3.0, 0.0, 1.5, 0.0, 2.0, 3.0];
         let strip = engine.generate_filmstrip(&video, &timestamps, 24).await?;

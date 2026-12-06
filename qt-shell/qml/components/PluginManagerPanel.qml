@@ -78,7 +78,8 @@ ColumnLayout {
                 Text {
                     Layout.fillWidth: true
                     visible: modelData.id === "ffmpeg"
-                    text: "视频播放、音频和逐帧预览。按需下载；更新或卸载前请关闭视频并清空播放列表。"
+                    objectName: "ffmpegPluginDescription"
+                    text: "仅用于视频预览（播放、音频和逐帧定位）。按需下载；更新或卸载前请关闭视频并清空播放列表。"
                     color: _visualPalette.textSecondary
                     font.pixelSize: Theme.fontCaption
                     wrapMode: Text.Wrap
@@ -126,7 +127,8 @@ ColumnLayout {
                     }
                     PluginAction {
                         implicitWidth: 88
-                        visible: modelData.managed
+                        objectName: "checkPluginUpdate_" + modelData.id
+                        visible: modelData.managed && modelData.id !== "ffmpeg"
                         enabled: !modelData.busy; tonal: true
                         text: "检查更新"
                         onClicked: root.backend.operate(modelData.id, "check")
@@ -188,8 +190,12 @@ ColumnLayout {
                 destructive: true
             }
             Text {
+                objectName: "pluginUninstallDescription"
                 Layout.fillWidth: true
-                text: "卸载后相关功能将不可用。" + (confirm.pluginId === "python" ? "Python 环境及已安装依赖也会删除。" : "") + "用户脚本、配置和输出文件会保留。"
+                text: "卸载后相关功能将不可用。"
+                    + (confirm.pluginId === "python" ? "Python 环境及已安装依赖也会删除。" : "")
+                    + (confirm.pluginId === "ffmpeg" ? "视频预览与逐帧播放将不可用。" : "")
+                    + "用户脚本、配置和输出文件会保留。"
                 color: _visualPalette.textSecondary; font.pixelSize: Theme.fontBody
                 wrapMode: Text.Wrap
             }

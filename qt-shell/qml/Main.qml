@@ -72,6 +72,7 @@ ApplicationWindow {
                  width - primaryNavWidth - minimumContentWidth))
     property bool developerSelected: false
     readonly property var videoBackend: typeof videoPreviewController !== "undefined" ? videoPreviewController : null
+    property var pendingDroppedVideos: []
     readonly property bool videoSelected: !settingsSelected && !developerSelected
         && appController.section === "preset" && !!appController.selectedTool.executor
         && appController.selectedTool.executor.command === "video_preview"
@@ -81,6 +82,11 @@ ApplicationWindow {
         controller: window.videoBackend
         hitTestRoot: window.contentItem
         onVideoDropped: urls => {
+            if (window.videoBackend && window.videoBackend.mediaAvailable === false) {
+                window.pendingDroppedVideos = urls
+                ffmpegPluginDialog.open()
+                return
+            }
             window.hideScrcpyWindow()
             window.openPresetFunctionsPage()
             appController.selectTool("preset.video_preview")
@@ -112,6 +118,7 @@ ApplicationWindow {
         titleBar.systemMenuVisible || executionCapacityDialog.visible
         || customScriptImportDialog.visible
         || powershellPluginDialog.visible
+        || ffmpegPluginDialog.visible
         || (updateDialogLoader.item && updateDialogLoader.item.visible)
         || (commandEditorDialogLoader.item && commandEditorDialogLoader.item.visible)
         || (deleteCommandDialogLoader.item && deleteCommandDialogLoader.item.visible)
@@ -373,6 +380,28 @@ ApplicationWindow {
             window.preparePythonDoctorDialog(function (dialog) {
                 dialog.installStatus = message
             })
+        }
+    }
+
+    Connections {
+        target: window.videoBackend
+        function onMediaInstallPromptRequested(pendingUrls) {
+            if (pendingUrls.length > 0)
+                window.pendingDroppedVideos = pendingUrls
+            ffmpegPluginDialog.open()
+        }
+        function onMediaInstallFinished(success, message) {
+            if (!success)
+                return
+            ffmpegPluginDialog.close()
+            if (window.pendingDroppedVideos.length > 0) {
+                const urls = window.pendingDroppedVideos
+                window.pendingDroppedVideos = []
+                window.hideScrcpyWindow()
+                window.openPresetFunctionsPage()
+                appController.selectTool("preset.video_preview")
+                window.videoBackend.openDroppedFiles(urls)
+            }
         }
     }
 
@@ -739,6 +768,17 @@ ApplicationWindow {
         onClosed: {
             if (!developerConsoleController.pluginInstalled)
                 window.terminalEnablePending = false
+        }
+    }
+
+    FfmpegPluginDialog {
+        id: ffmpegPluginDialog
+        objectName: "ffmpegPluginDialog"
+        controller: window.videoBackend
+        parentWindow: window
+        onClosed: {
+            if (!window.videoBackend || !window.videoBackend.mediaAvailable)
+                window.pendingDroppedVideos = []
         }
     }
 

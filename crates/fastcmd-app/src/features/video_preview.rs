@@ -69,14 +69,20 @@ impl FilmstripService {
         height: u32,
         duration: Option<f64>,
         fps: f64,
+        cancelled: &watch::Receiver<bool>,
     ) -> AppResult<Vec<(f64, Vec<u8>)>> {
         if let Some(duration) = duration {
             Ok(self
                 .engine
-                .generate_filmstrip_with_metadata(path, times, height, duration, fps)
+                .generate_filmstrip_with_metadata_cancelable(
+                    path, times, height, duration, fps, cancelled,
+                )
                 .await?)
         } else {
-            Ok(self.engine.generate_filmstrip(path, times, height).await?)
+            Ok(self
+                .engine
+                .generate_filmstrip_cancelable(path, times, height, cancelled)
+                .await?)
         }
     }
 }
@@ -141,6 +147,7 @@ pub struct VideoPreviewService {
     events: EventSender,
     cache_dir: PathBuf,
     shutdown: watch::Sender<bool>,
+    selection_revision: watch::Sender<u64>,
     jobs: RwLock<()>,
     media_runtime: Option<Arc<MediaRuntimeService>>,
 }
@@ -164,6 +171,7 @@ impl VideoPreviewService {
         }
         state.store.data.selected = state.store.data.selected.take().map(strip_verbatim_prefix);
         state.sync_selection();
+        let selection_revision = watch::channel(state.revision).0;
         let engine = Arc::new(engine);
         Ok(Self {
             filmstrip: FilmstripService {
@@ -176,6 +184,7 @@ impl VideoPreviewService {
             events,
             cache_dir: paths.video_cache_dir().join(Uuid::new_v4().to_string()),
             shutdown: watch::channel(false).0,
+            selection_revision,
             jobs: RwLock::new(()),
             media_runtime: None,
         })
@@ -193,6 +202,7 @@ impl VideoPreviewService {
         let v = f(&mut s)?;
         if old != s.store.data.selected {
             s.sync_selection();
+            self.selection_revision.send_replace(s.revision);
             self.cache.clear();
         }
         let _ = self.events.send(AppEvent::VideoStateChanged);
@@ -312,23 +322,52 @@ impl VideoPreviewService {
         let s = self.state.lock();
         Ok((s.revision, s.store.selected()?.into()))
     }
-    async fn work<T>(&self, job: impl Future<Output = AppResult<T>>) -> AppResult<T> {
+    async fn work<T, F>(
+        &self,
+        expected_revision: u64,
+        job: impl FnOnce(watch::Receiver<bool>) -> F,
+    ) -> AppResult<T>
+    where
+        F: Future<Output = AppResult<T>>,
+    {
         let _job = self.jobs.read().await;
         let mut stop = self.shutdown.subscribe();
+        let mut selection = self.selection_revision.subscribe();
         if *stop.borrow() {
             return Err(AppError::Closed);
+        }
+        if *selection.borrow() != expected_revision {
+            return Err(AppError::Invalid("stale selection".into()));
         }
         let _runtime = self
             .media_runtime
             .as_ref()
             .map(|r| r.begin_job())
             .transpose()?;
-        tokio::select! {biased;_ = stop.changed()=>Err(AppError::Closed),result=job=>result}
+        let (cancel, cancelled) = watch::channel(false);
+        let job = job(cancelled);
+        tokio::pin!(job);
+        let error = tokio::select! {
+            biased;
+            _ = stop.wait_for(|closed| *closed) => AppError::Closed,
+            _ = selection.wait_for(|revision| *revision != expected_revision) => {
+                AppError::Invalid("stale selection".into())
+            }
+            result = &mut job => return result,
+        };
+        // Do not drop a running future: its processes must terminate and be
+        // reaped before the MediaJob and cross-process usage leases are released.
+        cancel.send_replace(true);
+        let _ = job.await;
+        Err(error)
     }
     pub async fn probe(&self) -> AppResult<VideoMetadata> {
         let (rev, path) = self.selection()?;
-        self.work(async {
-            let m = self.engine.probe_metadata(&path).await?;
+        self.work(rev, |cancelled| async move {
+            let m = self
+                .engine
+                .probe_metadata_cancelable(&path, &cancelled)
+                .await?;
             self.edit(|s| {
                 check_revision(rev, s.revision)?;
                 s.playback.duration = Some(m.duration_secs);
@@ -359,7 +398,7 @@ impl VideoPreviewService {
                 s.playback.fps,
             )
         };
-        self.work(async {
+        self.work(rev, |cancelled| async move {
             // Coalesce queued pointer movements before spawning another decoder.
             let _worker = worker.lock().await;
             let path = {
@@ -374,10 +413,14 @@ impl VideoPreviewService {
             };
             let bytes = if let Some(duration) = duration {
                 self.engine
-                    .extract_frame_with_metadata(&path, time, height, duration, fps)
+                    .extract_frame_with_metadata_cancelable(
+                        &path, time, height, duration, fps, &cancelled,
+                    )
                     .await?
             } else {
-                self.engine.extract_frame(&path, time, height).await?
+                self.engine
+                    .extract_frame_cancelable(&path, time, height, &cancelled)
+                    .await?
             };
             let dimension = |start: usize| -> AppResult<u32> {
                 let raw = bytes
@@ -407,7 +450,7 @@ impl VideoPreviewService {
     }
     pub async fn filmstrip(&self, times: &[f64], height: u32) -> AppResult<Vec<(f64, Vec<u8>)>> {
         let (rev, path) = self.selection()?;
-        self.work(async {
+        self.work(rev, |cancelled| async move {
             let _worker = self.filmstrip.worker.lock().await;
             let (path, duration, fps) = {
                 let s = self.state.lock();
@@ -424,7 +467,7 @@ impl VideoPreviewService {
             };
             let strip = self
                 .filmstrip
-                .generate(&path, times, height, duration, fps)
+                .generate(&path, times, height, duration, fps, &cancelled)
                 .await?;
             check_revision(rev, self.state.lock().revision)?;
             Ok(strip)
@@ -438,11 +481,13 @@ impl VideoPreviewService {
             (s.scrub.encode.clone(), s.scrub.decode.clone())
         };
         let dest = self.cache_dir.join(format!("{}.mp4", Uuid::new_v4()));
-        self.work(async {
+        self.work(rev, |cancelled| async move {
             let _worker = worker.lock().await;
             check_revision(rev, self.state.lock().revision)?;
             fs::create_dir_all(&self.cache_dir)?;
-            self.engine.build_scrub_proxy(&path, &dest, height).await?;
+            self.engine
+                .build_scrub_proxy_cancelable(&path, &dest, height, &cancelled)
+                .await?;
             // Keep the previous proxy alive while a filmstrip uses it.
             let _filmstrip = self.filmstrip.worker.lock().await;
             let _decoder = decoder.lock().await;
@@ -490,9 +535,13 @@ fn check_revision(expected: u64, actual: u64) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ResourceOccupationCoordinator;
+    use fastcmd_domain::PluginKind;
+    use fastcmd_infra::media::MediaRuntimeResolver;
     use fastcmd_infra::runtime::background_process::BackgroundProcess;
     use fastcmd_platform::create_platform_integration;
-    use tokio::sync::broadcast;
+    use std::time::Duration;
+    use tokio::sync::{broadcast, oneshot};
 
     fn service(paths: &AppPaths, events: EventSender) -> AppResult<VideoPreviewService> {
         VideoPreviewService::new(
@@ -519,6 +568,152 @@ mod tests {
         let restored = service(&paths, events)?;
         restored.add(&[input])?;
         assert_eq!(restored.playlist().playlist.len(), 1);
+        Ok(())
+    }
+
+    enum CancelWork {
+        Clear,
+        Switch,
+        Shutdown,
+    }
+
+    async fn cancellation_drains_before_releasing_media(
+        action: CancelWork,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path().join("data"));
+        let binaries = dir.path().join("runtime");
+        fs::create_dir_all(&binaries)?;
+        for stem in ["ffmpeg", "ffprobe"] {
+            fs::write(
+                binaries.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX)),
+                b"fixture",
+            )?;
+        }
+        let resolver = Arc::new(MediaRuntimeResolver::with_search_paths(
+            paths.clone(),
+            vec![binaries],
+        ));
+        let occupation = Arc::new(ResourceOccupationCoordinator::default());
+        let media = Arc::new(MediaRuntimeService::new(
+            resolver.clone(),
+            Arc::downgrade(&occupation),
+        ));
+        occupation.register(media.clone());
+        let (events, _) = broadcast::channel(16);
+        let video = Arc::new(
+            VideoPreviewService::new(
+                &paths,
+                VideoEngine::new(
+                    resolver,
+                    BackgroundProcess::new(create_platform_integration().process_terminator()),
+                ),
+                events,
+            )?
+            .with_media_runtime(media),
+        );
+        let first = dir.path().join("first.mp4");
+        let second = dir.path().join("second.mp4");
+        fs::write(&first, [])?;
+        fs::write(&second, [])?;
+        video.add(&[first, second])?;
+        let (revision, _) = video.selection()?;
+        let (started, start) = oneshot::channel();
+        let (draining, drain) = oneshot::channel();
+        let (reaped, reap) = oneshot::channel();
+        let worker = video.clone();
+        let job = tokio::spawn(async move {
+            worker
+                .work(revision, |mut cancelled| async move {
+                    let _ = started.send(());
+                    cancelled
+                        .wait_for(|cancelled| *cancelled)
+                        .await
+                        .map_err(|_| AppError::Closed)?;
+                    let _ = draining.send(());
+                    // Model process-tree cleanup completing after cancellation.
+                    // The plugin must stay occupied until this finishes.
+                    reap.await.map_err(|_| AppError::Closed)?;
+                    Ok(())
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), start).await??;
+        assert!(occupation.try_begin_mutation(PluginKind::Ffmpeg).is_err());
+        let closing = match action {
+            CancelWork::Clear => {
+                video.clear()?;
+                None
+            }
+            CancelWork::Switch => {
+                video.select(1)?;
+                None
+            }
+            CancelWork::Shutdown => {
+                let video = video.clone();
+                Some(tokio::spawn(async move { video.shutdown().await }))
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), drain).await??;
+        assert!(occupation.try_begin_mutation(PluginKind::Ffmpeg).is_err());
+        reaped
+            .send(())
+            .map_err(|_| "worker stopped before reaping")?;
+        let result = tokio::time::timeout(Duration::from_secs(2), job).await??;
+        if let Some(closing) = closing {
+            assert!(matches!(result, Err(AppError::Closed)));
+            tokio::time::timeout(Duration::from_secs(2), closing).await??;
+        } else {
+            assert!(
+                matches!(result, Err(AppError::Invalid(ref message)) if message == "stale selection")
+            );
+        }
+        // No polling or grace period after completion: the lease is already gone.
+        let _mutation = occupation.try_begin_mutation(PluginKind::Ffmpeg)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clear_cancels_work_and_releases_media_after_reaping(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        cancellation_drains_before_releasing_media(CancelWork::Clear).await
+    }
+
+    #[tokio::test]
+    async fn switching_selection_cancels_work_and_releases_media_after_reaping(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        cancellation_drains_before_releasing_media(CancelWork::Switch).await
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_work_and_releases_media_after_reaping(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        cancellation_drains_before_releasing_media(CancelWork::Shutdown).await
+    }
+
+    #[tokio::test]
+    async fn stale_selection_does_not_start_queued_work() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path());
+        let input = dir.path().join("source.mp4");
+        fs::write(&input, [])?;
+        let (events, _) = broadcast::channel(16);
+        let video = service(&paths, events)?;
+        video.add(&[input])?;
+        let (revision, _) = video.selection()?;
+        video.clear()?;
+        let mut started = false;
+        let result = video
+            .work(revision, |_| {
+                started = true;
+                async { Ok(()) }
+            })
+            .await;
+        assert!(!started);
+        assert!(
+            matches!(result, Err(AppError::Invalid(ref message)) if message == "stale selection")
+        );
         Ok(())
     }
 

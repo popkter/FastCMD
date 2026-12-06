@@ -37,6 +37,12 @@ PluginController::PluginController(RustBridge *bridge,QObject *parent) : QObject
     refresh();
 }
 void PluginController::refresh() {
+    QHash<QString,QVariantMap> busyRows;
+    for (const auto &entry:m_plugins) {
+        const auto row=entry.toMap();
+        const auto id=row.value(QStringLiteral("id")).toString();
+        if (m_busy.contains(id) || m_eventBusy.contains(id)) busyRows.insert(id,row);
+    }
     const auto result=m_bridge->invoke(QStringLiteral("list_plugins"));
     if (!result.ok) return;
     const auto config=m_bridge->invoke(QStringLiteral("get_config")).object();
@@ -52,6 +58,8 @@ void PluginController::refresh() {
         const auto latestVersion=latest.value(QStringLiteral("version")).toString();
         const bool installed=item.value(QStringLiteral("available")).toBool();
         const auto provider=source.value(QStringLiteral("provider")).toString(QStringLiteral("managed"));
+        const bool busy=m_busy.contains(id) || m_eventBusy.contains(id);
+        const auto previous=busy?busyRows.value(id):QVariantMap{};
         m_records.insert(id,item);
         rows.append(QVariantMap{{QStringLiteral("id"),id},{QStringLiteral("name"),displayName(id)},
             {QStringLiteral("version"),provider==QStringLiteral("custom")?source.value(QStringLiteral("custom_version")).toString():version},
@@ -62,9 +70,9 @@ void PluginController::refresh() {
             {QStringLiteral("customExecutable"),source.value(QStringLiteral("custom_executable")).toString()},
             {QStringLiteral("customScrcpy"),source.value(QStringLiteral("custom_scrcpy")).toString()},
             {QStringLiteral("path"),item.value(QStringLiteral("resolved_path")).toString()},
-            {QStringLiteral("status"),installed?QStringLiteral("已安装"):QStringLiteral("未安装")},
+            {QStringLiteral("status"),previous.value(QStringLiteral("status"),installed?QStringLiteral("已安装"):QStringLiteral("未安装"))},
             {QStringLiteral("latest"),latestVersion},{QStringLiteral("canUpdate"),provider==QStringLiteral("managed") && !latestVersion.isEmpty() && (version.isEmpty() || QVersionNumber::compare(QVersionNumber::fromString(latestVersion),QVersionNumber::fromString(version))>0)},
-            {QStringLiteral("busy"),m_busy.contains(id) || m_eventBusy.contains(id)},{QStringLiteral("progress"),0}});
+            {QStringLiteral("busy"),busy},{QStringLiteral("progress"),previous.value(QStringLiteral("progress"),0)}});
     }
     m_plugins=rows; emit changed();
 }

@@ -6,6 +6,7 @@
 #include <QGuiApplication>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QDir>
 #include <QUrl>
 #include <QMutex>
 #include <QMutexLocker>
@@ -37,6 +38,25 @@
 #endif
 
 namespace {
+QString userMessage(QString message) {
+    static const QStringList prefixes{QStringLiteral("invalid data: "), QStringLiteral("resource busy: "),
+                                      QStringLiteral("resource is busy: "), QStringLiteral("invalid request: "),
+                                      QStringLiteral("invalid value: ")};
+    message = message.trimmed();
+    bool removed;
+    do {
+        removed = false;
+        for (const auto &prefix : prefixes) {
+            if (message.startsWith(prefix, Qt::CaseInsensitive)) {
+                message = message.mid(prefix.size()).trimmed();
+                removed = true;
+                break;
+            }
+        }
+    } while (removed);
+    return message;
+}
+
 QString nativePath(QString path) {
     if (path.startsWith(QStringLiteral("\\\\?\\UNC\\")))
         return QStringLiteral("\\\\") + path.mid(8);
@@ -710,9 +730,18 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, PluginControl
         if (!m_closed && type == QStringLiteral("video_state_changed")) refreshState();
     });
     connect(m_plugins, &PluginController::changed, this, &VideoPreviewController::refreshMediaState);
+    connect(m_plugins, &PluginController::completed, this,
+        [this](const QString &id, bool success, const QString &message) {
+            if (!m_closed && id == QStringLiteral("ffmpeg"))
+                emit mediaInstallFinished(success, userMessage(message));
+        });
+    const QDir dataDir(bridge->invoke(QStringLiteral("get_app_info")).object().value(QStringLiteral("data_dir")).toString());
+    m_defaultMediaPluginDirectory = dataDir.filePath(QStringLiteral("plugins/ffmpeg"));
+    m_mediaLatestVersion = bridge->invoke(QStringLiteral("plugin_latest_package"),
+        {{QStringLiteral("kind"), QStringLiteral("ffmpeg")}}).object().value(QStringLiteral("version")).toString();
     updateResolutions(0);
     refreshMediaState();
-    QTimer::singleShot(0, this, &VideoPreviewController::refreshState);
+    QTimer::singleShot(0, this, [this] { refreshState(true); });
 }
 VideoPreviewController::~VideoPreviewController() { shutdown(); }
 QQuickImageProvider *VideoPreviewController::createImageProvider() const { return new VideoImageProvider(m_store); }
@@ -724,12 +753,25 @@ void VideoPreviewController::refreshMediaState() {
         const auto row = entry.toMap();
         if (row.value(QStringLiteral("id")).toString() != QStringLiteral("ffmpeg")) continue;
         m_mediaAvailable = row.value(QStringLiteral("available")).toBool();
+        m_mediaRepairable = !m_mediaAvailable && row.value(QStringLiteral("recorded")).toBool();
         m_mediaInstalling = row.value(QStringLiteral("busy")).toBool();
         m_mediaInstallProgress = row.value(QStringLiteral("progress")).toInt();
-        m_mediaInstallStatus = row.value(QStringLiteral("status")).toString();
+        m_mediaInstallStatus = userMessage(row.value(QStringLiteral("status")).toString());
+        const auto version = row.value(QStringLiteral("version")).toString();
+        m_mediaPluginVersion = QStringLiteral("FFmpeg %1").arg(version.isEmpty() ? m_mediaLatestVersion : version).trimmed();
+        const auto path = row.value(QStringLiteral("path")).toString();
+        m_mediaPluginDirectory = path.isEmpty() ? m_defaultMediaPluginDirectory : QFileInfo(nativePath(path)).absolutePath();
         break;
     }
-    if (wasAvailable && !m_mediaAvailable) resetSelection();
+    if (wasAvailable && !m_mediaAvailable) {
+        const bool hadSelection = !m_selected.isEmpty();
+        resetSelection();
+        if (hadSelection && m_mediaRepairable) {
+            const auto runtime = m_bridge->invoke(QStringLiteral("get_media_runtime"));
+            m_message = runtime.ok ? QStringLiteral("视频插件不完整，请修复视频插件。") : userMessage(runtime.errorMessage);
+        }
+        emit changed();
+    }
     emit mediaChanged();
     // Install events arrive through PluginController even when installation was
     // started in Settings. Keep the selected video and retry without restarting.
@@ -753,7 +795,11 @@ bool VideoPreviewController::installMediaRuntime() {
     }
     return started;
 }
-void VideoPreviewController::cancelMediaInstall() { m_plugins->cancel(QStringLiteral("ffmpeg")); }
+bool VideoPreviewController::cancelMediaInstall() {
+    if (m_closed || !m_mediaInstalling) return false;
+    m_plugins->cancel(QStringLiteral("ffmpeg"));
+    return true;
+}
 void VideoPreviewController::releaseMediaRuntime() {
     if (!m_mediaLease) return;
     m_bridge->invoke(QStringLiteral("video_release_runtime"));
@@ -763,10 +809,19 @@ void VideoPreviewController::releaseMediaRuntime() {
 void VideoPreviewController::updatePosition(double position) {
     if (!qFuzzyCompare(1 + m_position, 1 + position)) { m_position = position; emit positionChanged(); }
 }
-void VideoPreviewController::refreshState() {
+bool VideoPreviewController::checkMediaRuntimeAfterFailure() {
+    if (m_closed || !m_mediaAvailable) return false;
+    const auto runtime = m_bridge->invoke(QStringLiteral("get_media_runtime"));
+    if (runtime.ok) return false;
+    m_plugins->refresh();
+    m_message = userMessage(runtime.errorMessage);
+    emit changed();
+    return true;
+}
+void VideoPreviewController::refreshState(bool startup) {
     if (m_closed) return;
     const auto result = m_bridge->invoke(QStringLiteral("video_get_state"));
-    if (!result.ok) { m_message = result.errorMessage; emit changed(); return; }
+    if (!result.ok) { m_message = userMessage(result.errorMessage); emit changed(); return; }
     const auto state = result.object();
     const auto list = state.value(QStringLiteral("playlist")).toObject();
     const auto selection = list.value(QStringLiteral("selected")).toString();
@@ -808,7 +863,7 @@ void VideoPreviewController::refreshState() {
         updatePosition(playback.value(QStringLiteral("position")).toDouble());
     }
     emit changed();
-    if (selectedChanged && !selection.isEmpty()) probe();
+    if (selectedChanged && !selection.isEmpty() && !(startup && !m_mediaAvailable)) probe();
 }
 void VideoPreviewController::resetSelection() {
     ++m_generation;
@@ -844,8 +899,12 @@ bool VideoPreviewController::edit(const QString &method, const QJsonObject &args
     if (m_positionTimer.isActive()) persistPosition();
     flushPersistence();
     const auto result = m_bridge->invoke(method, args);
-    if (!result.ok) { m_message = result.errorMessage; emit changed(); return false; }
-    refreshState();
+    if (!result.ok) { m_message = userMessage(result.errorMessage); emit changed(); return false; }
+    const auto previousSelection = m_selected;
+    refreshState(false);
+    if ((method == QStringLiteral("video_add_files") || method == QStringLiteral("video_select")) &&
+        m_selected == previousSelection && !m_selected.isEmpty() && !m_loaded)
+        probe();
     return true;
 }
 void VideoPreviewController::setting(const QString &key, const QJsonValue &value) {
@@ -869,7 +928,7 @@ void VideoPreviewController::dispatchPersistence() {
     m_persisting = true;
     m_bridge->invokeAsync(command.first, command.second, this, [this](const RustResult &result) {
         m_persisting = false;
-        if (!result.ok && !m_closed) { m_message = result.errorMessage; emit changed(); }
+        if (!result.ok && !m_closed) { m_message = userMessage(result.errorMessage); emit changed(); }
         dispatchPersistence();
     });
 }
@@ -900,10 +959,24 @@ QStringList VideoPreviewController::localVideos(const QStringList &values) {
 }
 bool VideoPreviewController::acceptsVideoDrop(const QStringList &values) const { return !localVideos(values).isEmpty(); }
 void VideoPreviewController::chooseFiles() {
+    if (m_closed) return;
+    if (!m_mediaAvailable) {
+        if (!m_mediaInstalling) emit mediaInstallPromptRequested({});
+        return;
+    }
     addFiles(QFileDialog::getOpenFileNames(nullptr, QStringLiteral("打开视频"), {},
         QStringLiteral("视频文件 (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts);;所有文件 (*)")));
 }
-void VideoPreviewController::openDroppedFiles(const QStringList &values) { addFiles(values); }
+void VideoPreviewController::openDroppedFiles(const QStringList &values) {
+    if (m_closed) return;
+    const auto files = localVideos(values);
+    if (files.isEmpty()) return;
+    if (!m_mediaAvailable) {
+        emit mediaInstallPromptRequested(files);
+        return;
+    }
+    addFiles(files);
+}
 void VideoPreviewController::addFiles(const QStringList &values) {
     const auto files = localVideos(values);
     if (!files.isEmpty()) edit(QStringLiteral("video_add_files"), {{QStringLiteral("files"), QJsonArray::fromStringList(files)}});
@@ -921,6 +994,11 @@ void VideoPreviewController::reorderVideo(int from, int to) {
 void VideoPreviewController::clearPlaylist() { pause(); edit(QStringLiteral("video_clear")); }
 void VideoPreviewController::probe() {
     if (m_closed || m_probing || m_selected.isEmpty()) return;
+    if (m_mediaInstalling) {
+        m_message = QStringLiteral("正在安装视频插件，安装完成后将自动打开视频。");
+        emit changed();
+        return;
+    }
     // Rust resolves the same paired runtime for metadata, proxies and every
     // desktop decoder. Refresh on each open so a repaired installation can retry.
     const auto runtime = m_bridge->invoke(QStringLiteral("video_acquire_runtime"));
@@ -929,7 +1007,7 @@ void VideoPreviewController::probe() {
     if (!runtime.ok || !QFileInfo(m_ffmpeg).isAbsolute() || m_ffmpeg.isEmpty()) {
         resetSelection();
         m_plugins->refresh();
-        m_message = runtime.ok ? QStringLiteral("视频插件路径不可用，请修复视频插件。") : runtime.errorMessage;
+        m_message = runtime.ok ? QStringLiteral("视频插件路径不可用，请修复视频插件。") : userMessage(runtime.errorMessage);
         emit changed();
         return;
     }
@@ -954,7 +1032,7 @@ void VideoPreviewController::probe() {
             scheduleProxy();
         } else {
             resetSelection();
-            m_message = result.errorMessage;
+            m_message = userMessage(result.errorMessage);
         }
         emit changed();
     });
@@ -990,6 +1068,7 @@ void VideoPreviewController::prepareProxy() {
             m_proxyPending = false;
             m_proxyPath = result.ok ? nativePath(result.stringValue()) : QString();
             m_proxyReady = !m_proxyPath.isEmpty();
+            if (!result.ok) checkMediaRuntimeAfterFailure();
             emit changed();
         });
 }
@@ -1126,7 +1205,10 @@ void VideoPreviewController::tick() {
                 presentFrame(frame->position, frame->image, frame->approximate);
                 if (initial) scheduleWarm();
             }
-            else m_message = QStringLiteral("无法读取视频帧");
+            else {
+                m_message = QStringLiteral("无法读取视频帧");
+                checkMediaRuntimeAfterFailure();
+            }
             const bool resume = std::exchange(m_resumeAfterFrame, false);
             emit changed();
             if (resume && !frame->image.isNull()) play();
@@ -1145,6 +1227,7 @@ void VideoPreviewController::tick() {
         } else if (m_stream->drained()) {
             pause();
             m_message = QStringLiteral("无法读取视频帧");
+            checkMediaRuntimeAfterFailure();
             emit changed();
         }
         return;
@@ -1174,6 +1257,7 @@ void VideoPreviewController::tick() {
         if (m_stream->failed()) {
             pause();
             m_message = QStringLiteral("无法读取视频帧");
+            checkMediaRuntimeAfterFailure();
             emit changed();
         } else if (target >= m_duration) {
             updatePosition(m_duration);
@@ -1263,6 +1347,7 @@ void VideoPreviewController::setPreviewViewport(double width, double height) {
 void VideoPreviewController::setPreviewActive(bool active) {
     m_previewActive = active;
     if (!active) { pause(); clearPreview(); }
+    else if (!m_loaded && !m_selected.isEmpty() && m_mediaAvailable) probe();
 }
 void VideoPreviewController::requestPreview(double position) {
     if (m_closed || !m_loaded || !std::isfinite(position)) return;
@@ -1281,6 +1366,8 @@ void VideoPreviewController::requestPreview(double position) {
         [this, generation, previewGeneration, time](const RustResult &result) {
             m_previewPending = false;
             if (m_closed) return;
+            if (!result.ok && generation == m_generation && previewGeneration == m_previewGeneration)
+                checkMediaRuntimeAfterFailure();
             if (!m_previewQueued && generation == m_generation && previewGeneration == m_previewGeneration && result.ok && !result.array().isEmpty()) {
                 const auto image = decodeThumbnail(result.array().first().toObject());
                 if (!image.isNull()) {
@@ -1326,6 +1413,8 @@ void VideoPreviewController::requestThumbnails(double start, double end, double 
         [this, generation, thumbnailGeneration, span, end](const RustResult &result) {
             m_thumbPending = false;
             if (m_closed) return;
+            if (!result.ok && generation == m_generation && thumbnailGeneration == m_thumbnailGeneration)
+                checkMediaRuntimeAfterFailure();
             if (generation == m_generation && thumbnailGeneration == m_thumbnailGeneration && result.ok) {
                 QVariantList next;
                 for (const auto &entry : result.array()) {

@@ -32,11 +32,16 @@ Item {
         property int cancelCalls: 0
         property bool loaded: true
         property bool mediaAvailable: true
+        property bool mediaRepairable: false
         property bool mediaInstalling: false
+        property string mediaPluginVersion: "FFmpeg 9.1"
+        property string mediaPluginDirectory: "C:/FastCmd/plugins/ffmpeg"
         property int mediaInstallProgress: 0
         property string mediaInstallStatus: ""
         property int mediaInstallCalls: 0
         property int mediaCancelCalls: 0
+        property bool mediaCancelDeferred: false
+        signal mediaInstallFinished(bool success, string message)
         property bool busy: false
         property bool playing: false
         property real duration: 60
@@ -116,7 +121,7 @@ Item {
         }
         function chooseFiles() { ++openCalls }
         function installMediaRuntime() { ++mediaInstallCalls; mediaInstalling = true; return true }
-        function cancelMediaInstall() { ++mediaCancelCalls; mediaInstalling = false }
+        function cancelMediaInstall() { ++mediaCancelCalls; if (!mediaCancelDeferred) mediaInstalling = false; return true }
         function clearPlaylist() { playlist = []; loaded = false; playing = false }
         function step(direction) { lastStep = direction; ++stepCalls }
         function seek(target) { lastSeek = target; position = target }
@@ -192,6 +197,21 @@ Item {
     Component {
         id: doctorComponent
         PythonDoctorDialog {}
+    }
+    Component {
+        id: ffmpegDialogComponent
+        FfmpegPluginDialog {}
+    }
+    Component {
+        id: pluginPanelComponent
+        PluginManagerPanel { width: 650 }
+    }
+    Component {
+        id: pluginBackendComponent
+        QtObject {
+            property var plugins: []
+            function operate(id, action) {}
+        }
     }
     Component {
         id: toolbarComponent
@@ -327,11 +347,13 @@ Item {
             backend.playing = false
             backend.loaded = true
             backend.mediaAvailable = true
+            backend.mediaRepairable = false
             backend.mediaInstalling = false
             backend.mediaInstallProgress = 0
             backend.mediaInstallStatus = ""
             backend.mediaInstallCalls = 0
             backend.mediaCancelCalls = 0
+            backend.mediaCancelDeferred = false
             backend.duration = 60
             backend.fileName = "fixture.mp4"
             backend.thumbnails = []
@@ -1376,10 +1398,16 @@ Item {
             const install = findChild(workspace, "installVideoPluginButton")
             const progress = findChild(workspace, "videoPluginInstallProgress")
             const cancel = findChild(workspace, "cancelVideoPluginInstallButton")
+            const status = findChild(workspace, "videoPluginInstallStatus")
+            verify(!status.visible)
+            verify(!findChild(workspace, "videoEmptyOpenButton").visible)
+            verify(!findChild(workspace, "videoOpenButton").enabled)
+            verify(!findChild(workspace, "videoPlaylistAddButton").enabled)
             verify(install.visible && !progress.visible && !cancel.visible)
             click(install)
             compare(backend.mediaInstallCalls, 1)
             tryCompare(progress, "visible", true)
+            verify(status.visible)
             verify(cancel.visible && !install.visible)
             backend.mediaInstallProgress = 43
             compare(progress.value, .43)
@@ -1389,6 +1417,124 @@ Item {
             backend.mediaAvailable = true
             backend.loaded = true
             verify(!install.visible && !progress.visible && !cancel.visible)
+            verify(findChild(workspace, "videoOpenButton").enabled)
+            verify(findChild(workspace, "videoPlaylistAddButton").enabled)
+        }
+        function test_videoPluginRepairGuidanceAndCloseStyle() {
+            backend.loaded = false
+            backend.mediaAvailable = false
+            backend.mediaRepairable = true
+            backend.mediaInstallStatus = "已安装"
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            compare(findChild(workspace, "installVideoPluginButton").text, "修复视频插件")
+            compare(findChild(workspace, "videoEmptyStateDescription").text,
+                    "视频插件不完整或已损坏，修复后即可播放视频并使用逐帧预览。")
+            const status = findChild(workspace, "videoPluginInstallStatus")
+            verify(!status.visible)
+            backend.mediaInstallStatus = "安装失败，请重试"
+            verify(status.visible)
+            const close = findChild(workspace, "videoCloseButton")
+            compare(close.tonal, false)
+            compare(close.glyphSize, 18)
+            compare(close.border.width, 0)
+            compare(close.foregroundColor, findChild(workspace, "videoFitPictureButton").foregroundColor)
+        }
+        function test_ffmpegPluginManagerActions() {
+            const manager = createTemporaryObject(pluginBackendComponent, harness)
+            manager.plugins = [{
+                id: "ffmpeg", name: "FFmpeg 视频插件", version: "9.1", installed: true,
+                recorded: true, managed: true, supportsCustom: false, busy: false,
+                status: "已安装", latest: "", canUpdate: false, progress: 0
+            }]
+            const panel = createTemporaryObject(pluginPanelComponent, harness, {backend: manager})
+            verify(panel)
+            waitForRendering(panel)
+            verify(!findChild(panel, "checkPluginUpdate_ffmpeg").visible)
+            verify(!findChild(panel, "configureRuntime_ffmpeg").visible)
+            verify(findChild(panel, "ffmpegPluginDescription").text.indexOf("仅用于视频预览") >= 0)
+            click(byText(panel, "卸载"))
+            const dialog = findChild(panel, "pluginUninstallDialog")
+            tryCompare(dialog, "opened", true)
+            verify(findChild(dialog, "pluginUninstallDescription").text.indexOf("视频预览与逐帧播放将不可用。") >= 0)
+            click(byText(dialog.contentItem, "取消"))
+            tryCompare(dialog, "opened", false)
+            manager.plugins = [{
+                id: "python", name: "Python", version: "3.14", installed: true,
+                recorded: true, managed: true, supportsCustom: true, busy: false,
+                status: "已安装", latest: "", canUpdate: false, progress: 0
+            }]
+            verify(findChild(panel, "checkPluginUpdate_python").visible)
+        }
+        function test_ffmpegPluginDialogInstallProgressCancel() {
+            backend.mediaAvailable = false
+            backend.mediaInstallStatus = "未安装"
+            backend.mediaCancelDeferred = true
+            const dialog = createTemporaryObject(ffmpegDialogComponent, harness, {
+                controller: backend, parentWindow: harness.Window.window
+            })
+            verify(dialog)
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            compare(findChild(dialog, "ffmpegPluginHeading").title, "安装 FFmpeg 视频插件")
+            compare(findChild(dialog, "ffmpegPluginVersion").text, "FFmpeg 9.1")
+            compare(findChild(dialog, "ffmpegPluginDirectory").text, backend.mediaPluginDirectory)
+            compare(findChild(dialog, "ffmpegPluginStatus").text, "将下载应用专用的官方 FFmpeg 运行环境")
+            const install = findChild(dialog, "ffmpegPluginInstallButton")
+            const cancel = findChild(dialog, "ffmpegPluginCancelButton")
+            const progress = findChild(dialog, "ffmpegPluginProgress")
+            verify(install.primaryAction && install.enabled && !progress.visible)
+            compare(install.text, "安装使用")
+            click(install)
+            compare(backend.mediaInstallCalls, 1)
+            compare(install.text, "安装中…")
+            compare(cancel.text, "取消安装")
+            verify(!install.enabled && progress.visible && progress.indeterminate)
+            compare(dialog.closePolicy, Popup.NoAutoClose)
+            keyClick(Qt.Key_Escape)
+            verify(dialog.opened)
+            backend.mediaInstallProgress = 43
+            compare(progress.value, 43)
+            verify(!progress.indeterminate)
+            click(cancel)
+            verify(dialog.cancelRequested && !cancel.enabled)
+            dialog.cancel()
+            compare(backend.mediaCancelCalls, 1)
+            backend.mediaInstalling = false
+            backend.mediaInstallFinished(false, "已取消安装")
+            tryCompare(dialog, "opened", false)
+            verify(!dialog.cancelRequested)
+        }
+        function test_ffmpegPluginDialogRepairAndClose() {
+            backend.mediaAvailable = false
+            backend.mediaRepairable = true
+            backend.mediaInstallStatus = "安装失败，请重试"
+            const dialog = createTemporaryObject(ffmpegDialogComponent, harness, {
+                controller: backend, parentWindow: harness.Window.window
+            })
+            verify(dialog)
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            const install = findChild(dialog, "ffmpegPluginInstallButton")
+            const status = findChild(dialog, "ffmpegPluginStatus")
+            compare(findChild(dialog, "ffmpegPluginHeading").title, "修复 FFmpeg 视频插件")
+            compare(install.text, "修复使用")
+            compare(status.foregroundColor, status._visualPalette.errorColor)
+            compare(dialog.closePolicy, Popup.CloseOnEscape)
+            click(install)
+            compare(backend.mediaInstallCalls, 1)
+            backend.mediaInstalling = false
+            backend.mediaAvailable = true
+            backend.mediaRepairable = false
+            compare(install.text, "已安装")
+            verify(!install.enabled)
+            compare(findChild(dialog, "ffmpegPluginHeading").title, "FFmpeg 视频插件")
+            click(findChild(dialog, "ffmpegPluginCancelButton"))
+            tryCompare(dialog, "opened", false)
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(dialog, "opened", false)
         }
         function test_deviceSelectorHoverTipsDisabled() {
             const selector = createTemporaryObject(deviceSelectorComponent, harness, {

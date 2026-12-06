@@ -64,7 +64,7 @@ RowLayout {
         compact: false
         labelFontSize: Theme.fontSupporting
         text: "打开视频"; iconName: "folder_open"
-        enabled: root.controller !== null
+        enabled: root.controller !== null && root.controller.mediaAvailable !== false
         onClicked: root.controller.chooseFiles()
     }
     FrameStepAction {

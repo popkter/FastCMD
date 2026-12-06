@@ -72,7 +72,12 @@ impl MediaRuntimeResolver {
     pub fn acquire(&self) -> Result<MediaRuntimeLease, InfraError> {
         // Read the record under the same cross-process lock as plugin mutation.
         let usage = self.plugins.usage_lease(PluginKind::Ffmpeg)?;
-        if let Some(record) = self.plugins.record(PluginKind::Ffmpeg)? {
+        if let Some(record) = self.plugins.record(PluginKind::Ffmpeg).map_err(|error| {
+            InfraError::Invalid(format!(
+                "FFmpeg 视频插件安装记录已损坏，请在插件管理中修复：{}",
+                error_detail(error)
+            ))
+        })? {
             if record.removed {
                 return Err(not_installed());
             }
@@ -81,7 +86,8 @@ impl MediaRuntimeResolver {
                 .executable(PluginKind::Ffmpeg)
                 .map_err(|error| {
                     InfraError::Invalid(format!(
-                        "FFmpeg 视频插件不完整，请在插件管理中修复：{error}"
+                        "FFmpeg 视频插件不完整，请在插件管理中修复：{}",
+                        error_detail(error)
                     ))
                 })?;
             let runtime = ffmpeg
@@ -105,6 +111,13 @@ impl MediaRuntimeResolver {
             }
         }
         Err(not_installed())
+    }
+}
+
+fn error_detail(error: InfraError) -> String {
+    match error {
+        InfraError::Invalid(detail) | InfraError::Busy(detail) => detail,
+        other => other.to_string(),
     }
 }
 
@@ -152,6 +165,7 @@ mod tests {
         let runtime = root.join(".install-fixture/runtime");
         let pair = pair(&runtime.join("bin"))?;
         fs::write(runtime.join("LICENSE"), b"license")?;
+        fs::write(runtime.join("README.txt"), b"readme")?;
         AtomicJsonFile::write_at(
             &root.join("installed.json"),
             &PluginInstallRecord {
@@ -197,6 +211,42 @@ mod tests {
         assert!(resolver.resolve().is_err());
         PluginService::new(paths).uninstall(PluginKind::Ffmpeg)?;
         assert!(resolver.resolve().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_records_require_repair_even_with_a_complete_development_pair(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path().join("data"));
+        installed_pair(&paths)?;
+        fs::write(
+            paths.plugins_dir().join("ffmpeg/installed.json"),
+            b"{broken json",
+        )?;
+        let system = temp.path().join("system");
+        pair(&system)?;
+        let resolver = MediaRuntimeResolver::with_search_paths(paths, vec![system]);
+        let error = match resolver.acquire() {
+            Ok(_) => return Err("corrupt plugin fell back to development tools".into()),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("安装记录已损坏"));
+        assert!(error.to_string().contains("修复"));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_readme_invalidates_the_managed_runtime() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let paths = AppPaths::new(temp.path().join("data"));
+        installed_pair(&paths)?;
+        fs::remove_file(
+            paths
+                .plugins_dir()
+                .join("ffmpeg/.install-fixture/runtime/README.txt"),
+        )?;
+        assert!(MediaRuntimeResolver::managed(paths).resolve().is_err());
         Ok(())
     }
 

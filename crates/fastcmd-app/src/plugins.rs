@@ -443,6 +443,7 @@ mod tests {
         let stage = |with_license: bool| -> AppResult<()> {
             std::fs::create_dir_all(seed.join("runtime/bin"))?;
             std::fs::write(seed.join("package.json"), serde_json::to_vec(&package)?)?;
+            std::fs::write(seed.join("runtime/README.txt"), b"seed readme")?;
             for name in ["ffmpeg", "ffprobe"] {
                 std::fs::write(
                     seed.join("runtime/bin")

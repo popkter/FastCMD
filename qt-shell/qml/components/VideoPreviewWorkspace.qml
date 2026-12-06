@@ -15,6 +15,7 @@ Item {
     property bool captureBusy: false
     property bool viewportReported: false
     readonly property bool mediaMissing: controller !== null && controller.mediaAvailable === false
+    readonly property bool mediaRepairable: controller !== null && controller.mediaRepairable === true
     readonly property bool playbackShortcutsEnabled: visible && shortcutsEnabled
         && controller !== null && controller.loaded && !videoTimeline.editingTimecode
     readonly property real previewDevicePixelRatio: Screen.devicePixelRatio
@@ -143,8 +144,11 @@ Item {
                     icon: "video_library"; iconSize: 40; color: _visualPalette.videoForeground
                 }
                 Text {
+                    objectName: "videoEmptyStateDescription"
                     Layout.fillWidth: true
-                    text: root.mediaMissing ? "安装视频插件后，即可播放视频并使用逐帧预览。"
+                    text: root.mediaMissing ? (root.mediaRepairable
+                        ? "视频插件不完整或已损坏，修复后即可播放视频并使用逐帧预览。"
+                        : "安装视频插件后，即可播放视频并使用逐帧预览。")
                         : root.controller && root.controller.busy ? "正在打开视频…" : "拖入视频，或点击文件夹图标打开"
                     color: _visualPalette.videoForeground
                     font.pixelSize: Theme.fontBody
@@ -155,13 +159,14 @@ Item {
                     objectName: "installVideoPluginButton"
                     Layout.alignment: Qt.AlignHCenter
                     visible: root.mediaMissing && !root.controller.mediaInstalling
-                    text: "安装视频插件"; iconName: "download"
+                    text: root.mediaRepairable ? "修复视频插件" : "安装视频插件"; iconName: "download"
                     onClicked: root.controller.installMediaRuntime()
                 }
                 Text {
                     objectName: "videoPluginInstallStatus"
                     Layout.fillWidth: true
                     visible: root.mediaMissing && text.length > 0
+                        && (root.controller.mediaInstalling || (text !== "未安装" && text !== "已安装"))
                     text: root.mediaMissing ? root.controller.mediaInstallStatus : ""
                     color: _visualPalette.videoForeground
                     font.pixelSize: Theme.fontSupporting
@@ -183,7 +188,9 @@ Item {
                     onClicked: root.controller.cancelMediaInstall()
                 }
                 PrimaryButton {
+                    objectName: "videoEmptyOpenButton"
                     Layout.alignment: Qt.AlignHCenter
+                    visible: !root.mediaMissing
                     text: "打开视频"; iconName: "folder_open"
                     onClicked: if (root.controller) root.controller.chooseFiles()
                 }
@@ -229,7 +236,10 @@ Item {
                 compact: root.width < 600
                 text: "关闭视频"; iconName: "close"
                 labelFontSize: Theme.fontSupporting
-                tonal: true
+                glyphSize: 18
+                color: hovered ? _visualPalette.navigationHover : "transparent"
+                foregroundColor: _visualPalette.textSecondary
+                border.width: 0
                 enabled: root.controller && root.controller.playlist.length > 0
                 Accessible.name: "关闭视频并清空播放列表，释放视频插件"
                 onClicked: root.controller.clearPlaylist()
@@ -412,6 +422,7 @@ Item {
             }
             PrimaryButton {
                 objectName: "videoPlaylistAddButton"
+                enabled: !root.mediaMissing
                 Layout.fillWidth: true
                 Layout.preferredHeight: 34
                 text: "添加视频"; iconName: "folder_open"

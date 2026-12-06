@@ -6,6 +6,15 @@ use std::{
     sync::Arc,
 };
 
+fn plugin_label(kind: PluginKind) -> &'static str {
+    match kind {
+        PluginKind::Python => "Python 插件",
+        PluginKind::Android => "Android 插件",
+        PluginKind::Powershell => "PowerShell 插件",
+        PluginKind::Ffmpeg => "FFmpeg 视频插件",
+    }
+}
+
 #[derive(Default)]
 struct Flags {
     kinds: HashSet<PluginKind>,
@@ -51,11 +60,15 @@ impl ResourceOccupationCoordinator {
             return Err(AppError::Closed);
         }
         if flags.kinds.contains(&kind) {
-            return Err(AppError::Busy(format!("{kind:?} mutation")));
+            return Err(AppError::Busy(format!(
+                "{}正在安装或变更中，请稍后重试",
+                plugin_label(kind)
+            )));
         }
         if flags.starting.contains_key(&kind) {
             return Err(AppError::Busy(format!(
-                "workload using {kind:?} is starting"
+                "{}相关任务正在启动，请稍后重试",
+                plugin_label(kind)
             )));
         }
         flags.kinds.insert(kind);
@@ -95,7 +108,10 @@ impl ResourceOccupationCoordinator {
             return Err(AppError::Closed);
         }
         if let Some(kind) = kinds.iter().find(|kind| flags.kinds.contains(kind)) {
-            return Err(AppError::Busy(format!("{kind:?} mutation")));
+            return Err(AppError::Busy(format!(
+                "{}正在安装或变更中，请稍后重试",
+                plugin_label(*kind)
+            )));
         }
         for kind in kinds {
             *flags.starting.entry(*kind).or_default() += 1;
@@ -124,5 +140,37 @@ impl Drop for Admission<'_> {
             }
         }
         self.owner.changed.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_mutation_and_admission_messages_are_localized() -> AppResult<()> {
+        let coordinator = ResourceOccupationCoordinator::default();
+        for (kind, label) in [
+            (PluginKind::Python, "Python 插件"),
+            (PluginKind::Android, "Android 插件"),
+            (PluginKind::Powershell, "PowerShell 插件"),
+            (PluginKind::Ffmpeg, "FFmpeg 视频插件"),
+        ] {
+            let mutation = coordinator.try_begin_mutation(kind)?;
+            let expected = format!("{label}正在安装或变更中，请稍后重试");
+            assert!(
+                matches!(coordinator.try_begin_mutation(kind), Err(AppError::Busy(message)) if message == expected)
+            );
+            assert!(
+                matches!(coordinator.admit(&[kind], || Ok(())), Err(AppError::Busy(message)) if message == expected)
+            );
+            drop(mutation);
+            coordinator.admit(&[kind], || {
+                assert!(matches!(coordinator.try_begin_mutation(kind), Err(AppError::Busy(message)) if message == format!("{label}相关任务正在启动，请稍后重试")));
+                Ok(())
+            })?;
+            let _mutation = coordinator.try_begin_mutation(kind)?;
+        }
+        Ok(())
     }
 }

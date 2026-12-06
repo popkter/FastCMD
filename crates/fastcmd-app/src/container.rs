@@ -105,17 +105,7 @@ impl ApplicationContainer {
             Arc::downgrade(&occupation),
             events.clone(),
         )?);
-        // Source checkouts can explicitly use test tools; distributed editions
-        // require the user's optional managed video plugin.
-        let source_checkout = resources.parent().is_some_and(|root| {
-            root.join("Cargo.toml").is_file()
-                && root.join("crates/fastcmd-infra/Cargo.toml").is_file()
-        });
-        let media_resolver = Arc::new(if source_checkout {
-            MediaRuntimeResolver::development(paths.clone(), resources)
-        } else {
-            MediaRuntimeResolver::managed(paths.clone())
-        });
+        let media_resolver = Arc::new(MediaRuntimeResolver::development(paths.clone(), resources));
         let media_runtime = Arc::new(MediaRuntimeService::new(
             media_resolver.clone(),
             Arc::downgrade(&occupation),

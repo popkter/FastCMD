@@ -56,10 +56,10 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `list_themes`: `{}` -> `ThemeSummary[]` (`[{ id, name }]`)
 - `get_theme_config`: `{ "theme_id": string }` -> `object | null`
 - `list_plugins`: `{}` -> `[{ "kind": "python"|"android"|"powershell"|"ffmpeg", "record": PluginInstallRecord|null, "resolved_path": string|null, "available": bool }]`
-- `plugin_latest_package`: `{ "kind": "python"|"android"|"powershell" }` -> `PluginPackage` (discovers latest remote release package matching V1)
-- `install_plugin`: `{ "kind": "python"|"android"|"powershell", "package"?: PluginPackage, "archive"?: string }` -> `PluginInstallRecord` (auto-discovers latest package if `package` omitted; emits `plugin_state_changed` progress events and supports cancellation)
-- `plugin_cancel_install`: `{ "kind": "python"|"android"|"powershell" }` -> `bool` (cancels active plugin installation)
-- `uninstall_plugin`: `{ "kind": "python"|"android"|"powershell" }` -> `null`
+- `plugin_latest_package`: `{ "kind": "python"|"android"|"powershell"|"ffmpeg" }` -> `PluginPackage` (discovers latest remote release package matching V1; FFmpeg returns the version pinned in the built-in manifest)
+- `install_plugin`: `{ "kind": "python"|"android"|"powershell"|"ffmpeg", "package"?: PluginPackage, "archive"?: string }` -> `PluginInstallRecord` (auto-discovers latest package if `package` omitted; emits `plugin_state_changed` progress events and supports cancellation)
+- `plugin_cancel_install`: `{ "kind": "python"|"android"|"powershell"|"ffmpeg" }` -> `bool` (cancels active plugin installation)
+- `uninstall_plugin`: `{ "kind": "python"|"android"|"powershell"|"ffmpeg" }` -> `null`
 - `android_stop_services`: `{}` -> `null` (runs `adb kill-server` and stops background Android/scrcpy services)
 - `probe_runtime`: `{ "kind": "python"|"adb"|"scrcpy"|"powershell"|"bash"|"ffmpeg"|"ffprobe" }` -> `string`
 - `get_media_runtime`: `{}` -> `{ "ffmpeg": string, "ffprobe": string }` (absolute paths from the same managed FFmpeg plugin installation). Missing or incomplete plugins return an install/repair error without blocking application startup. Bundled includes offline seeds for all plugins, including FFmpeg, and activates them at startup. Clean and Portable install FFmpeg on demand through `install_plugin` with `kind: "ffmpeg"`. Media `probe_runtime` still returns a version banner. FFmpeg does not use a custom runtime configuration section.
@@ -72,15 +72,25 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `export_workspace_backup`: `{ "target": string }` -> `null`
 - `import_workspace_backup`: `{ "source": string }` -> `string` (backup dir path)
 - `check_for_updates`: `{ "prereleases"?: bool }` -> `UpdateRelease | null`
-- `update_download`: `{ "release": UpdateRelease }` -> `string` (downloads release archive/installer with streaming `update_state_changed` progress & SHA-256 verification if digest provided, returns local path)
+- `update_download`: `{ "release": UpdateRelease }` -> `string` (downloads the edition's archive/installer under its asset filename, emits incremental progress, and reuses an existing file only after size/digest validation; HTTPS downloads require a valid SHA-256 from the release or its HTTPS sidecar. Offline `file://` fixtures may omit the digest; a local SHA-256 is persisted for deferred installation.)
 - `update_cancel_download`: `{}` -> `bool` (cancels active update download)
-- `update_install_and_restart`: `{}` -> `bool` (launches downloaded installer / schedules apply script for restart)
-- `get_app_info`: `{}` -> `{ "product_name": string, "version": string, "data_dir": string, "resources_dir": string, "scripts_dir": string }`
+- `update_get_pending`: `{}` -> `PendingUpdateInfo | null` (rechecks SemVer against the running version, regular-file location, size and SHA-256 in Rust. Expired/corrupt records are cleared and their files inside `updates_dir` are safely removed. The returned path has no Windows verbatim prefix.)
+- `update_clear_pending`: `{}` -> `null` (clears the persisted pending record and the application's cached downloaded path)
+- `update_install_and_restart`: `{}` -> `bool` (revalidates the pending package, then launches the hidden installer/apply helper; returns false when no verified newer package remains)
+- `get_app_info`: `{}` -> `{ "product_name": string, "version": string, "edition": "bundled"|"clean"|"portable"|"development", "repo_url": "https://github.com/popkter/FastCMD", "data_dir": string, "resources_dir": string, "scripts_dir": string }`
 - `get_user_guide`: `{}` -> `object`
+
+`UpdateRelease` keeps the original fields `version`, `name` (asset filename), `url`, `size` (bytes), `sha256` and `checksum_url`. It also contains `release_name` (trimmed release title, falling back to `FastCmd <version>`), `notes` (trimmed Markdown or null), `release_page_url` (HTTPS release page), `published_at` (GitHub timestamp or null), `prerelease` (boolean), and `edition` (`bundled`, `clean`, `portable`, or null). Optional string fields `tag_name`, `fallback_url` and `fallback_checksum_url` retain the selected tag and alternate package/sidecar URLs. All added fields have deserialization defaults for older clients. Releases are selected from `popkter/FastCMD` using the running executable's `edition.json`; development builds use the documented asset preference order. The controller preserves the complete release object when calling `update_download`.
+
+`check_for_updates` tries GitHub first and requests `https://fastcmd.site/api/releases` only if the primary release check fails; a successful result, including `null`, does not fetch the proxy list. Standard Windows x64 assets pair GitHub URLs with official `/downloads/tag/{tag}/{asset}` URLs for the same tag. Missing SHA-256 values may be resolved through the primary HTTPS sidecar and then its fallback. Package download failure retries the alternate HTTPS URL from zero, clearing partial bytes and hash state, emitting progress `0`, and enforcing the same size and SHA-256 checks. User cancellation never starts a fallback. Source selection is automatic and adds no settings or dialog controls. The website's existing `/api/release` and `/downloads/latest/*` contracts remain unchanged.
+
+`PendingUpdateInfo` is `{ "version": string, "name": string, "path": string, "size": number, "sha256": string }`. It describes a verified local package; it does not replace the richer release metadata already held by the controller. While a check is in progress, its async reply owns UI state. The controller maps Rust `current` to `idle` and `ready` to `downloaded`, and preserves a verified pending package when checking fails or returns that same version.
+
+Pending inspection and clearing return `busy` while a download is active, so validation cannot remove a newly published same-name package before its new integrity record is persisted.
 
 ### 3. Terminal (ConPTY + Groups + Tabs)
 - `terminal_list_tabs`: `{}` -> `TerminalGroupState[]`
-- `terminal_create_group`: `{ "title": string, "color": string }` -> `string` (group_id)
+- `terminal_create_group`: `{ "title": string, "color": string, "persistent"?: bool }` -> `string` (group_id; `persistent` defaults to `true`; only persistent groups are saved in `terminal.open_groups`)
 - `terminal_update_group`: `{ "group_id": string, "title": string, "color": string, "collapsed": bool }` -> `null`
 - `terminal_reorder_group`: `{ "group_id": string, "index": number }` -> `null`
 - `terminal_close_group`: `{ "group_id": string }` -> `null`

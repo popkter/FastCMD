@@ -68,6 +68,7 @@ fn executable_in(runtime: &Path, kind: PluginKind) -> Result<PathBuf, InfraError
                 "bin/ffprobe"
             }),
             runtime.join("LICENSE"),
+            runtime.join("README.txt"),
         ]);
     }
     for path in required {
@@ -425,11 +426,29 @@ impl PluginService {
                     Err(InfraError::Busy(_)) => continue,
                     result => result?,
                 };
-                plugin.cleanup(
-                    read_record(&plugin.root)?
-                        .and_then(|r| r.directory)
-                        .as_deref(),
-                )?;
+                let record = match read_record(&plugin.root) {
+                    Ok(record) => record,
+                    Err(error) => {
+                        tracing::warn!(?kind, %error, "quarantining corrupt plugin installation record");
+                        let record_path = plugin.root.join("installed.json");
+                        match AtomicJsonFile::new(self.paths.backups_dir())
+                            .backup(&record_path, "corrupt")
+                        {
+                            Ok(_) => {
+                                if let Err(error) = fs::remove_file(&record_path) {
+                                    tracing::warn!(?kind, %error, "could not remove corrupt plugin installation record");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(?kind, %error, "could not back up corrupt plugin installation record");
+                            }
+                        }
+                        // Without a valid record we cannot identify the active
+                        // directory. Preserve every runtime during this recovery.
+                        continue;
+                    }
+                };
+                plugin.cleanup(record.and_then(|r| r.directory).as_deref())?;
             }
         }
         Ok(())
@@ -760,7 +779,7 @@ fn http_client() -> Result<reqwest::Client, InfraError> {
     Ok(reqwest::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(600))
+        .read_timeout(Duration::from_secs(60))
         .user_agent(concat!("FastCmd/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }

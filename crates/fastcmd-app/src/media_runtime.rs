@@ -128,6 +128,7 @@ mod tests {
             )?;
         }
         fs::write(runtime.join("LICENSE"), b"fixture license")?;
+        fs::write(runtime.join("README.txt"), b"fixture readme")?;
         fs::write(
             root.join("installed.json"),
             serde_json::to_vec(&serde_json::json!({

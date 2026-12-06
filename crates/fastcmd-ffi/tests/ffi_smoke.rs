@@ -309,6 +309,7 @@ fn media_plugin_is_optional_and_uses_one_protected_runtime() {
     std::fs::write(&ffmpeg, b"fixture").unwrap();
     std::fs::write(&ffprobe, b"fixture").unwrap();
     std::fs::write(plugin.join("fixture/runtime/LICENSE"), b"fixture license").unwrap();
+    std::fs::write(plugin.join("fixture/runtime/README.txt"), b"fixture readme").unwrap();
     std::fs::write(
         plugin.join("installed.json"),
         serde_json::to_vec(&json!({
@@ -369,6 +370,97 @@ fn media_plugin_is_optional_and_uses_one_protected_runtime() {
         .unwrap();
     assert_eq!(ffmpeg["available"], false);
     assert_eq!(ffmpeg["record"]["removed"], true);
+}
+
+#[test]
+fn corrupt_plugin_records_do_not_block_startup_or_plugin_listing() {
+    use fastcmd_domain::{AppPaths, PluginKind};
+    use fastcmd_infra::runtime::plugin_service::PluginService;
+
+    let root = tempfile::tempdir().unwrap();
+    let resources = root.path().join("resources");
+    std::fs::create_dir_all(resources.join("tools")).unwrap();
+    let data = root.path().join("data");
+    let paths = AppPaths::new(&data);
+    let plugin = paths.plugins_dir().join("ffmpeg");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let record_path = plugin.join("installed.json");
+    let corrupt = b"{broken json";
+    std::fs::write(&record_path, corrupt).unwrap();
+
+    let handle = open_workspace_with_resources(&data, &resources);
+    assert!(handle.ok("get_app_info", json!({})).is_object());
+    assert!(!record_path.exists());
+    let backups = std::fs::read_dir(paths.backups_dir())
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read(backups[0].path()).unwrap(), corrupt);
+    assert_eq!(
+        handle
+            .ok("list_plugins", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(handle
+        .invoke("get_media_runtime", json!({}))
+        .get("error")
+        .is_some());
+
+    // Corruption introduced after startup must not make the whole list RPC fail.
+    for kind in ["python", "android", "powershell", "ffmpeg"] {
+        let directory = paths.plugins_dir().join(kind);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("installed.json"), corrupt).unwrap();
+    }
+    let plugins = handle.ok("list_plugins", json!({}));
+    assert_eq!(plugins.as_array().unwrap().len(), 4);
+    for row in plugins.as_array().unwrap() {
+        assert!(row["record"].is_null());
+        assert_eq!(row["available"], false);
+        assert!(row["resolved_path"].is_null());
+    }
+    let failure = handle.invoke("get_media_runtime", json!({}));
+    assert!(failure["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("修复"));
+
+    // A normal offline seed installation can repair the quarantined plugin.
+    let service = PluginService::new(paths);
+    service.recover().unwrap();
+    let package = service.discover_latest_package(PluginKind::Ffmpeg).unwrap();
+    let seed = plugin.join("seed");
+    std::fs::create_dir_all(seed.join("runtime/bin")).unwrap();
+    std::fs::write(
+        seed.join("package.json"),
+        serde_json::to_vec(&package).unwrap(),
+    )
+    .unwrap();
+    for name in ["ffmpeg", "ffprobe"] {
+        std::fs::write(
+            seed.join("runtime/bin")
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+            b"fixture executable",
+        )
+        .unwrap();
+    }
+    for name in ["LICENSE", "README.txt"] {
+        std::fs::write(seed.join("runtime").join(name), b"fixture document").unwrap();
+    }
+    assert!(service.seed(PluginKind::Ffmpeg).unwrap());
+    assert!(handle.ok("get_media_runtime", json!({}))["ffmpeg"].is_string());
+    let plugins = handle.ok("list_plugins", json!({}));
+    let ffmpeg = plugins
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "ffmpeg")
+        .unwrap();
+    assert_eq!(ffmpeg["available"], true);
 }
 
 #[test]
@@ -567,6 +659,13 @@ fn python_doctor_inline_source() {
 fn cancellation_and_local_update_dispatch() {
     let data = tempfile::tempdir().unwrap();
     let handle = open_workspace(data.path());
+    let info = handle.ok("get_app_info", json!({}));
+    assert_eq!(info["repo_url"], "https://github.com/popkter/FastCMD");
+    assert!(matches!(
+        info["edition"].as_str(),
+        Some("bundled" | "clean" | "portable" | "development")
+    ));
+    assert!(handle.ok("update_get_pending", json!({})).is_null());
     for kind in ["python", "android", "powershell"] {
         assert_eq!(
             handle.ok("plugin_cancel_install", json!({"kind": kind})),
@@ -600,7 +699,56 @@ fn cancellation_and_local_update_dispatch() {
     );
     let config = handle.ok("get_config", json!({}));
     assert_eq!(config["update"]["pending_update"]["version"], "99.0.0");
+    assert_eq!(
+        config["update"]["pending_update"]["file_name"],
+        "test-update.zip"
+    );
     assert_eq!(handle.ok("update_cancel_download", json!({})), false);
+    let pending = handle.ok("update_get_pending", json!({}));
+    assert_eq!(pending["version"], "99.0.0");
+    assert_eq!(pending["name"], "test-update.zip");
+    assert_eq!(pending["path"], downloaded);
+    assert!(!pending["path"].as_str().unwrap().starts_with(r"\\?\"));
+    assert_eq!(pending["size"], contents.len());
+    assert_eq!(pending["sha256"].as_str().unwrap().len(), 64);
+
+    // Resuming uses persisted integrity metadata, including after a process restart.
+    drop(handle);
+    let handle = open_workspace(data.path());
+    assert_eq!(handle.ok("update_get_pending", json!({})), pending);
+    let mut changed = contents.to_vec();
+    changed[0] ^= 1;
+    std::fs::write(downloaded.as_str().unwrap(), changed).unwrap();
+    assert!(handle.ok("update_get_pending", json!({})).is_null());
+    assert!(handle.ok("get_config", json!({}))["update"]["pending_update"].is_null());
+    assert!(!Path::new(downloaded.as_str().unwrap()).exists());
+    assert_eq!(handle.ok("update_install_and_restart", json!({})), false);
+    assert!(handle.ok("update_clear_pending", json!({})).is_null());
+}
+
+#[test]
+fn pending_update_clear_and_version_validation() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let source = data.path().join("update.zip");
+    std::fs::write(&source, b"offline fixture").unwrap();
+    let mut release = json!({
+        "version": "99.0.0", "name": "pending.zip",
+        "url": reqwest::Url::from_file_path(&source).unwrap().to_string(),
+        "size": 15, "sha256": null, "checksum_url": null
+    });
+    handle.ok("update_download", json!({"release": release}));
+    assert!(handle.ok("update_get_pending", json!({})).is_object());
+    assert!(handle.ok("update_clear_pending", json!({})).is_null());
+    assert!(handle.ok("get_config", json!({}))["update"]["pending_update"].is_null());
+    assert!(handle.ok("update_get_pending", json!({})).is_null());
+    assert_eq!(handle.ok("update_install_and_restart", json!({})), false);
+
+    release["version"] = json!(env!("CARGO_PKG_VERSION"));
+    let downloaded = handle.ok("update_download", json!({"release": release}));
+    assert!(handle.ok("update_get_pending", json!({})).is_null());
+    assert!(handle.ok("get_config", json!({}))["update"]["pending_update"].is_null());
+    assert!(!Path::new(downloaded.as_str().unwrap()).exists());
 }
 
 #[test]
