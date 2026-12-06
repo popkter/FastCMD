@@ -17,6 +17,7 @@ Rectangle {
     signal pluginManageRequested()
     signal terminalEnableRequested()
     signal userHelpRequested()
+    signal updateDialogRequested()
     color: "transparent"
 
     function scrollToBottom() {
@@ -486,6 +487,15 @@ Rectangle {
                     title: "应用更新"
                     description: "管理检查频率与版本渠道"
                     iconName: "autorenew"
+                    Text {
+                        objectName: "currentUpdateVersionLabel"
+                        Layout.fillWidth: true
+                        text: "当前版本：v" + root.updateBackend.currentVersion
+                              + " · " + root.updateBackend.currentEditionLabel
+                        color: _visualPalette.textSecondary
+                        font.pixelSize: Theme.fontSupporting
+                        wrapMode: Text.Wrap
+                    }
                     ToggleRow {
                         objectName: "automaticUpdatesToggle"
                         label: "自动检查更新"
@@ -555,6 +565,18 @@ Rectangle {
                         iconSpinning: root.updateBackend.state === "checking"
                         enabled: root.updateBackend.canChangeUpdateChannel
                         onClicked: root.updateBackend.checkForUpdates()
+                    }
+                    SettingsAction {
+                        objectName: "updateDialogButton"
+                        Layout.fillWidth: true
+                        implicitHeight: 36
+                        visible: root.updateBackend.state === "available"
+                                 || root.updateBackend.state === "downloading"
+                                 || root.updateBackend.state === "downloaded"
+                        text: root.updateBackend.state === "downloaded" ? "立即重启更新"
+                              : root.updateBackend.state === "downloading" ? "查看下载进度" : "查看新版本"
+                        iconName: root.updateBackend.state === "downloaded" ? "restart_alt" : "system_update"
+                        onClicked: root.updateDialogRequested()
                     }
                     Text {
                         Layout.fillWidth: true

@@ -33,6 +33,16 @@
 #include <cstdio>
 #include <stdexcept>
 
+struct UpdateControllerTestAccess {
+    static void finishCheck(UpdateController &controller, const RustResult &result, bool manual = true) {
+        // Exercise the real completion path without a GitHub request. Pending
+        // restoration still goes through the live Rust bridge and its checks.
+        controller.m_checking = true;
+        controller.setState(QStringLiteral("checking"), QStringLiteral("Offline check fixture"));
+        controller.finishCheck(result, manual);
+    }
+};
+
 namespace {
 // Unlike assert(), these checks remain active in the Release desktop build.
 void check(bool result, const char *expression, int line, const QString &detail = {}) {
@@ -978,15 +988,28 @@ void presetsLauncherUpdate() {
 
     UpdateController updater(&w.bridge);
     CHECK(!updater.cancelDownload());
+    CHECK(updater.releasePageUrl() == "https://github.com/popkter/FastCMD/releases");
+    const auto appInfo = w.call("get_app_info").toObject();
+    CHECK(appInfo["repo_url"].toString() == "https://github.com/popkter/FastCMD");
+    const auto edition = appInfo["edition"].toString();
+    CHECK(updater.currentEdition() == edition);
+    const auto editionLabel = edition == "bundled" ? QStringLiteral("集成插件版")
+        : edition == "clean" ? QStringLiteral("纯净安装版")
+        : edition == "portable" ? QStringLiteral("免安装便携版") : QStringLiteral("开发构建");
+    CHECK(updater.currentEditionLabel() == editionLabel);
     const QByteArray archive = QByteArray::fromHex("504b0506000000000000000000000000000000000000");
     const auto source = w.directory.filePath("source.zip");
     writeFile(source, archive);
     QJsonObject release{{"version", "99.0.0"}, {"name", "parity.zip"},
         {"url", QUrl::fromLocalFile(source).toString(QUrl::FullyEncoded)},
-        {"size", archive.size()}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex())}};
+        {"size", archive.size()}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex())},
+        {"release_name", "FastCmd parity release"}, {"notes", "## Changes\nVerified offline update."},
+        {"release_page_url", "https://github.com/popkter/FastCMD/releases/tag/v99.0.0"}};
     auto incorrect = release;
     incorrect["sha256"] = QString(64, '0');
+    incorrect.remove("release_name");
     CHECK(updater.downloadUpdate(incorrect));
+    CHECK(updater.releaseName() == "FastCmd v99.0.0");
     WAIT(updater.state() == "error");
     CHECK(updater.status().contains("checksum", Qt::CaseInsensitive));
     CHECK(updater.downloadPath().isEmpty());
@@ -1001,13 +1024,120 @@ void presetsLauncherUpdate() {
     }
     const auto downloaded = updater.downloadPath();
     CHECK(readFile(downloaded) == archive);
+    CHECK(QFileInfo(downloaded).fileName() == "parity.zip");
+    CHECK(updater.releaseName() == release["release_name"].toString());
+    CHECK(updater.releaseAssetName() == "parity.zip");
+    CHECK(updater.releaseNotes() == release["notes"].toString());
+    CHECK(updater.releasePageUrl() == release["release_page_url"].toString());
+    const auto pending = w.call("update_get_pending").toObject();
+    CHECK(pending["version"].toString() == "99.0.0" && pending["name"].toString() == "parity.zip");
+    CHECK(pending["size"].toInteger() == archive.size());
+    CHECK(pending["sha256"] == release["sha256"]);
+    CHECK(QFileInfo(pending["path"].toString()).canonicalFilePath() == QFileInfo(downloaded).canonicalFilePath());
     UpdateController restored(&w.bridge);
     CHECK(restored.state() == "downloaded" && restored.downloadProgress() == 100);
+    CHECK(restored.releaseName() == "FastCmd v99.0.0");
+    CHECK(restored.releaseAssetName() == "parity.zip");
+    CHECK(restored.releasePageUrl() == "https://github.com/popkter/FastCMD/releases");
     CHECK(QFileInfo(restored.downloadPath()).canonicalFilePath() == QFileInfo(downloaded).canonicalFilePath());
+    // Delivery from Rust and the async completion callback uses separate queues.
+    // Late check events must not overwrite an already validated pending update.
+    for (const auto &state : {"checking", "available", "current", "failed"}) {
+        w.bridge.appEventReceived("update_state_changed", QJsonObject{
+            {"state", state}, {"version", "100.0.0"}});
+        CHECK(restored.state() == "downloaded" && restored.downloadProgress() == 100);
+        CHECK(restored.availableVersion() == "99.0.0");
+        CHECK(restored.downloadPath() == pending["path"].toString());
+        CHECK(updater.releaseName() == release["release_name"].toString());
+        CHECK(updater.releaseNotes() == release["notes"].toString());
+    }
+    // All check outcomes must retain an already verified local package. The
+    // same-version result also refreshes metadata without requesting a download.
+    auto refreshedRelease = release;
+    refreshedRelease["release_name"] = "FastCmd refreshed release title";
+    refreshedRelease["notes"] = "## Updated notes\nKeep the verified local package.";
+    refreshedRelease["release_page_url"] = "https://github.com/popkter/FastCMD/releases/tag/V99.0.0";
+    int pendingNotifications = 0;
+    const auto pendingConnection = QObject::connect(&restored, &UpdateController::updateAvailable,
+        &restored, [&pendingNotifications] { ++pendingNotifications; });
+    const auto checkRetainedPending = [&] {
+        CHECK(restored.state() == "downloaded" && restored.downloadProgress() == 100);
+        CHECK(restored.canChangeUpdateChannel());
+        CHECK(restored.availableVersion() == "99.0.0");
+        CHECK(restored.downloadPath() == pending["path"].toString());
+        CHECK(restored.releaseName() == refreshedRelease["release_name"].toString());
+        CHECK(restored.releaseNotes() == refreshedRelease["notes"].toString());
+        CHECK(restored.releasePageUrl() == refreshedRelease["release_page_url"].toString());
+        CHECK(w.call("update_get_pending").toObject() == pending);
+    };
+    RustResult sameVersion;
+    sameVersion.ok = true;
+    sameVersion.value = refreshedRelease;
+    UpdateControllerTestAccess::finishCheck(restored, sameVersion);
+    checkRetainedPending();
+    CHECK(pendingNotifications == 1);
+    RustResult checkFailed;
+    checkFailed.errorMessage = "offline check failure";
+    UpdateControllerTestAccess::finishCheck(restored, checkFailed);
+    checkRetainedPending();
+    CHECK(restored.status().contains(checkFailed.errorMessage));
+    CHECK(restored.status().contains(QStringLiteral("仍可安装")));
+    CHECK(pendingNotifications == 2);
+    RustResult noRemoteRelease;
+    noRemoteRelease.ok = true;
+    noRemoteRelease.value = QJsonValue::Null;
+    UpdateControllerTestAccess::finishCheck(restored, noRemoteRelease);
+    checkRetainedPending();
+    CHECK(pendingNotifications == 3);
+    QObject::disconnect(pendingConnection);
     CHECK(restored.installLater());
     CHECK(w.call("update_cancel_download") == false);
     updater.shutdown();
     restored.shutdown();
+
+    const auto storedPending = w.call("get_config").toObject()["update"].toObject()["pending_update"].toObject();
+    // Equal-length tampering passed the former C++ existence/size checks. Startup
+    // must now consult Rust's SHA-256 validation and discard the stale record.
+    auto tampered = archive;
+    tampered[0] = 'X';
+    writeFile(downloaded, tampered);
+    UpdateController corrupted(&w.bridge);
+    CHECK(corrupted.state() == "idle" && corrupted.downloadPath().isEmpty());
+    CHECK(w.call("update_get_pending").isNull());
+    CHECK(w.call("get_config").toObject()["update"].toObject()["pending_update"].isNull());
+    CHECK(!QFileInfo::exists(downloaded));
+    corrupted.shutdown();
+
+    // A valid package for an older version is also rejected; comparing version
+    // strings for inequality would incorrectly offer this downgrade on startup.
+    writeFile(downloaded, archive);
+    auto obsoletePending = storedPending;
+    obsoletePending["version"] = "0.0.1";
+    auto updateConfig = w.call("get_config").toObject();
+    auto update = updateConfig["update"].toObject();
+    update["pending_update"] = obsoletePending;
+    updateConfig["update"] = update;
+    w.call("save_config", {{"config", updateConfig}});
+    UpdateController obsolete(&w.bridge);
+    CHECK(obsolete.state() == "idle" && obsolete.downloadPath().isEmpty());
+    CHECK(w.call("update_get_pending").isNull());
+    CHECK(w.call("get_config").toObject()["update"].toObject()["pending_update"].isNull());
+    CHECK(!QFileInfo::exists(downloaded));
+    obsolete.shutdown();
+
+    // An uninitialized bridge gives a deterministic asynchronous check failure
+    // without a network request. Events racing that callback must not win.
+    RustBridge offlineBridge;
+    UpdateController checking(&offlineBridge);
+    CHECK(checking.checkForUpdates());
+    CHECK(checking.state() == "checking");
+    offlineBridge.appEventReceived("update_state_changed", QJsonObject{
+        {"state", "available"}, {"version", "100.0.0"}});
+    CHECK(checking.state() == "checking" && checking.availableVersion().isEmpty());
+    WAIT(checking.state() == "error");
+    offlineBridge.appEventReceived("update_state_changed", QJsonObject{{"state", "current"}});
+    CHECK(checking.state() == "idle");
+    checking.shutdown();
 }
 } // namespace
 

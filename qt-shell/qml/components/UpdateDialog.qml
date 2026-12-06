@@ -71,10 +71,17 @@ AppDialog {
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.controller.releaseEditionLabel
+                          + (root.controller.totalSize.length > 0 ? " · " + root.controller.totalSize : "")
+                    color: _visualPalette.textSecondary
+                    font.pixelSize: Theme.fontSupporting
+                    wrapMode: Text.Wrap
+                }
 
                 DesktopScrollView {
                     id: releaseNotesScroll
-                    visible: root.controller.releaseNotes.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.preferredHeight: releaseNotesText.implicitHeight
@@ -85,7 +92,9 @@ AppDialog {
                     Text {
                         id: releaseNotesText
                         width: releaseNotesScroll.availableWidth
-                        text: root.controller.releaseNotes
+                        text: root.controller.releaseNotes.length > 0
+                              ? root.controller.releaseNotes
+                              : "暂无详细更新说明，可点击下方链接前往 GitHub 查看。"
                         textFormat: Text.MarkdownText
                         wrapMode: Text.Wrap
                         color: _visualPalette.textPrimary
@@ -136,6 +145,15 @@ AppDialog {
                 text: root.controller.status
                 color: _visualPalette.textPrimary
                 font.pixelSize: Theme.fontComponentTitle
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+            }
+            Text {
+                visible: root.controller.state === "downloaded"
+                Layout.fillWidth: true
+                text: "应用将自动关闭并完成安装，随后重新启动。"
+                color: _visualPalette.textSecondary
+                font.pixelSize: Theme.fontSupporting
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
             }

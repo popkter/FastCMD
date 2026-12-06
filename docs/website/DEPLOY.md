@@ -54,8 +54,11 @@ node docs/website/server/download-proxy.mjs
 ## 接口与版本策略
 
 - `GET /api/release` 返回最新有完整安装包及配套校验文件的非草稿发布（按发布时间，预发行版同样参与）。发布工作流允许只发布部分版本，未发布的版本卡片不可下载，不混用旧版本文件。
+- `GET /api/releases` 为桌面 OTA 返回按发布时间降序排列的非草稿发布列表，包含 stable 与 prerelease、标题、说明、发布时间及资产 digest。仅列出已上传且有配套 SHA-256 的三个标准版本及校验文件；下载地址为相对路径 `/downloads/tag/{tag}/{asset}`，无可用发布时返回 `[]`。
 - `GET /downloads/latest/{bundled,clean,portable}` 及对应 `.sha256`：只允许六个固定名称，支持 HEAD、Range/If-Range、206/416、原生下载进度和续传。服务端仅跟随到 GitHub 的 Release 文件 CDN，不转发 Token。
-- Release 元数据缓存 5 分钟，Node 进程或 Cloudflare 热 isolate 内共用；文件本身不在应用内缓存。多个 isolate/进程的刷新时间可能不同，下载或校验跨版本更新时应重新查看版本并重新下载。
+- `GET/HEAD /downloads/tag/{tag}/{asset}` 按发布 tag 锁定安装包或校验文件；tag 必须 URL 编码并存在于当前发布列表，asset 只允许 `bundled`、`clean`、`portable` 及对应 `.sha256`。支持与 latest 相同的 Range/If-Range、206/416 和安全流式转发，拒绝未发布版本与任意文件名。
+- 四类接口共用同一份清洗后的发布列表缓存，TTL 仍为 5 分钟，每次刷新仅请求一次 GitHub Releases API；文件本身不在应用内缓存。多个 isolate/进程的刷新时间可能不同，latest 下载或校验跨版本更新时应重新查看版本并重新下载。
+- 桌面 OTA 优先直连 GitHub，仅在请求失败时自动回退 `https://fastcmd.site/api/releases`；安装包与校验文件也可自动回退至同一 tag 的官网代理地址。GitHub 成功返回已是最新时不访问官网，不新增手动切换更新源的设置。
 - 未启用后端或后端异常时，页面显示提示，并提供 GitHub Releases 备用通道。
 
 ## 自测

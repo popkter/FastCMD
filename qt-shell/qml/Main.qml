@@ -683,6 +683,7 @@ ApplicationWindow {
                         onPluginManageRequested: powershellPluginDialog.open()
                         onTerminalEnableRequested: window.requestTerminalEnable()
                         onUserHelpRequested: window.openUserGuideDialog()
+                        onUpdateDialogRequested: window.queueUpdateDialog()
                     }
                 }
 

@@ -1,8 +1,10 @@
 use crate::{AppError, AppEvent, AppResult, EventSender};
-use fastcmd_domain::AppPaths;
+use fastcmd_domain::{AppEdition, AppPaths};
 use fastcmd_infra::{
     storage::config_repository::JsonConfigRepository,
-    updating::app_updater::{AppUpdater, PendingUpdateStore, UpdateRelease},
+    updating::app_updater::{
+        detect_current_edition, AppUpdater, PendingUpdateInfo, PendingUpdateStore, UpdateRelease,
+    },
 };
 use std::{
     path::PathBuf,
@@ -164,14 +166,30 @@ impl UpdateService {
         Ok(true)
     }
     pub fn ready(&self, current: &str) -> AppResult<Option<PathBuf>> {
-        let path = self.store.ready(current)?;
+        Ok(self.pending_update(current)?.map(|info| info.path))
+    }
+    pub fn pending_update(&self, current: &str) -> AppResult<Option<PendingUpdateInfo>> {
+        // A same-name package is published before its new record is persisted.
+        // Do not validate or clean that file against the previous record in between.
+        let active = self.cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if active.is_some() {
+            return Err(AppError::Busy("update download".into()));
+        }
+        let pending = self.store.ready_info(current)?;
         *self
             .downloaded_path
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = path.clone();
-        Ok(path)
+            .unwrap_or_else(|e| e.into_inner()) = pending.as_ref().map(|info| info.path.clone());
+        Ok(pending)
+    }
+    pub fn current_edition(&self) -> Option<AppEdition> {
+        detect_current_edition()
     }
     pub fn clear(&self) -> AppResult<()> {
+        let active = self.cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if active.is_some() {
+            return Err(AppError::Busy("update download".into()));
+        }
         self.store.clear()?;
         *self
             .downloaded_path

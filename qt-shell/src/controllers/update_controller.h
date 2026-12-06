@@ -2,14 +2,19 @@
 #include <QObject>
 #include <QJsonObject>
 class RustBridge;
+struct RustResult;
 class UpdateController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString currentVersion READ currentVersion CONSTANT)
+    Q_PROPERTY(QString currentEdition READ currentEdition CONSTANT)
+    Q_PROPERTY(QString currentEditionLabel READ currentEditionLabel CONSTANT)
     Q_PROPERTY(QString updateCheckFrequency READ updateCheckFrequency NOTIFY stateChanged)
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     Q_PROPERTY(QString status READ status NOTIFY stateChanged)
     Q_PROPERTY(QString availableVersion READ availableVersion NOTIFY stateChanged)
     Q_PROPERTY(QString releaseName READ releaseName NOTIFY stateChanged)
+    Q_PROPERTY(QString releaseAssetName READ releaseAssetName NOTIFY stateChanged)
+    Q_PROPERTY(QString releaseEditionLabel READ releaseEditionLabel NOTIFY stateChanged)
     Q_PROPERTY(QString releaseNotes READ releaseNotes NOTIFY stateChanged)
     Q_PROPERTY(QString releasePageUrl READ releasePageUrl NOTIFY stateChanged)
     Q_PROPERTY(QString downloadPath READ downloadPath NOTIFY stateChanged)
@@ -21,13 +26,17 @@ class UpdateController : public QObject {
 public:
     explicit UpdateController(RustBridge *bridge, QObject *parent = nullptr);
     QString currentVersion() const { return m_currentVersion; }
+    QString currentEdition() const { return m_currentEdition; }
+    QString currentEditionLabel() const;
     QString updateCheckFrequency() const { return m_config.value(QStringLiteral("update_check_frequency")).toString(QStringLiteral("weekly")); }
     QString state() const { return m_state; }
     QString status() const { return m_status; }
     QString availableVersion() const { return m_release.value(QStringLiteral("version")).toString(); }
-    QString releaseName() const { return m_release.value(QStringLiteral("name")).toString(); }
+    QString releaseName() const;
+    QString releaseAssetName() const { return m_release.value(QStringLiteral("name")).toString(); }
+    QString releaseEditionLabel() const;
     QString releaseNotes() const { return m_release.value(QStringLiteral("notes")).toString(); }
-    QString releasePageUrl() const { return m_release.value(QStringLiteral("release_page_url")).toString(availableVersion().isEmpty() ? QString() : QStringLiteral("https://github.com/popkter/PopToolProject/releases")); }
+    QString releasePageUrl() const;
     QString downloadPath() const { return m_downloadPath; }
     int downloadProgress() const { return m_progress; }
     QString downloadedSize() const { return m_downloadedSize; }
@@ -55,13 +64,17 @@ signals:
     void updateAvailable();
     void backgroundDownloadFinished();
 private:
+    friend struct UpdateControllerTestAccess;
     bool saveFields(const QJsonObject &fields);
     bool startCheck(bool manual);
+    void finishCheck(const RustResult &result, bool manual);
+    bool restorePendingUpdate(const QJsonObject &pending);
+    void clearDownloadInfo();
     void setState(const QString &state, const QString &status);
 
     RustBridge *m_bridge;
     QJsonObject m_config,m_release;
-    QString m_currentVersion,m_state=QStringLiteral("idle"),m_status,m_downloadedSize,m_totalSize,m_downloadPath;
+    QString m_currentVersion,m_currentEdition,m_state=QStringLiteral("idle"),m_status,m_downloadedSize,m_totalSize,m_downloadPath;
     int m_progress=0;
     bool m_closed=false,m_checking=false,m_background=false,m_downloading=false,m_installing=false;
 };

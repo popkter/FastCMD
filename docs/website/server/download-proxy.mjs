@@ -5,7 +5,7 @@ import { resolve, relative, isAbsolute, extname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createReleaseProxy, allowedAsset } from "../functions/_lib/release-proxy.js";
+import { createReleaseProxy, allowedAsset, allowedTag } from "../functions/_lib/release-proxy.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = {
@@ -84,20 +84,32 @@ export async function createWebsiteServer({ env = process.env, fetcher = fetch }
     try {
       // Check the raw target before URL normalization can remove dot segments.
       const raw = req.url.split("?")[0];
-      let pathname;
-      try { pathname = decodeURIComponent(raw); } catch { return error(res, 403); }
-      if (!pathname.startsWith("/") || pathname.startsWith("//") ||
-          /[\\:%\x00-\x1f\x7f]/.test(pathname) || pathname.split("/").some(part => part === ".." || part === ".")) {
+      // Decode tag segments separately: reject separators and dot segments,
+      // while preserving literal percent signs and punctuation in published tags.
+      const rawTagMatch = /^\/downloads\/tag\/([^/]+)\/([^/]+)$/.exec(raw);
+      let pathname, tag, taggedAsset;
+      try {
+        pathname = decodeURIComponent(raw);
+        if (rawTagMatch) {
+          tag = decodeURIComponent(rawTagMatch[1]);
+          taggedAsset = decodeURIComponent(rawTagMatch[2]);
+        }
+      } catch { return error(res, rawTagMatch ? 404 : 403); }
+      if (rawTagMatch && (!allowedTag(tag) || !allowedAsset(taggedAsset))) return error(res, 404);
+      if (!rawTagMatch && (!pathname.startsWith("/") || pathname.startsWith("//") ||
+          /[\\:%\x00-\x1f\x7f]/.test(pathname) || pathname.split("/").some(part => part === ".." || part === "."))) {
         return error(res, 403);
       }
       if (!["GET", "HEAD"].includes(req.method)) return error(res, 405);
       const assetMatch = /^\/downloads\/latest\/([^/]+)$/.exec(pathname);
-      if (pathname === "/api/release" || assetMatch) {
+      if (pathname === "/api/release" || pathname === "/api/releases" || assetMatch || rawTagMatch) {
         if (assetMatch && !allowedAsset(assetMatch[1])) return error(res, 404);
-        const request = new Request("http://localhost" + pathname, {
+        const request = new Request("http://localhost" + raw, {
           method: req.method, headers: req.headers, signal: controller.signal
         });
-        const response = assetMatch ? await proxy.download(request, assetMatch[1]) : await proxy.release(request);
+        const response = rawTagMatch ? await proxy.downloadTag(request, tag, taggedAsset)
+          : assetMatch ? await proxy.download(request, assetMatch[1])
+          : pathname === "/api/releases" ? await proxy.releases(request) : await proxy.release(request);
         await sendResponse(res, response, req.method);
       } else {
         await serveStatic(req, res, pathname, base);

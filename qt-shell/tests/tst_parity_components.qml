@@ -306,6 +306,8 @@ Item {
     }
     QtObject {
         id: updateBackend
+        property string currentVersion: "2.0.0-alpha.1"
+        property string currentEditionLabel: "集成插件版"
         property string updateCheckFrequency: "weekly"
         property bool canChangeUpdateChannel: true
         property bool prereleaseUpdatesEnabled: false
@@ -415,6 +417,9 @@ Item {
             backend.selectedSerial = ""
             backend.processSerial = ""
             backend.refreshCalls = 0
+            updateBackend.state = "idle"
+            updateBackend.status = ""
+            updateBackend.canChangeUpdateChannel = true
         }
         function test_hoverTipInScaledClippedWindow() {
             const window = createTemporaryObject(hoverTipWindow, harness)
@@ -1126,6 +1131,42 @@ Item {
             waitForRendering(panel)
             panel.runSelectedTool()
             compare(backend.runCalls, 1)
+        }
+        function test_settingsUpdateActions() {
+            const page = createTemporaryObject(settingsComponent, harness, {
+                controller: settingsBackend, updateBackend: updateBackend
+            })
+            verify(page)
+            waitForRendering(page)
+            const version = findChild(page, "currentUpdateVersionLabel")
+            const button = findChild(page, "updateDialogButton")
+            const scroll = findChild(page, "settingsScroll")
+            verify(version && button && scroll)
+            compare(version.text, "当前版本：v2.0.0-alpha.1 · 集成插件版")
+            const requested = createTemporaryObject(signalSpyComponent, harness, {
+                target: page, signalName: "updateDialogRequested"
+            })
+            verify(requested && requested.valid)
+            verify(!button.visible)
+            const states = [
+                {state: "available", text: "查看新版本"},
+                {state: "downloading", text: "查看下载进度"},
+                {state: "downloaded", text: "立即重启更新"}
+            ]
+            for (let i = 0; i < states.length; ++i) {
+                updateBackend.state = states[i].state
+                tryCompare(button, "visible", true)
+                compare(button.text, states[i].text)
+                waitForRendering(page)
+                const y = button.mapToItem(scroll.contentItem, 0, 0).y
+                scroll.contentY = Math.max(0, Math.min(y - scroll.height / 2,
+                    scroll.contentHeight - scroll.height))
+                waitForRendering(page)
+                click(button)
+                compare(requested.count, i + 1)
+            }
+            updateBackend.state = "idle"
+            tryCompare(button, "visible", false)
         }
         function test_themeStyleSelection() {
             settingsBackend.themeStyle = "material3"

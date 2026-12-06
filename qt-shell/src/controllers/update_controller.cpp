@@ -3,29 +3,41 @@
 #include <QDateTime>
 #include <QCoreApplication>
 #include <QLocale>
-#include <QFileInfo>
-#include <QDir>
+namespace {
+QString editionLabel(const QString &edition) {
+    if (edition==QStringLiteral("bundled")) return QStringLiteral("集成插件版");
+    if (edition==QStringLiteral("clean")) return QStringLiteral("纯净安装版");
+    if (edition==QStringLiteral("portable")) return QStringLiteral("免安装便携版");
+    return QStringLiteral("开发构建");
+}
+}
 UpdateController::UpdateController(RustBridge *bridge,QObject *parent) : QObject(parent),m_bridge(bridge) {
     const auto info=bridge->invoke(QStringLiteral("get_app_info")).object();
     m_currentVersion=info.value(QStringLiteral("version")).toString();
+    m_currentEdition=info.value(QStringLiteral("edition")).toString(QStringLiteral("development")).toLower();
     m_config=bridge->invoke(QStringLiteral("get_config")).object().value(QStringLiteral("update")).toObject();
-    const auto pending=m_config.value(QStringLiteral("pending_update")).toObject();
-    const auto filename=pending.value(QStringLiteral("file_name")).toString();
-    const auto version=pending.value(QStringLiteral("version")).toString();
-    const auto size=pending.value(QStringLiteral("size")).toInteger();
-    const auto dataDir=info.value(QStringLiteral("data_dir")).toString();
-    if (!dataDir.isEmpty() && !filename.isEmpty() && QFileInfo(filename).fileName()==filename && !version.isEmpty() && version!=m_currentVersion && size>0) {
-        const QFileInfo file(QDir(dataDir).filePath(QStringLiteral("updates/")+filename));
-        if (file.isFile() && file.size()==size) {
-            m_downloadPath=file.absoluteFilePath();
-            m_release={{QStringLiteral("version"),version},{QStringLiteral("name"),filename},{QStringLiteral("size"),size}};
-            m_totalSize=m_downloadedSize=QLocale().formattedDataSize(size);
-            m_progress=100; m_state=QStringLiteral("downloaded"); m_status=QStringLiteral("有待安装的更新");
-        }
-    }
+    const auto pending=bridge->invoke(QStringLiteral("update_get_pending"));
+    if (pending.ok) restorePendingUpdate(pending.object());
     connect(bridge,&RustBridge::appEventReceived,this,[this](const QString &type,const QJsonValue &payload){
-        if (m_closed || type!=QStringLiteral("update_state_changed")) return;
+        // The check reply contains the complete release. Check events can arrive
+        // before it and must not overwrite the pending download or its metadata.
+        if (m_closed || m_checking || type!=QStringLiteral("update_state_changed")) return;
         const auto p=payload.toObject();
+        auto state=p.value(QStringLiteral("state")).toString(m_state);
+        // Check notifications may also be queued after the RPC callback. Only
+        // that callback can publish a discovered release with complete metadata.
+        if (state==QStringLiteral("checking") || state==QStringLiteral("available")) return;
+        // Download completion and failure are owned by their RPC reply too. A
+        // delayed progress event must not revive a completed or cancelled task.
+        if (!m_downloading && (state==QStringLiteral("downloading") || state==QStringLiteral("ready")
+            || state==QStringLiteral("cancelled") || state==QStringLiteral("error"))) return;
+        if ((m_state==QStringLiteral("downloaded") || m_state==QStringLiteral("available")
+            || m_installing) && (state==QStringLiteral("current") || state==QStringLiteral("failed"))) return;
+        if (state==QStringLiteral("ready")) state=QStringLiteral("downloaded");
+        if (state==QStringLiteral("current")) state=QStringLiteral("idle");
+        if (state==QStringLiteral("failed")) state=QStringLiteral("error");
+        if (state==QStringLiteral("cancelled")) state=QStringLiteral("available");
+        if (m_downloading && state!=QStringLiteral("downloading")) return;
         const auto previous=m_state;
         const auto version=p.value(QStringLiteral("version")).toString();
         if (!version.isEmpty()) m_release.insert(QStringLiteral("version"),version);
@@ -34,17 +46,44 @@ UpdateController::UpdateController(RustBridge *bridge,QObject *parent) : QObject
             const auto size=m_release.value(QStringLiteral("size")).toInteger();
             if (size>0) m_downloadedSize=QLocale().formattedDataSize(size*m_progress/100);
         }
-        auto state=p.value(QStringLiteral("state")).toString(m_state);
-        if (state==QStringLiteral("ready")) state=QStringLiteral("downloaded");
-        if (state==QStringLiteral("failed")) state=QStringLiteral("error");
-        if (state==QStringLiteral("cancelled")) state=QStringLiteral("available");
-        if (m_downloading && state!=QStringLiteral("downloading")) return;
         setState(state,m_status);
-        if (!m_checking && previous!=m_state && m_state==QStringLiteral("available")) emit updateAvailable();
+        if (previous!=m_state && m_state==QStringLiteral("available")) emit updateAvailable();
         if (previous!=m_state && m_state==QStringLiteral("downloaded") && m_background) {
             m_background=false; emit backgroundDownloadFinished();
         }
     });
+}
+QString UpdateController::currentEditionLabel() const { return editionLabel(m_currentEdition); }
+QString UpdateController::releaseEditionLabel() const {
+    return editionLabel(m_release.value(QStringLiteral("edition")).toString(m_currentEdition));
+}
+QString UpdateController::releaseName() const {
+    const auto name=m_release.value(QStringLiteral("release_name")).toString().trimmed();
+    if (!name.isEmpty()) return name;
+    return availableVersion().isEmpty()?releaseAssetName():QStringLiteral("FastCmd v")+availableVersion();
+}
+QString UpdateController::releasePageUrl() const {
+    const auto url=m_release.value(QStringLiteral("release_page_url")).toString().trimmed();
+    return url.isEmpty()?QStringLiteral("https://github.com/popkter/FastCMD/releases"):url;
+}
+void UpdateController::clearDownloadInfo() {
+    m_progress=0; m_downloadPath.clear(); m_downloadedSize.clear(); m_totalSize.clear();
+}
+bool UpdateController::restorePendingUpdate(const QJsonObject &pending) {
+    const auto version=pending.value(QStringLiteral("version")).toString();
+    const auto path=pending.value(QStringLiteral("path")).toString();
+    if (version.isEmpty() || path.isEmpty()) return false;
+    // Only Rust supplies this record after SemVer, size and SHA-256 validation.
+    // Retain release notes and links discovered during the current session.
+    if (availableVersion()!=version) m_release={};
+    for (const auto &key : {QStringLiteral("version"),QStringLiteral("name"),QStringLiteral("size"),QStringLiteral("sha256")})
+        m_release.insert(key,pending.value(key));
+    m_downloadPath=path;
+    const auto size=pending.value(QStringLiteral("size")).toInteger();
+    m_totalSize=m_downloadedSize=size>0?QLocale().formattedDataSize(size):QString();
+    m_progress=100;
+    setState(QStringLiteral("downloaded"),QStringLiteral("新版本已下载完成，可立即重启更新"));
+    return true;
 }
 void UpdateController::setState(const QString &state,const QString &status) {
     m_state=state; m_status=status; emit stateChanged();
@@ -69,7 +108,9 @@ void UpdateController::setUpdateCheckFrequency(const QString &value) {
 bool UpdateController::setPrereleaseUpdatesEnabled(bool enabled) {
     if (!canChangeUpdateChannel()) return false;
     if (!saveFields({{QStringLiteral("prerelease_updates_enabled"),enabled}})) return false;
-    m_release={}; setState(QStringLiteral("idle"),QString()); return true;
+    const auto pending=m_bridge->invoke(QStringLiteral("update_get_pending"));
+    if (pending.ok && restorePendingUpdate(pending.object())) return true;
+    m_release={}; clearDownloadInfo(); setState(QStringLiteral("idle"),QString()); return true;
 }
 bool UpdateController::checkForUpdates() { return startCheck(true); }
 bool UpdateController::checkForUpdatesAutomatically() {
@@ -83,26 +124,52 @@ bool UpdateController::checkForUpdatesAutomatically() {
 }
 bool UpdateController::startCheck(bool manual) {
     if (!canChangeUpdateChannel()) return false;
-    m_checking=true; m_release={}; m_progress=0; m_downloadPath.clear(); m_downloadedSize.clear(); m_totalSize.clear();
+    m_checking=true;
     setState(QStringLiteral("checking"),QStringLiteral("正在检查更新…"));
     m_bridge->invokeAsync(QStringLiteral("check_for_updates"),{{QStringLiteral("prereleases"),prereleaseUpdatesEnabled()}},this,
-        [this,manual](const RustResult &r){
-            if (m_closed) return;
-            m_checking=false;
-            if (!r.ok) { setState(QStringLiteral("error"),r.errorMessage); return; }
-            const double now=static_cast<double>(QDateTime::currentSecsSinceEpoch());
-            QJsonObject fields{{QStringLiteral("last_update_check_at"),now}};
-            if (!manual) fields.insert(QStringLiteral("last_auto_update_check_at"),now);
-            if (!saveFields(fields)) return;
-            m_release=r.object();
-            if (m_release.isEmpty() || (!manual && availableVersion()==m_config.value(QStringLiteral("skipped_update_version")).toString())) {
-                m_release={}; setState(QStringLiteral("idle"),QStringLiteral("当前已是最新版本")); return;
-            }
-            const auto size=m_release.value(QStringLiteral("size")).toInteger();
-            m_totalSize=size>0?QLocale().formattedDataSize(size):QString();
-            setState(QStringLiteral("available"),QStringLiteral("发现新版本")); emit updateAvailable();
-        });
+        [this,manual](const RustResult &r){ finishCheck(r,manual); });
     return true;
+}
+void UpdateController::finishCheck(const RustResult &r,bool manual) {
+    if (m_closed) return;
+    const auto pendingResult=m_bridge->invoke(QStringLiteral("update_get_pending"));
+    const auto pending=pendingResult.ok?pendingResult.object():QJsonObject();
+    m_checking=false;
+    if (!r.ok) {
+        if (restorePendingUpdate(pending)) {
+            m_status=QStringLiteral("检查更新失败：")+r.errorMessage+QStringLiteral("；已下载的更新仍可安装");
+            emit stateChanged();
+            if (manual) emit updateAvailable();
+        } else {
+            clearDownloadInfo(); setState(QStringLiteral("error"),r.errorMessage);
+        }
+        return;
+    }
+    const double now=static_cast<double>(QDateTime::currentSecsSinceEpoch());
+    QJsonObject fields{{QStringLiteral("last_update_check_at"),now}};
+    if (!manual) fields.insert(QStringLiteral("last_auto_update_check_at"),now);
+    if (!saveFields(fields)) {
+        if (restorePendingUpdate(pending) && manual) emit updateAvailable();
+        return;
+    }
+    const auto release=r.object();
+    const auto version=release.value(QStringLiteral("version")).toString();
+    if (!release.isEmpty() && version==pending.value(QStringLiteral("version")).toString()) {
+        m_release=release;
+        if (restorePendingUpdate(pending)) { emit updateAvailable(); return; }
+    }
+    if (release.isEmpty() || (!manual && version==m_config.value(QStringLiteral("skipped_update_version")).toString())) {
+        if (restorePendingUpdate(pending)) {
+            if (manual) emit updateAvailable();
+        } else {
+            m_release={}; clearDownloadInfo(); setState(QStringLiteral("idle"),QStringLiteral("当前已是最新版本"));
+        }
+        return;
+    }
+    m_release=release; clearDownloadInfo();
+    const auto size=m_release.value(QStringLiteral("size")).toInteger();
+    m_totalSize=size>0?QLocale().formattedDataSize(size):QString();
+    setState(QStringLiteral("available"),QStringLiteral("发现新版本")); emit updateAvailable();
 }
 bool UpdateController::downloadUpdate() {
     if (m_closed || m_downloading || m_release.isEmpty() || m_state!=QStringLiteral("available")) return false;
