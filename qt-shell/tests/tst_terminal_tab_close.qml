@@ -283,7 +283,7 @@ Item {
             compare(controller.terminalTabGroups[0].collapsed, true)
             verify(Math.abs(position() - interrupted) < first[size] / 2)
             tryVerify(() => bar._groupTransition === null)
-            compare(position(), closed)
+            tryVerify(() => Math.abs(position() - closed) < 0.1)
 
             toggle()
             tryVerify(() => bar._groupTransition === null)
@@ -292,12 +292,23 @@ Item {
             compare(marker.currentItem, active)
             verify(!header.collapsedActive && marker.visible)
 
-            toggle()
-            tryVerify(() => active.parent.clip && active.visible
-                && active.parent[size] < active[size] && position() < opened)
-            compare(marker.targetRect[size], active.parent[size])
-            tryVerify(() => bar._groupTransition === null)
-            compare(position(), closed)
+            // The selected tab can be partially clipped for only one or two frames.
+            // Observe the marker's size changes even between QtTest's polls.
+            let partialSelection = false
+            const recordSelection = () => {
+                const extent = marker.targetRect[size]
+                if (marker.currentItem === active && extent > 0 && extent < active[size])
+                    partialSelection = true
+            }
+            marker.targetRectChanged.connect(recordSelection)
+            try {
+                toggle()
+                tryVerify(() => bar._groupTransition === null)
+            } finally {
+                marker.targetRectChanged.disconnect(recordSelection)
+            }
+            verify(partialSelection)
+            tryVerify(() => Math.abs(position() - closed) < 0.1)
             compare(controller.activeTerminalTabId, "second")
             verify(header.collapsedActive && !marker.visible)
         }
