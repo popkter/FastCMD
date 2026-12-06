@@ -8,6 +8,7 @@ Item {
     required property var parentWindow
     property bool tabsInTitleBar: false
     property var createTitleBarTab: null
+    property TerminalTabLayoutTransition tabLayoutTransition: null
     signal createScriptRequested(string command, string kind)
     function focusTerminal() { terminalConsole.focusTerminal() }
     function createTab(pointer) { terminalConsole.createTab(pointer) }
@@ -21,6 +22,7 @@ Item {
         parentWindow: root.parentWindow
         tabsInTitleBar: root.tabsInTitleBar
         createTitleBarTab: root.createTitleBarTab
+        tabLayoutTransition: root.tabLayoutTransition
         onCreateScriptRequested: function(command, kind) {
             root.createScriptRequested(command, kind)
         }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtTest
 import QtQuick.Layouts
 import "../qml/components"
@@ -97,6 +98,11 @@ Item {
             height: 380
             parentWindow: null
         }
+    }
+
+    Component {
+        id: layoutTransitionComponent
+        TerminalTabLayoutTransition {}
     }
 
     Component {
@@ -327,6 +333,10 @@ Item {
                 verify(!findChild(bar, "terminalTabDeparture_new1"))
 
                 preferences.reducedMotion = false
+                const hostWindow = bar.Window.window
+                hostWindow.requestActivate()
+                tryCompare(hostWindow, "active", true)
+                bar.forceActiveFocus()
                 keyClick(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
                 const keyboardTab = findChild(bar, "terminalTab_new2")
                 verify(keyboardTab)
@@ -790,6 +800,88 @@ Item {
             tryCompare(sidebar, "width", 216)
             compare(footer.width, 216)
             compare(flick.width, 204)
+        }
+        function test_terminalLayoutTransition() {
+            const preferences = createTemporaryQmlObject(
+                'import QtQuick; QtObject { property bool reducedMotion: false }', harness)
+            const previousPreferences = Theme.motionPreferences
+            Theme.motionPreferences = preferences
+            try {
+                bar.visible = false
+                controller.terminalTabLayout = "horizontal"
+                titleHost.width = 960
+                for (let i = 1; i <= 8; ++i)
+                    controller.terminalTabs = controller.terminalTabs.concat({
+                        tabId: "extra" + i, title: "Extra " + i, active: false, groupId: ""
+                    })
+                const transition = createTemporaryObject(layoutTransitionComponent, harness, {controller: controller})
+                verify(transition)
+                const page = createTemporaryObject(consoleComponent, harness, {
+                    y: titleHost.titleBarHeight,
+                    controller: controller, tabsInTitleBar: true, tabLayoutTransition: transition
+                })
+                const title = createTemporaryObject(titleBarComponent, harness, {tabLayoutTransition: transition})
+                verify(page && title)
+                const terminal = findChild(page, "terminalView")
+                const content = findChild(page, "terminalContentSurface")
+                const loader = findChild(title, "titleBarTerminalTabs")
+                const toHorizontal = findChild(title, "titleBarSwitchTerminalLayout")
+                verify(terminal && content && loader && loader.item && toHorizontal)
+                const toVertical = findChild(loader.item, "terminalSwitchVerticalButton")
+                const strip = findChild(loader.item, "terminalTabFlick")
+                const captionClip = findChild(loader.item, "terminalCaptionTabClip")
+                verify(toVertical && strip && captionClip)
+                waitForRendering(title)
+                const fullWidth = terminal.width
+                const top = content.mapToItem(harness, 0, 0).y
+                const horizontalSwitchX = toVertical.mapToItem(title, 0, 0).x
+                const horizontalStripWidth = strip.width
+                mouseClick(toVertical, toVertical.width / 2, toVertical.height / 2)
+                compare(controller.terminalTabLayout, "vertical")
+                tryVerify(() => transition.progress > .12 && transition.progress < .8)
+                verify(content.x > 0 && content.x < controller.terminalSidebarWidth + 10)
+                compare(content.mapToItem(harness, 0, 0).y, top)
+                compare(terminal.width, fullWidth)
+                compare(terminal.sessionId, "first")
+                const beforeReverse = transition.progress
+                // The pointer can still be over the button's just-displayed position.
+                mouseClick(toHorizontal, toHorizontal.width + Theme.space12, toHorizontal.height / 2)
+                compare(controller.terminalTabLayout, "horizontal")
+                verify(transition.progress > 0 && transition.progress < 1,
+                    "progress on reverse: " + transition.progress + ", previous: " + beforeReverse)
+                tryVerify(() => transition.progress < beforeReverse)
+                tryCompare(transition, "progress", 0)
+                tryCompare(content, "x", 0)
+
+                mouseClick(findChild(loader.item, "terminalSwitchVerticalButton"))
+                tryCompare(transition, "progress", 1)
+                tryCompare(content, "x", controller.terminalSidebarWidth + 10)
+                verify(terminal.width < fullWidth)
+                controller.activateTerminalTab("extra8")
+                const verticalSwitchX = toHorizontal.mapToItem(title, 0, 0).x
+                mouseClick(toHorizontal)
+                tryVerify(() => transition.progress > .35 && transition.progress < .7)
+                verify(strip.visible)
+                verify(strip.opacity > .55, "horizontal tabs are readable before the sidebar is closed")
+                compare(strip.width, horizontalStripWidth)
+                verify(captionClip.width < strip.x + strip.width)
+                const arrivingScroll = strip.contentX
+                verify(arrivingScroll > 0, "the selected tab is already positioned in the overflowing strip")
+                const returningSwitchX = toVertical.mapToItem(title, 0, 0).x
+                verify(returningSwitchX > Math.min(horizontalSwitchX, verticalSwitchX)
+                    && returningSwitchX < Math.max(horizontalSwitchX, verticalSwitchX),
+                    "the layout button travels back while the sidebar is closing")
+                preferences.reducedMotion = true
+                compare(transition.progress, 0)
+                compare(strip.opacity, 1)
+                compare(strip.contentX, arrivingScroll)
+                compare(transition.running, false)
+                mouseClick(findChild(loader.item, "terminalSwitchVerticalButton"))
+                compare(transition.progress, 1)
+                compare(transition.running, false)
+            } finally {
+                Theme.motionPreferences = previousPreferences
+            }
         }
         function test_sidebarContentKeepsStableWidthDuringCollapse() {
             bar.visible = false

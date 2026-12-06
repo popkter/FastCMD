@@ -469,6 +469,12 @@ ApplicationWindow {
         id: pageContent
         objectName: "mainPageBackdrop"
         anchors.fill: parent
+        TerminalTabLayoutTransition {
+            id: terminalTabLayoutTransition
+            controller: developerConsoleController
+            active: window.developerSelected && !window.settingsSelected && window.visible
+        }
+
         WindowTitleBar {
             id: titleBar
             objectName: "windowTitleBar"
@@ -476,6 +482,7 @@ ApplicationWindow {
             androidBackend: androidController
             selectedScript: appController.selectedTool
             terminalController: developerConsoleController
+            tabLayoutTransition: terminalTabLayoutTransition
             createVerticalTab: fromPointer => terminalPage.createTab(fromPointer)
             terminalTabsVisible: window.developerSelected && !window.settingsSelected
             terminalTabsEnabled: !window.applicationOverlayVisible
@@ -703,6 +710,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         controller: developerConsoleController
+                        tabLayoutTransition: terminalTabLayoutTransition
                         parentWindow: window
                         tabsInTitleBar: window.customTitleBar
                         createTitleBarTab: fromPointer => titleBar.createHorizontalTab(fromPointer)

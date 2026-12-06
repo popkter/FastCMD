@@ -11,12 +11,23 @@ Item {
 
     id: root
     required property var controller
+    property TerminalTabLayoutTransition tabLayoutTransition: null
     property bool vertical: false
     property bool inTitleBar: false
     property bool showStripControls: true
+    property bool captionControlsVisible: true
+    property real captionLayoutProgress: 0
+    property real captionTabOpacity: 1
+    property real captionActionOffset: 0
+    property bool retainTabItems: false
+    readonly property real layoutSwitchX: horizontalTrailingActions.x + terminalSwitchVerticalButton.x
+    readonly property real displayedLayoutSwitchX: layoutSwitchX + captionActionOffset + trailingMotion.offset
+    readonly property Item layoutSwitchButton: terminalSwitchVerticalButton
     property real stableVerticalWidth: 0
     readonly property real effectiveVerticalWidth: vertical && stableVerticalWidth > 0 ? stableVerticalWidth : width
-    readonly property real verticalContentX: vertical ? width - effectiveVerticalWidth : 0
+    readonly property real verticalContentX: !vertical ? 0
+        : tabLayoutTransition?.switching ? -Theme.space12 * (1 - tabLayoutTransition.progress)
+        : width - effectiveVerticalWidth
     readonly property int tabPadding: 5
     readonly property int tabIconSize: inTitleBar ? Theme.captionGlyphSize : 16
     readonly property int tabCloseIconSize: inTitleBar ? Theme.captionGlyphSize : 14
@@ -33,13 +44,13 @@ Item {
     signal toastRequested(string message, bool error)
     implicitHeight: Theme.captionActionHeight
     readonly property real interactiveWidth: Math.min(width, root.vertical ? width
-        : (root.showStripControls ? horizontalTrailingActions.x + horizontalTrailingActions.width
+        : (root.showStripControls ? horizontalTrailingActions.x + root.captionActionOffset + horizontalTrailingActions.width
             : (root.tabsOverflowing ? width : terminalTabs.implicitWidth)))
     readonly property string activeTerminalDirectory: root.controller?.activeTerminalDirectory || ""
     readonly property var groupColors: Theme.terminalGroupPalette
-    // Share the controller data across delegates and menus in the visible strip.
-    readonly property var tabs: visible ? root.controller.terminalTabs : []
-    readonly property var groups: visible ? (root.controller.terminalTabGroups || []) : []
+    // Keep both sets of delegates ready while the terminal page is open.
+    readonly property var tabs: visible || retainTabItems ? root.controller.terminalTabs : []
+    readonly property var groups: visible || retainTabItems ? (root.controller.terminalTabGroups || []) : []
     readonly property bool shortcutsEnabled: visible && enabled && renamingTabId.length === 0
         && !groupEditor.visible && !groupConfirmation.visible
     readonly property var groupsById: {
@@ -522,12 +533,16 @@ Item {
     }
     onHeightChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
     onVerticalChanged: root._heldTabWidth = 0
-    onVisibleChanged: if (!visible) {
-        root._heldTabWidth = 0
-        root.stopTabTransitions()
-        root.renamingTabId = ""
-        root.selectedTabIds = []
-        root.finishDrag(false)
+    onVisibleChanged: {
+        if (visible) {
+            Qt.callLater(root.ensureActiveTerminalTabVisible)
+        } else {
+            root._heldTabWidth = 0
+            root.stopTabTransitions()
+            root.renamingTabId = ""
+            root.selectedTabIds = []
+            root.finishDrag(false)
+        }
     }
     Connections {
         target: Theme
@@ -618,18 +633,12 @@ Item {
         }
     }
 
-    component TabChangeMenuItem: AppMenuItem {
-        id: action
-        property bool fromPointer: false
-        Keys.onPressed: fromPointer = false
-        TapHandler {
-            onPressedChanged: {
-                if (pressed)
-                    action.fromPointer = true
-                else
-                    Qt.callLater(() => action.fromPointer = false)
-            }
-        }
+    function changeLayout(layout, fromPointer) {
+        if (tabLayoutTransition)
+            tabLayoutTransition.requestLayout(layout, fromPointer)
+        else
+            controller.setTerminalTabLayout(layout)
+        terminalFocusRequested()
     }
 
     component StripDragHandler: DragHandler {
@@ -737,6 +746,7 @@ Item {
     TabScrollButton {
         id: scrollBackwardButton
         objectName: "terminalTabsScrollBackward"
+        visible: root.tabsOverflowing && root.captionLayoutProgress === 0
         x: 0
         text: "向左滚动标签"
         glyph: "chevron_left"
@@ -748,6 +758,7 @@ Item {
     TabScrollButton {
         id: scrollForwardButton
         objectName: "terminalTabsScrollForward"
+        visible: root.tabsOverflowing && root.captionLayoutProgress === 0
         x: root.showStripControls ? horizontalTrailingActions.x - terminalTabs.spacing - width
             : root.width - width
         text: "向右滚动标签"
@@ -841,9 +852,21 @@ Item {
         }
     }
 
+    Item {
+        id: captionTabClip
+        objectName: "terminalCaptionTabClip"
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        // Reveal the settled viewport without changing the Flickable's scroll bounds.
+        // Resizing it here would chase the active tab on every frame of an overflowing strip.
+        width: Math.max(0, terminalTabFlick.x + terminalTabFlick.width + Math.min(0, root.captionActionOffset))
+        clip: true
+    }
+
     Flickable {
         id: terminalTabFlick
         objectName: "terminalTabFlick"
+        parent: root.inTitleBar && !root.vertical ? captionTabClip : root
         x: root.vertical ? root.verticalContentX + 6 : root.tabsOverflowing ? scrollBackwardButton.width : 0
         anchors.top: parent.top
         anchors.topMargin: root.vertical ? 6 : 0
@@ -852,6 +875,7 @@ Item {
         width: root.vertical ? Math.max(0, root.effectiveVerticalWidth - 12)
             : Math.max(0, root._transitionViewportRight - x, (root.tabsOverflowing ? scrollForwardButton.x
                 : (root.showStripControls ? horizontalTrailingActions.x - terminalTabs.spacing : root.width)) - x)
+        opacity: root.captionTabOpacity
         contentWidth: root.vertical ? width : terminalTabs.implicitWidth
         contentHeight: root.vertical ? terminalTabs.implicitHeight : height
         clip: true
@@ -1327,9 +1351,9 @@ Item {
     }
     AppMenu {
         id: blankMenu
-        TabChangeMenuItem { text: "新建终端"; enabled: root.controller.canCreateTerminalTab; onTriggered: root.createTab(fromPointer) }
+        PointerMenuItem { text: "新建终端"; enabled: root.controller.canCreateTerminalTab; onTriggered: root.createTab(fromPointer) }
         AppMenuItem { text: "新建分组"; enabled: !!root.controller.activeTerminalTabId; onTriggered: root.createGroup() }
-        AppMenuItem { text: "使用水平标签栏"; onTriggered: { root.controller.setTerminalTabLayout("horizontal"); root.terminalFocusRequested() } }
+        PointerMenuItem { text: "使用水平标签栏"; onTriggered: root.changeLayout("horizontal", fromPointer) }
     }
 
     Component {
@@ -1368,9 +1392,9 @@ Item {
     Row {
         id: horizontalTrailingActions
         TabPositionMotion { id: trailingMotion; key: "terminalActions" }
-        transform: Translate { x: trailingMotion.offset }
+        transform: Translate { x: trailingMotion.offset + root.captionActionOffset }
         objectName: "terminalHorizontalTrailingActions"
-        visible: !root.vertical && root.showStripControls
+        visible: !root.vertical && root.showStripControls && root.captionControlsVisible
         z: 4
         spacing: 4
         anchors.verticalCenter: parent.verticalCenter
@@ -1418,7 +1442,7 @@ Item {
             glyphSize: root.stripActionIconSize
             text: "垂直标签"
             Accessible.name: "切换为垂直标签栏"
-            onClicked: { root.controller.setTerminalTabLayout("vertical"); root.terminalFocusRequested() }
+            onClicked: root.changeLayout("vertical", pointerActivating)
         }
 
         PrimaryButton {
@@ -1522,8 +1546,8 @@ Item {
             onTriggered: root.controller.removeTabsFromTerminalGroups(terminalTabContextMenu.tabIds)
         }
         AppMenuSeparator {}
-        TabChangeMenuItem { text: "关闭"; onTriggered: root.closeTab(terminalTabContextMenu.tabId, fromPointer) }
-        TabChangeMenuItem {
+        PointerMenuItem { text: "关闭"; onTriggered: root.closeTab(terminalTabContextMenu.tabId, fromPointer) }
+        PointerMenuItem {
             text: "关闭其他标签"
             objectName: "terminalCloseOtherTabs"
             enabled: root.tabs.length > 1
@@ -1532,7 +1556,7 @@ Item {
                 root.terminalFocusRequested()
             }
         }
-        TabChangeMenuItem {
+        PointerMenuItem {
             text: root.vertical ? "关闭下方标签" : "关闭右侧标签"
             enabled: {
                 var index = root.tabIndex(terminalTabContextMenu.tabId)
@@ -1544,13 +1568,11 @@ Item {
             }
         }
         AppMenuSeparator {}
-        AppMenuItem {
+        PointerMenuItem {
             objectName: "toggleTerminalTabLayout"
             text: root.controller.terminalTabLayout === "vertical" ? "使用水平标签栏" : "使用垂直标签栏"
             onTriggered: {
-                root.controller.setTerminalTabLayout(
-                    root.controller.terminalTabLayout === "vertical" ? "horizontal" : "vertical")
-                root.terminalFocusRequested()
+                root.changeLayout(root.controller.terminalTabLayout === "vertical" ? "horizontal" : "vertical", fromPointer)
             }
         }
     }
@@ -1561,7 +1583,7 @@ Item {
         property string groupId: ""
         readonly property var group: root.groupsById[groupId]
         AppMenuItem { text: "编辑组名和颜色"; onTriggered: root.editGroup(groupMenu.groupId) }
-        TabChangeMenuItem {
+        PointerMenuItem {
             text: "在组内新建终端"
             onTriggered: root.createTabInGroup(groupMenu.groupId, fromPointer)
         }

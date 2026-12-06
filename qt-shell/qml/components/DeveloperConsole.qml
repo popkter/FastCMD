@@ -16,16 +16,19 @@ Item {
     signal createScriptRequested(string command, string kind)
     property bool tabsInTitleBar: false
     property var createTitleBarTab: null
+    property TerminalTabLayoutTransition tabLayoutTransition: null
     readonly property bool verticalTabs: controller.terminalTabLayout === "vertical"
+    readonly property real tabLayoutProgress: tabLayoutTransition?.progress ?? (verticalTabs ? 1 : 0)
     readonly property var tabs: controller.terminalTabs
     property real pendingSidebarWidth: 0
     readonly property real sidebarWidth: Math.max(140, Math.min(360, width - 320,
         pendingSidebarWidth > 0 ? pendingSidebarWidth : controller.terminalSidebarWidth))
 
-    readonly property bool sidebarCollapsed: verticalTabs && !!controller.terminalSidebarCollapsed
+    readonly property bool sidebarCollapsed: !!controller.terminalSidebarCollapsed
     property real sidebarReveal: sidebarCollapsed ? 0 : 1
+    readonly property real sidebarFraction: sidebarReveal * tabLayoutProgress
     Behavior on sidebarReveal {
-        enabled: root.verticalTabs
+        enabled: root.verticalTabs && !root.tabLayoutTransition?.switching && !Theme.reducedMotion
         NumberAnimation { objectName: "terminalSidebarRevealAnimation"; duration: Theme.motionStandard; easing.type: Easing.InOutCubic }
     }
     property real animatedSidebarWidth: sidebarWidth
@@ -33,9 +36,13 @@ Item {
         enabled: (!resizeHandle.pressed || resizeHandle.resetOnRelease) && root.sidebarReveal === 1
         NumberAnimation { duration: Theme.motionStandard; easing.type: Easing.InOutCubic }
     }
+    readonly property bool holdingTerminalWidth: tabLayoutTransition?.switching ?? false
+    property real heldTerminalWidth: 0
+    onHoldingTerminalWidthChanged: if (holdingTerminalWidth)
+        heldTerminalWidth = Math.max(0, terminalContent.width - 2 * Theme.space8)
     Shortcut { sequence: "Ctrl+B"; context: Qt.WindowShortcut; enabled: root.visible && root.verticalTabs; onActivated: { root.controller.toggleTerminalSidebar(); root.focusTerminal() } }
 
-    readonly property bool hiddenSidebarShortcuts: root.visible && root.verticalTabs && root.sidebarReveal <= 0.01
+    readonly property bool hiddenSidebarShortcuts: root.visible && root.verticalTabs && root.sidebarFraction <= 0.01
     Shortcut { sequence: "Ctrl+Shift+T"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts && root.controller.canCreateTerminalTab; onActivated: { root.controller.createTerminalTab(); root.focusTerminal() } }
     Shortcut { sequence: "Ctrl+Shift+W"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.closeTerminalTab(root.controller.activeTerminalTabId); root.focusTerminal() } }
     Shortcut { sequence: "Ctrl+Tab"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.activateRelativeTerminalTab(1); root.focusTerminal() } }
@@ -56,6 +63,13 @@ Item {
     }
 
     function focusTerminal() { terminalView.forceActiveFocus() }
+
+    function changeTabLayout(layout, fromPointer) {
+        if (tabLayoutTransition)
+            tabLayoutTransition.requestLayout(layout, fromPointer)
+        else
+            controller.setTerminalTabLayout(layout)
+    }
 
     function createTab(pointer) {
         if (verticalTabs && verticalTabBar.visible)
@@ -160,6 +174,7 @@ Item {
                     Layout.preferredHeight: _visualPalette.terminalToolbarHeight
                     visible: !root.tabsInTitleBar && !root.verticalTabs
                     controller: root.controller
+                    tabLayoutTransition: root.tabLayoutTransition
                     onTerminalFocusRequested: root.focusTerminal()
                 }
 
@@ -172,14 +187,17 @@ Item {
                         id: verticalTabBar
                         objectName: "verticalTerminalTabs"
                         Layout.minimumWidth: 0
-                        Layout.preferredWidth: root.animatedSidebarWidth * root.sidebarReveal
-                        opacity: root.sidebarReveal
+                        Layout.preferredWidth: root.animatedSidebarWidth * root.sidebarFraction
+                        opacity: root.sidebarReveal * Math.min(1, 0.55 + root.tabLayoutProgress)
                         clip: true
                         Layout.fillHeight: true
-                        visible: root.verticalTabs && root.sidebarReveal > 0.01
+                        visible: root.sidebarFraction > 0
+                        enabled: root.verticalTabs
                         vertical: true
                         stableVerticalWidth: root.animatedSidebarWidth
                         controller: root.controller
+                        tabLayoutTransition: root.tabLayoutTransition
+                        retainTabItems: root.visible && !!root.tabLayoutTransition
                         onTerminalFocusRequested: root.focusTerminal()
                         Rectangle {
                             objectName: "terminalSidebarSurface"
@@ -197,10 +215,11 @@ Item {
                     Item {
                         objectName: "terminalSidebarDivider"
                         Layout.minimumWidth: 0
-                        Layout.preferredWidth: 10 * root.sidebarReveal
-                        opacity: root.sidebarReveal
+                        Layout.preferredWidth: 10 * root.sidebarFraction
+                        opacity: root.sidebarFraction
                         Layout.fillHeight: true
-                        visible: root.verticalTabs && root.sidebarReveal > 0.01
+                        visible: root.sidebarFraction > 0
+                        enabled: root.verticalTabs
                         Rectangle {
                             objectName: "terminalSidebarGrip"
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -248,10 +267,12 @@ Item {
                     }
 
                     Rectangle {
+                        id: terminalContent
                         objectName: "terminalContentSurface"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         radius: Theme.radiusMedium
+                        clip: root.holdingTerminalWidth
                         color: root.verticalTabs && !_visualPalette.glassMode
                             ? _visualPalette.terminalBackground : "transparent"
                         border.width: 0
@@ -271,11 +292,15 @@ Item {
                             id: terminalView
                             objectName: "terminalView"
                             visible: root.tabs.length > 0
-                            anchors.fill: parent
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
                             anchors.leftMargin: Theme.space8
-                            anchors.rightMargin: Theme.space8
                             anchors.topMargin: Theme.space8
                             anchors.bottomMargin: 10
+                            // Move and clip the viewport during the handoff. Resize the PTY at rest.
+                            width: root.holdingTerminalWidth ? root.heldTerminalWidth
+                                : Math.max(0, parent.width - 2 * Theme.space8)
                             sessionId: root.controller.activeTerminalTabId
                             // Paint only terminal ink over the content glass
                             // surface, including the padding around the viewport.
@@ -395,11 +420,11 @@ Item {
                             AppMenuItem { text: "清屏"; onTriggered: root.clearTerminal() }
                             AppMenuItem { text: "重启终端"; onTriggered: root.controller.restart() }
                             AppMenuSeparator {}
-                            AppMenuItem {
+                            PointerMenuItem {
                                 objectName: "terminalTabLayoutToggle"
                                 text: root.verticalTabs ? "使用水平标签栏" : "使用垂直标签栏"
                                 onTriggered: {
-                                    root.controller.setTerminalTabLayout(root.verticalTabs ? "horizontal" : "vertical")
+                                    root.changeTabLayout(root.verticalTabs ? "horizontal" : "vertical", fromPointer)
                                     Qt.callLater(root.focusTerminal)
                                 }
                             }

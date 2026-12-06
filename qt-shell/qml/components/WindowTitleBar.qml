@@ -14,6 +14,7 @@ Item {
     readonly property bool scriptDeviceVisible: scriptActionsVisible && androidBackend !== null
     readonly property bool compactScriptActions: scriptDeviceVisible && hostWindow.width < 1100
     property var terminalController: null
+    property TerminalTabLayoutTransition tabLayoutTransition: null
     property var createVerticalTab: null
     property bool terminalTabsVisible: false
     property bool terminalTabsEnabled: true
@@ -75,10 +76,8 @@ Item {
         target: root.hostWindow
         property: "titleBarActionsRect"
         value: root.terminalTabsVisible && terminalTitleBar.visible
-            ? Qt.rect(terminalTitleBar.x, terminalTitleBar.y,
-                terminalTitleBar.isVertical
-                    ? terminalActionButtons.width
-                    : (terminalTabsLoader.item ? Math.min(root.maxTerminalBarWidth, terminalTabsLoader.item.interactiveWidth) : 0),
+            ? Qt.rect(terminalTitleBar.x + terminalTitleBar.hitLeft, terminalTitleBar.y,
+                terminalTitleBar.hitRight - terminalTitleBar.hitLeft,
                 terminalTitleBar.height)
             : root.videoActionsVisible
             ? Qt.rect(videoActions.x, videoActions.y, videoActions.width, videoActions.height)
@@ -137,10 +136,24 @@ Item {
         anchors.leftMargin: root.hostWindow.titleBarHeight
         anchors.verticalCenter: parent.verticalCenter
         height: Theme.captionActionHeight
-        width: isVertical ? terminalActionButtons.implicitWidth : root.maxTerminalBarWidth
+        width: isVertical && !layoutMoving ? terminalActionButtons.implicitWidth : root.maxTerminalBarWidth
         visible: root.terminalTabsVisible && root.terminalController !== null
         enabled: root.terminalTabsEnabled
         readonly property bool isVertical: root.terminalController !== null && root.terminalController.terminalTabLayout === "vertical"
+        readonly property bool layoutMoving: root.tabLayoutTransition?.switching ?? false
+        readonly property real layoutProgress: root.tabLayoutTransition?.progress ?? (isVertical ? 1 : 0)
+        readonly property real secondaryActionsOpacity: layoutMoving
+            ? Math.max(0, (layoutProgress - 0.4) / 0.6) : 1
+        readonly property real horizontalSwitchX: terminalTabsLoader.item?.layoutSwitchX ?? switchTerminalLayout.x
+        readonly property real verticalArrivalX: Math.max(0, Math.min(
+            controls.x - x - terminalActionButtons.width, horizontalSwitchX - switchTerminalLayout.x))
+        readonly property real toolbarLeft: isVertical ? terminalActionButtons.x : 0
+        readonly property real toolbarRight: isVertical ? toolbarLeft + terminalActionButtons.width
+            : Math.min(root.maxTerminalBarWidth, terminalTabsLoader.item?.interactiveWidth ?? 0)
+        readonly property real hitLeft: switchDuringMotion.enabled
+            ? Math.min(toolbarLeft, switchDuringMotion.x) : toolbarLeft
+        readonly property real hitRight: switchDuringMotion.enabled
+            ? Math.max(toolbarRight, switchDuringMotion.x + switchDuringMotion.width) : toolbarRight
         readonly property bool sidebarCollapsed: !!root.terminalController?.terminalSidebarCollapsed
         readonly property string activePath: root.terminalController?.activeTerminalDirectory || ""
         readonly property bool compactActions: root.hostWindow.width < 1020
@@ -149,6 +162,8 @@ Item {
             id: terminalActionButtons
             objectName: "terminalActionButtons"
             visible: terminalTitleBar.isVertical
+            // During the handoff, both switch buttons use the same path.
+            x: terminalTitleBar.layoutMoving ? terminalTitleBar.verticalArrivalX * (1 - terminalTitleBar.layoutProgress) : 0
             anchors.verticalCenter: parent.verticalCenter
             width: implicitWidth
             height: Theme.captionActionHeight
@@ -157,6 +172,8 @@ Item {
             TerminalChromeAction {
                 id: sidebarToggle
                 objectName: "titleBarToggleTerminalSidebar"
+                opacity: terminalTitleBar.secondaryActionsOpacity
+                enabled: terminalTitleBar.secondaryActionsOpacity > 0
                 compact: terminalTitleBar.compactActions
                 text: terminalTitleBar.sidebarCollapsed ? "展开侧栏" : "收起侧栏"
                 Accessible.name: text + " (Ctrl+B)"
@@ -174,11 +191,12 @@ Item {
             }
             TerminalChromeAction {
                 objectName: "titleBarNewTerminal"
+                opacity: terminalTitleBar.secondaryActionsOpacity * (enabled ? 1 : disabledOpacity)
                 compact: terminalTitleBar.compactActions
                 iconName: "add"
                 text: "新建终端"
                 Accessible.name: "新建终端 (Ctrl+Shift+T)"
-                enabled: !!root.terminalController?.canCreateTerminalTab
+                enabled: terminalTitleBar.secondaryActionsOpacity > 0 && !!root.terminalController?.canCreateTerminalTab
                 onClicked: {
                     if (root.createVerticalTab)
                         root.createVerticalTab(pointerActivating)
@@ -226,15 +244,16 @@ Item {
                 }
                 text: "水平标签"
                 Accessible.name: "切换为水平标签栏"
-                onClicked: { root.terminalController.setTerminalTabLayout("horizontal"); root.terminalFocusRequested() }
+                onClicked: terminalTitleBar.changeLayout("horizontal", pointerActivating)
             }
             TerminalChromeAction {
                 objectName: "titleBarOpenTerminalExplorer"
+                opacity: terminalTitleBar.secondaryActionsOpacity * (enabled ? 1 : disabledOpacity)
                 compact: terminalTitleBar.compactActions
                 iconName: "open_in_new"
                 text: "打开目录"
                 Accessible.name: "在文件管理器中打开当前路径"
-                enabled: terminalTitleBar.activePath.length > 0
+                enabled: terminalTitleBar.secondaryActionsOpacity > 0 && terminalTitleBar.activePath.length > 0
                 onClicked: {
                     const path = terminalTitleBar.activePath
                     if (!root.terminalController.openDirectoryInExplorer(path))
@@ -254,17 +273,57 @@ Item {
         Loader {
             id: terminalTabsLoader
             objectName: "titleBarTerminalTabs"
-            active: root.terminalTabsVisible && root.terminalController !== null && !terminalTitleBar.isVertical
-            visible: active
+            active: root.terminalTabsVisible && root.terminalController !== null
+                && (!terminalTitleBar.isVertical || !!root.tabLayoutTransition)
+            visible: active && (!terminalTitleBar.isVertical || terminalTitleBar.layoutProgress < 1)
+            enabled: !terminalTitleBar.isVertical
             width: root.maxTerminalBarWidth
             height: Theme.captionActionHeight
             sourceComponent: TerminalTabBar {
                 controller: root.terminalController
+                tabLayoutTransition: root.tabLayoutTransition
+                retainTabItems: !!root.tabLayoutTransition
                 inTitleBar: true
                 showStripControls: true
+                captionControlsVisible: !terminalTitleBar.isVertical
+                captionLayoutProgress: terminalTitleBar.layoutProgress
+                captionTabOpacity: root.tabLayoutTransition?.horizontalReveal ?? 1
+                captionActionOffset: terminalTitleBar.layoutMoving
+                    ? (switchTerminalLayout.x - layoutSwitchX) * terminalTitleBar.layoutProgress : 0
                 onTerminalFocusRequested: root.terminalFocusRequested()
                 onToastRequested: function(msg, err) { root.toastRequested(msg, err) }
             }
+        }
+
+        function changeLayout(layout, fromPointer) {
+            if (root.tabLayoutTransition)
+                root.tabLayoutTransition.requestLayout(layout, fromPointer)
+            else
+                root.terminalController.setTerminalTabLayout(layout)
+            root.terminalFocusRequested()
+        }
+
+        MouseArea {
+            id: switchDuringMotion
+            // Keep one frame's worth of pointer tolerance behind the sliding button.
+            // This matters when an overflowing strip moves it across the caption.
+            readonly property Item button: terminalTitleBar.isVertical ? switchTerminalLayout
+                : terminalTabsLoader.item?.layoutSwitchButton ?? null
+            readonly property real buttonLeft: terminalTitleBar.isVertical
+                ? terminalActionButtons.x + switchTerminalLayout.x
+                : terminalTabsLoader.item?.displayedLayoutSwitchX ?? 0
+            readonly property real pointerTolerance: Math.max(Theme.space32, terminalTitleBar.verticalArrivalX * 0.05)
+            readonly property real leadingTolerance: terminalTitleBar.isVertical ? 0 : pointerTolerance
+            readonly property real trailingTolerance: terminalTitleBar.isVertical ? pointerTolerance : 0
+            enabled: terminalTitleBar.layoutMoving && !!button
+            z: 1
+            x: Math.max(0, buttonLeft - leadingTolerance)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, Math.min(controls.x - terminalTitleBar.x,
+                buttonLeft + (button?.width ?? 0) + trailingTolerance) - x)
+            height: button?.height ?? 0
+            cursorShape: Qt.PointingHandCursor
+            onClicked: terminalTitleBar.changeLayout(terminalTitleBar.isVertical ? "horizontal" : "vertical", true)
         }
     }
 
