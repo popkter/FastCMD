@@ -117,6 +117,8 @@ cmake -S qt-shell -B qt-shell/build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE
 cmake --build qt-shell/build --target fastcmd
 ```
 
+The Rust test `cancelling_process_reaps_descendants` runs a real Windows process tree and checks that cancellation releases a file held by a descendant. If `taskkill.exe` reports invalid credentials in a restricted test runner, rerun `cargo test --workspace` in the normal Windows developer session to verify the cleanup.
+
 The Ninja target produces `qt-shell/build/fastcmd.exe`. The Windows distribution places `fastcmd_ffi.dll` from `target/release` alongside the executable and includes the Qt runtime libraries, plugins and QML modules. The shell locates the application's `qt-shell/qml/Main.qml` and `resources/` relative to the executable or its ancestors. [Build targets](../qt-shell/CMakeLists.txt) · [Startup](../qt-shell/src/main.cpp)
 
 `packaging/build.ps1 -Edition All` builds a shared application stage without FFmpeg executables or archives. Clean and Portable use that stage and install plugins on demand. Bundled additionally includes all four managed plugin seeds: Python, PowerShell, Android and FFmpeg. `resources/vendor/ffmpeg-runtime.json` pins the official archive and component hashes. The complete upstream FFmpeg tree, including `bin/ffmpeg.exe`, `bin/ffprobe.exe` and `LICENSE`, is staged under `build/plugin-seeds/ffmpeg`; its sibling `ffmpeg-package.json` uses the standard `PluginPackage` fields plus `replace_managed`. Inno installs these as `plugins/ffmpeg/seed/runtime` and `plugins/ffmpeg/seed/package.json` in the user data directory. Startup consumes the seed through `PluginService`, preserving normal installation and removal semantics.
