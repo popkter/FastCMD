@@ -38,6 +38,7 @@ pub struct ApplicationContainer {
     pub preset_registry: Arc<PresetRegistry>,
     pub console: Arc<ConsoleRingBuffer>,
     pub execution: Arc<ExecutionCoordinator>,
+    pub parameter_state: Arc<ParameterStateService>,
     pub scripts: Arc<ScriptCatalogService>,
     pub terminal: Arc<TerminalSessionManager>,
     pub video_preview: Arc<VideoPreviewService>,
@@ -89,10 +90,12 @@ impl ApplicationContainer {
             occupation: Arc::downgrade(&occupation),
             events: events.clone(),
         };
+        let parameter_state = Arc::new(ParameterStateService::new(&paths, tool_registry.clone())?);
         let scripts = Arc::new(ScriptCatalogService::new(
             tool_registry.clone(),
             config_repo.clone(),
             analysis,
+            parameter_state.clone(),
         ));
         let execution = Arc::new(ExecutionCoordinator::new(
             services,
@@ -200,6 +203,7 @@ impl ApplicationContainer {
             preset_registry,
             console,
             execution,
+            parameter_state,
             scripts,
             terminal,
             video_preview,

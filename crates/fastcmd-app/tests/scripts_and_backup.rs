@@ -31,6 +31,10 @@ fn workspace(root: &Path) -> AppResult<Workspace> {
             catalog.clone(),
             config,
             Arc::new(ToolAnalysisService::new(paths.clone())),
+            Arc::new(fastcmd_app::ParameterStateService::new(
+                &paths,
+                catalog.clone(),
+            )?),
         ),
         backup: WorkspaceBackupService::new(paths, catalog),
     })
@@ -428,5 +432,85 @@ fn defaults_respect_override_editability_and_reject_android_device() -> AppResul
     assert_eq!(updated.origin, ToolOrigin::Override);
     assert_eq!(updated.parameters[1].kind, ParameterKind::AndroidDevice);
     assert_eq!(workspace(tmp.path())?.scripts.resolve(&preset.id)?, updated);
+    Ok(())
+}
+
+#[test]
+fn remembered_values_are_isolated_from_templates_and_survive_restart() -> AppResult<()> {
+    use fastcmd_app::ApplicationContainer;
+    let tmp = tempdir()?;
+    let paths = AppPaths::new(tmp.path());
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+    let t;
+    {
+        let c = ApplicationContainer::new(paths.clone(), &resources)?;
+        t = c.scripts.create(tool(
+            "Working state",
+            "echo ${name:abc} ${token@secret:default} ${keep:base} ${removed:x} ${private:old}",
+        )?)?;
+        let exported = c.scripts.share(&t.id)?;
+        let expected = c.parameter_state.set_values(
+            &t.id,
+            &BTreeMap::from([
+                ("name".into(), json!("")),
+                ("token".into(), json!("session-only")),
+                ("keep".into(), json!("working")),
+                ("removed".into(), json!("gone")),
+                ("private".into(), json!("not-a-secret-yet")),
+            ]),
+        )?;
+        assert_eq!(expected["name"], "");
+        assert_eq!(expected["token"], "session-only");
+        assert_eq!(c.scripts.share(&t.id)?, exported);
+        let saved = fs::read_to_string(paths.parameter_state_file())?;
+        assert!(!saved.contains("session-only") && !saved.contains("token"));
+        assert_eq!(c.parameter_state.effective_values(&t.id)?, expected);
+    }
+    let c = ApplicationContainer::new(paths.clone(), &resources)?;
+    let values = c.parameter_state.effective_values(&t.id)?;
+    assert_eq!(values["name"], "");
+    assert_eq!(values["token"], "default");
+    assert_eq!(values["keep"], "working");
+    assert_eq!(
+        c.parameter_state.reset_values(&t.id, Some("name"))?["name"],
+        "abc"
+    );
+    c.parameter_state.set_values(
+        &t.id,
+        &BTreeMap::from([("name".into(), json!("different"))]),
+    )?;
+    c.parameter_state
+        .set_values(&t.id, &BTreeMap::from([("name".into(), json!("abc"))]))?;
+    let saved: fastcmd_domain::ParameterStateFile =
+        serde_json::from_slice(&fs::read(paths.parameter_state_file())?)?;
+    assert!(!saved.tools[&t.id].contains_key("name"));
+    c.parameter_state
+        .set_values(&t.id, &BTreeMap::from([("name".into(), json!("new"))]))?;
+    let mut t = c
+        .scripts
+        .save_parameter_defaults(&t.id, &BTreeMap::from([("name".into(), "new".into())]))?;
+    assert_eq!(c.parameter_state.effective_values(&t.id)?["name"], "new");
+    let saved: fastcmd_domain::ParameterStateFile =
+        serde_json::from_slice(&fs::read(paths.parameter_state_file())?)?;
+    assert!(!saved.tools[&t.id].contains_key("name"));
+    c.parameter_state
+        .set_values(&t.id, &BTreeMap::from([("name".into(), json!("stale"))]))?;
+    t.executor.command =
+        "echo ${name:changed} ${token@secret:default} ${keep:base} ${private@secret:old}".into();
+    let t = c.scripts.update(t)?;
+    let values = c.parameter_state.effective_values(&t.id)?;
+    assert_eq!(values["name"], "changed");
+    assert_eq!(values["keep"], "working");
+    assert_eq!(values["private"], "old");
+    assert!(!values.contains_key("removed"));
+    let saved = fs::read_to_string(paths.parameter_state_file())?;
+    assert!(!saved.contains("not-a-secret-yet") && !saved.contains("removed"));
+    assert_eq!(c.parameter_state.reset_values(&t.id, None)?["keep"], "base");
+    c.parameter_state
+        .set_values(&t.id, &BTreeMap::from([("keep".into(), json!("again"))]))?;
+    c.scripts.delete(&t.id)?;
+    let saved: fastcmd_domain::ParameterStateFile =
+        serde_json::from_slice(&fs::read(paths.parameter_state_file())?)?;
+    assert!(!saved.tools.contains_key(&t.id));
     Ok(())
 }

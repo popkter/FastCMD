@@ -309,3 +309,26 @@ mod tools {
         Ok(())
     }
 }
+
+#[test]
+fn parameter_state_atomic_roundtrip_and_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    use fastcmd_domain::{AppPaths, ParameterStateFile};
+    use fastcmd_infra::storage::parameter_state_store::ParameterStateStore;
+    let tmp = tempfile::tempdir()?;
+    let paths = AppPaths::new(tmp.path());
+    let store = ParameterStateStore::new(&paths);
+    assert_eq!(store.load()?, ParameterStateFile::default());
+    let state: ParameterStateFile =
+        serde_json::from_value(serde_json::json!({"tools":{"custom.one":{"text":""}}}))?;
+    store.save(&state)?;
+    assert_eq!(store.load()?, state);
+    std::fs::write(paths.parameter_state_file(), b"broken json")?;
+    assert_eq!(store.load()?, ParameterStateFile::default());
+    assert_eq!(store.load()?, ParameterStateFile::default());
+    let backup = std::fs::read_dir(paths.backups_dir())?
+        .next()
+        .ok_or("missing backup")??
+        .path();
+    assert_eq!(std::fs::read(backup)?, b"broken json");
+    Ok(())
+}

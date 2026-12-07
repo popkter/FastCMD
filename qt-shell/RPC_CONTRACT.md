@@ -46,6 +46,9 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `get_console_snapshot`: `{ "tool_id": string }` -> `ConsoleLine[]`
 - `clear_console`: `{ "tool_id": string }` -> `ConsoleDelta`
 - `parse_parameter_templates`: `{ "command": string, "args"?: string[], "existing"?: ParameterDefinition[] }` -> `ParameterDefinition[]`
+- `get_parameter_values`: `{ "tool_id": string }` -> effective parameter value object (template defaults plus remembered values; excludes Android device controls)
+- `set_parameter_values`: `{ "tool_id": string, "values": object }` -> effective value object; accepts partial updates, ignores unknown/invalid values, persists only differences from defaults; secrets remain session-local.
+- `reset_parameter_values`: `{ "tool_id": string, "parameter_id"?: string }` -> effective value object after clearing one or all remembered overrides.
 - `save_parameter_defaults`: `{ "tool_id": string, "values": object }` -> `ToolDefinition` (rewrites embedded template defaults via `fastcmd_domain::rewrite_parameter_defaults` and persists updated custom tool)
 - `analyze_command_adb`: `{ "kind": string, "command": string, "args"?: string[], "android_device_mode"?: string }` -> `{ "uses_adb": bool, "needs_device": bool, "explicit_target": bool }` (live static ADB analysis for unsaved command drafts in CommandEditorDialog)
 - `render_parameter_template`: `{ "command": string, "args"?: string[], "values"?: object }` -> `{ "parameters": ParameterDefinition[], "result": string, "error": string|null }` (interactive Help guide parameter template preview)

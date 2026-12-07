@@ -227,17 +227,20 @@ pub struct ScriptCatalogService {
     catalog: Arc<WorkspaceCatalog>,
     config: Arc<JsonConfigRepository>,
     pub analysis: Arc<ToolAnalysisService>,
+    parameter_state: Arc<crate::ParameterStateService>,
 }
 impl ScriptCatalogService {
     pub fn new(
         catalog: Arc<WorkspaceCatalog>,
         config: Arc<JsonConfigRepository>,
         analysis: Arc<ToolAnalysisService>,
+        parameter_state: Arc<crate::ParameterStateService>,
     ) -> Self {
         Self {
             catalog,
             config,
             analysis,
+            parameter_state,
         }
     }
     pub fn create(&self, mut tool: ToolDefinition) -> AppResult<ToolDefinition> {
@@ -352,6 +355,8 @@ impl ScriptCatalogService {
         }
         self.catalog.repo.save_tool(&tool)?;
         *registry = self.catalog.reload()?;
+        self.parameter_state
+            .clear_saved_defaults(tool_id, values.keys().map(String::as_str))?;
         self.analysis.invalidate(tool_id);
         Ok(tool)
     }
@@ -359,6 +364,7 @@ impl ScriptCatalogService {
         let mut registry = self.catalog.registry.write();
         let _workspace = self.catalog.lock_workspace()?;
         *registry = self.catalog.reload()?;
+        let old_params = registry.get(&tool.id).map(|t| t.parameters.clone());
         match (registry.get(&tool.id), update) {
             (Some(old), true)
                 if old.origin == ToolOrigin::Custom
@@ -411,6 +417,10 @@ impl ScriptCatalogService {
                 return Err(error.into());
             }
         }
+        if let Some(old) = old_params {
+            self.parameter_state
+                .reconcile_tool_update(&tool.id, &old, &tool.parameters)?;
+        }
         self.analysis.invalidate(&tool.id);
         Ok(tool)
     }
@@ -435,6 +445,7 @@ impl ScriptCatalogService {
             return Err(error.into());
         }
         *registry = self.catalog.reload()?;
+        self.parameter_state.remove_tool(id)?;
         self.analysis.invalidate(id);
         Ok(())
     }

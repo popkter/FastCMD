@@ -303,13 +303,14 @@ ApplicationWindow {
         }
     }
 
-    function resetParameters() {
+    function syncParameters() {
         var values = {}
         var tool = appController.selectedTool
         var parameters = tool.parameters || []
         for (var i = 0; i < parameters.length; i++)
             values[parameters[i].id] = parameters[i].default
-        parameterValues = values
+        parameterValues = typeof appController.selectedParameterValues === "function"
+            ? Object.assign(values, appController.selectedParameterValues()) : values
     }
 
     function hideScrcpyWindow() {
@@ -350,8 +351,12 @@ ApplicationWindow {
     Connections {
         target: appController
 
+        function onToolParameterValuesChanged(toolId) {
+            if (toolId === appController.selectedTool.id) window.syncParameters()
+        }
+
         function onSelectedToolChanged() {
-            window.resetParameters()
+            window.syncParameters()
             if (!window.scrcpySelected)
                 window.hideScrcpyWindow()
         }
@@ -452,7 +457,7 @@ ApplicationWindow {
         // window, including its native frame, to the current screen once.
         window.width = window.width
         window.height = window.height
-        resetParameters()
+        syncParameters()
         if (settingsController.terminalEnabled
                 && !developerConsoleController.pluginInstalled)
             settingsController.saveTerminalEnabled(false)
@@ -1008,7 +1013,6 @@ ApplicationWindow {
             if (!LauncherStyle.zio) return
             for (const card of Object.values(window.recentToolWindows)) {
                 if (card.zioManaged && !appController.isCustomScript(card.toolId)) {
-                    delete zioCards.parameterSnapshots[card.toolId]
                     card.dismissCard()
                 }
             }
@@ -1113,7 +1117,6 @@ ApplicationWindow {
             opened[toolId] = win
             window.recentToolWindows = opened
             win.dismissed.connect(function(closedToolId) {
-                if (LauncherStyle.zio) zioCards.remember(win)
                 if (win.cardFace && floatingLauncherLoader.item) {
                     // Native close/theme changes also give the borrowed item back.
                     const face = win.cardFace
@@ -1134,7 +1137,6 @@ ApplicationWindow {
                     Qt.callLater(function() { toolWindowRequests.openToolWindow(closedToolId, queued) })
                 }
             })
-            win.initialParameterValues = LauncherStyle.zio ? zioCards.parameterSnapshots[toolId] || null : null
             win.showWithTool(toolId)
             if (!win.visible) win.dismissCard()
         }

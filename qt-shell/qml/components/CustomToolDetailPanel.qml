@@ -379,6 +379,13 @@ Rectangle {
                         }
                     }
                     Item { Layout.fillWidth: true }
+                    Text {
+                        objectName: "customParameterDirtyCount"
+                        visible: parameterForm.dirtyParameterCount > 0 && (!root.cardMode || paramSectionHeader.width >= 320)
+                        text: "已修改 " + parameterForm.dirtyParameterCount + " 项"
+                        color: _visualPalette.primary
+                        font.pixelSize: Theme.fontSmall
+                    }
                     PrimaryButton {
                         objectName: "customParameterResetButton"
                         visible: parameterForm.hasDirtyParameters && !root.controller.running

@@ -3,6 +3,7 @@ pub mod config_repository;
 pub mod custom_tool_transfer;
 pub mod json_tool_repository;
 pub mod legacy_migration;
+pub mod parameter_state_store;
 pub mod tool_registry;
 
 use std::{

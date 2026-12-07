@@ -516,6 +516,42 @@ fn parameter_defaults_and_draft_previews() {
     assert!(fallback["error"].is_null());
 }
 
+#[test]
+fn remembered_parameter_rpc_roundtrip_and_reset() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let tool = handle.ok("create_custom_tool", json!({"tool": {
+        "id": "draft", "section": "custom", "title": "Working values",
+        "executor": {"kind": "process", "command": "echo ${name:old} ${flag@boolean:true} ${token@secret}"}
+    }}));
+    let id = tool["id"].as_str().unwrap();
+    let args = json!({"tool_id": id});
+    assert_eq!(
+        handle.ok("get_parameter_values", args.clone()),
+        json!({"name":"old","flag":true,"token":""})
+    );
+    assert_eq!(handle.ok("set_parameter_values", json!({"tool_id":id,"values":{"name":"","flag":"FALSE","token":"session-only","removed":"ignored"}})),
+        json!({"name":"","flag":false,"token":"session-only"}));
+    assert_eq!(
+        handle.ok(
+            "reset_parameter_values",
+            json!({"tool_id":id,"parameter_id":"flag"})
+        ),
+        json!({"name":"","flag":true,"token":"session-only"})
+    );
+    assert_eq!(handle.ok("get_tool", args.clone()), tool);
+    drop(handle);
+    let handle = open_workspace(data.path());
+    assert_eq!(
+        handle.ok("get_parameter_values", args.clone()),
+        json!({"name":"","flag":true,"token":""})
+    );
+    assert_eq!(
+        handle.ok("reset_parameter_values", args),
+        json!({"name":"old","flag":true,"token":""})
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn gbk_output_fixture() {

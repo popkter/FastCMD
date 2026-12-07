@@ -1062,9 +1062,31 @@ Item {
             tryVerify(() => field.item !== null)
             field.item.text = "saved from form"
             waitForRendering(field)
-            click(byText(field.item, "设为默认值"))
+            const button = findChild(field.item, "parameterDefaultButton")
+            compare(button.compact, true)
+            compare(button.text, "设为默认值")
+            click(button)
             compare(backend.savedDefaults.message, "saved from form")
             compare(field.parameterValues.message, "saved from form")
+        }
+        function test_parameterResetAndExternalSync() {
+            const field = createTemporaryObject(parameterComponent, harness, {
+                controller: backend, parameter: {id: "value", label: "Value", kind: "secret", default: "private-default"},
+                parameterValues: ({value: "private-default"})
+            })
+            tryVerify(() => field.item !== null)
+            const reset = findChild(field.item, "parameterResetButton")
+            verify(!reset.visible)
+            field.parameterValues = {value: "external"}
+            tryCompare(field.item, "text", "external")
+            tryVerify(() => reset.visible)
+            compare(reset.text, "恢复默认值")
+            field.item.cursorPosition = 2
+            field.parameterValues = {value: "external"}
+            compare(field.item.cursorPosition, 2)
+            click(reset)
+            tryCompare(field.item, "text", "private-default")
+            verify(!reset.visible)
         }
         function test_commandEditorDialogLayoutAndMargins() {
             const window = createTemporaryObject(commandEditorLayoutWindow, harness)
@@ -1968,14 +1990,19 @@ Item {
             tryVerify(() => field.dirty)
             compare(edited.count, 1)
             compare(edited.signalArguments[0][0], "value")
-            click(byText(field.item, "设为默认值"))
+            click(findChild(field.item, "parameterDefaultButton"))
             compare(backend.savedDefaults.value, data.value)
             compare(saved.count, 1)
             compare(Array.from(saved.signalArguments[0]), ["value", true])
             field.parameter = Object.assign({}, parameter, {default: data.value})
             tryVerify(() => !field.dirty)
+            field.parameterValues = {value: data.old}
+            tryVerify(() => field.dirty)
+            compare(field.normalizedValue(field.item.valueForDefault), field.normalizedValue(data.old))
+            field.parameterValues = {value: data.value}
+            tryVerify(() => !field.dirty)
             backend.saveDefaultsOk = false
-            click(byText(field.item, "设为默认值"))
+            click(findChild(field.item, "parameterDefaultButton"))
             compare(Array.from(saved.signalArguments[1]), ["value", false])
         }
         function test_modernDefaultDrawer() {
@@ -2257,9 +2284,23 @@ Item {
             verify(!reset.visible)
             findChild(panel, "customParameterInput_body").item.text = "edited"
             tryVerify(() => reset.visible)
+            const dot = findChild(panel, "parameterDirtyDot_body")
+            tryVerify(() => dot.visible)
+            compare(form.dirtyParameterCount, 1)
+            compare(findChild(panel, "customParameterDirtyCount").text, "已修改 1 项")
+            const fieldReset = findChild(findChild(panel, "customParameterInput_body").item, "parameterResetButton")
+            compare(fieldReset.text, "恢复默认值：saved")
+            click(fieldReset)
+            tryVerify(() => !dot.visible)
+            findChild(panel, "customParameterInput_body").item.text = "edited again"
+            tryVerify(() => reset.visible)
             click(reset)
             tryCompare(findChild(panel, "customParameterInput_body").item, "text", "saved")
+            compare(form.dirtyParameterCount, 0)
+            verify(!dot.visible)
             tryVerify(() => !reset.visible)
+            tryCompare(form, "firstItemHeight", firstRow.height)
+            waitForRendering(panel)
             const maximize = findChild(panel, "customConsoleMaximizeButton")
             const consolePanel = findChild(panel, "customConsolePanel")
             const formPanel = findChild(panel, "customParameterPanel")
@@ -2326,6 +2367,40 @@ Item {
             tryVerify(() => subtitle.visible)
             compare(subtitle.text, "选择脚本以查看参数、运行状态和输出")
         }
+        function test_parameterDirtyCountAndIndependentReset() {
+            const panel = createTemporaryObject(detailPanelComponent, harness, {
+                controller: backend, androidBackend: backend, parentWindow: harness.Window.window,
+                splitConsole: true, displayedTool: {id: "custom.fixture", title: "Fixture",
+                    parameters: [{id: "a", label: "A", kind: "text", default: "first"},
+                                 {id: "b", label: "B", kind: "text", default: "second"}]},
+                parameterValues: ({a: "first", b: "second"})
+            })
+            verify(panel)
+            const form = findChild(panel, "customParameterForm")
+            const a = findChild(panel, "customParameterInput_a")
+            const b = findChild(panel, "customParameterInput_b")
+            tryVerify(() => a.item && b.item)
+            panel.parameterValues = {a: "", b: "working"}
+            tryCompare(form, "dirtyParameterCount", 2)
+            tryCompare(a.item, "text", "")
+            verify(findChild(panel, "parameterDirtyDot_a").visible)
+            verify(findChild(panel, "parameterDirtyDot_b").visible)
+            click(findChild(a.item, "parameterResetButton"))
+            tryCompare(form, "dirtyParameterCount", 1)
+            compare(a.item.text, "first")
+            compare(b.item.text, "working")
+            verify(!findChild(panel, "parameterDirtyDot_a").visible)
+            verify(findChild(panel, "parameterDirtyDot_b").visible)
+            backend.refreshSavedDefaults = values => {
+                panel.displayedTool = Object.assign({}, panel.displayedTool, {
+                    parameters: panel.displayedTool.parameters.map(p =>
+                        values[p.id] === undefined ? p : Object.assign({}, p, {default: values[p.id]}))
+                })
+            }
+            click(findChild(b.item, "parameterDefaultButton"))
+            tryCompare(form, "dirtyParameterCount", 0)
+            verify(!findChild(panel, "parameterDirtyDot_b").visible)
+        }
         function test_requiredParameterValidation() {
             const panel = createTemporaryObject(detailPanelComponent, harness, {
                 controller: backend, androidBackend: backend, parentWindow: harness.Window.window,
@@ -2359,12 +2434,12 @@ Item {
                         : Object.assign({}, parameter, {default: values[parameter.id]}))
                 panel.displayedTool = Object.assign({}, panel.displayedTool, {parameters: parameters})
             }
-            click(byText(input.item, "设为默认值"))
+            click(findChild(input.item, "parameterDefaultButton"))
             compare(Array.from(toast.signalArguments[1]), ["已设为默认值", false])
             const refreshedInput = findChild(panel, "customParameterInput_name")
             tryVerify(() => refreshedInput.item && !refreshedInput.dirty)
             backend.saveDefaultsOk = false
-            click(byText(refreshedInput.item, "设为默认值"))
+            click(findChild(refreshedInput.item, "parameterDefaultButton"))
             compare(Array.from(toast.signalArguments[2]), ["保存默认值失败", true])
             compare(panel.parameterValues.name, refreshedInput.item.text)
             verify(panel.parameterValues.name.length > 0)

@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QUrl>
+#include <QTimer>
 #include <QUuid>
 #include <QWindow>
 
@@ -35,6 +36,10 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
     ScrcpyDisplayController *scrcpyDisplayController, QObject *parent)
     : QObject(parent), m_bridge(bridge), m_android(androidController), m_scrcpy(scrcpyDisplayController),
       m_projection(new ScrcpyWindowHost(this)), m_model(new ToolListModel(this)) {
+    m_parameterFlushTimer = new QTimer(this);
+    m_parameterFlushTimer->setSingleShot(true);
+    m_parameterFlushTimer->setInterval(300);
+    connect(m_parameterFlushTimer, &QTimer::timeout, this, [this] { flushPendingParameterValues(); });
     connect(scrcpyDisplayController, &ScrcpyDisplayController::displayRequested, this,
             [this](const QString &serial, int displayId) { requestProjection({serial, displayId}); });
     connect(scrcpyDisplayController, &ScrcpyDisplayController::projectionDeviceLost, this, [this] {
@@ -99,6 +104,85 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
     if (m_model->count()>0) selectTool(m_model->data(m_model->index(0),ToolListModel::IdRole).toString());
     m_ready=true;
 }
+AppController::~AppController() { flushPendingParameterValues(); }
+
+QVariantMap AppController::parameterValuesFor(const QString &toolId) {
+    if (!m_parameterValues.contains(toolId) && m_raw.contains(toolId)) {
+        const auto r = m_bridge->invoke(QStringLiteral("get_parameter_values"), toolArg(toolId));
+        if (r.ok) m_parameterValues.insert(toolId, r.object().toVariantMap());
+    }
+    return m_parameterValues.value(toolId);
+}
+void AppController::refreshParameterValues(const QString &toolId) {
+    if (toolId.isEmpty() || m_pendingParameterUpdates.contains(toolId)) return;
+    m_parameterValues.remove(toolId);
+    parameterValuesFor(toolId);
+    emit toolParameterValuesChanged(toolId);
+}
+void AppController::setParameterValueFor(const QString &toolId, const QString &id, const QVariant &value, bool immediate) {
+    if (!m_raw.contains(toolId)) return;
+    parameterValuesFor(toolId);
+    if (m_parameterValues.value(toolId).contains(id) && m_parameterValues.value(toolId).value(id) == value) {
+        if (immediate) flushPendingParameterValues(toolId);
+        return;
+    }
+    m_parameterValues[toolId][id] = value;
+    m_pendingParameterUpdates[toolId][id] = value;
+    emit toolParameterValuesChanged(toolId);
+    if (immediate) flushPendingParameterValues(toolId);
+    else m_parameterFlushTimer->start();
+}
+void AppController::flushPendingParameterValues(const QString &toolId) {
+    const auto ids = toolId.isEmpty() ? m_pendingParameterUpdates.keys() : QStringList{toolId};
+    for (const auto &id : ids) {
+        const auto pending = m_pendingParameterUpdates.take(id);
+        if (pending.isEmpty()) continue;
+        auto args = toolArg(id);
+        args.insert(QStringLiteral("values"), QJsonObject::fromVariantMap(pending));
+        const auto r = m_bridge->invoke(QStringLiteral("set_parameter_values"), args);
+        if (r.ok) {
+            if (!m_pendingParameterUpdates.contains(id)) {
+                const auto values = r.object().toVariantMap();
+                if (m_parameterValues.value(id) != values) {
+                    m_parameterValues[id] = values;
+                    emit toolParameterValuesChanged(id);
+                }
+            }
+        } else {
+            auto &retry = m_pendingParameterUpdates[id];
+            for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+                if (!retry.contains(it.key())) retry.insert(it.key(), it.value());
+            setToolStatus(id, r.errorMessage);
+        }
+    }
+    if (m_pendingParameterUpdates.isEmpty()) m_parameterFlushTimer->stop();
+}
+bool AppController::resetParameterValueFor(const QString &toolId, const QString &id) {
+    if (m_pendingParameterUpdates.contains(toolId)) {
+        m_pendingParameterUpdates[toolId].remove(id);
+        if (m_pendingParameterUpdates.value(toolId).isEmpty()) m_pendingParameterUpdates.remove(toolId);
+    }
+    flushPendingParameterValues(toolId);
+    auto args = toolArg(toolId);
+    args.insert(QStringLiteral("parameter_id"), id);
+    const auto r = m_bridge->invoke(QStringLiteral("reset_parameter_values"), args);
+    if (!r.ok) { setToolStatus(toolId, r.errorMessage); return false; }
+    m_parameterValues[toolId] = r.object().toVariantMap();
+    const auto pending = m_pendingParameterUpdates.value(toolId);
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) m_parameterValues[toolId][it.key()] = it.value();
+    emit toolParameterValuesChanged(toolId);
+    return true;
+}
+bool AppController::resetParameterValuesFor(const QString &toolId) {
+    const auto r = m_bridge->invoke(QStringLiteral("reset_parameter_values"), toolArg(toolId));
+    if (!r.ok) { setToolStatus(toolId, r.errorMessage); return false; }
+    m_pendingParameterUpdates.remove(toolId);
+    if (m_pendingParameterUpdates.isEmpty()) m_parameterFlushTimer->stop();
+    m_parameterValues[toolId] = r.object().toVariantMap();
+    emit toolParameterValuesChanged(toolId);
+    return true;
+}
+
 QString AppController::sectionTitle() const {
     return m_section==QStringLiteral("preset")?QStringLiteral("预设功能"):QStringLiteral("客制脚本");
 }
@@ -113,6 +197,8 @@ void AppController::reloadTools() {
     reloadToolData(true);
 }
 void AppController::reloadToolData(bool resetSelection) {
+    flushPendingParameterValues();
+    const auto oldRaw = m_raw;
     refreshMetadata();
     const auto r=m_bridge->invoke(QStringLiteral("list_tools"),{{QStringLiteral("mode"),m_sort}});
     if (!r.ok) { setToolStatus(m_selected,r.errorMessage); return; }
@@ -152,6 +238,15 @@ void AppController::reloadToolData(bool resetSelection) {
     for (auto it=m_console.begin();it!=m_console.end();) {
         if (!it.key().isEmpty() && !m_raw.contains(it.key())) it=m_console.erase(it); else ++it;
     }
+    const auto cachedIds = m_parameterValues.keys();
+    for (const auto &id : cachedIds) {
+        if (!m_raw.contains(id)) {
+            m_parameterValues.remove(id);
+            m_pendingParameterUpdates.remove(id);
+        } else if (id == m_selected || oldRaw.value(id) != m_raw.value(id)) {
+            refreshParameterValues(id);
+        }
+    }
     if (!m_selected.isEmpty()) loadConsole(m_selected);
     refreshModel();
     if (resetSelection) selectionChanged(); else emit selectedToolDataChanged();
@@ -175,6 +270,7 @@ void AppController::refreshModel() {
     updateRunningIndicators();
 }
 void AppController::navigate(const QString &section) {
+    flushPendingParameterValues();
     if (section==m_section || (section!=QStringLiteral("custom") && section!=QStringLiteral("preset"))) return;
     m_selections[m_section]=m_selected;
     m_section=section; m_selected=m_selections.value(section);
@@ -185,6 +281,7 @@ void AppController::navigate(const QString &section) {
     emit sectionChanged(); emit sectionTitleChanged(); selectionChanged();
 }
 void AppController::selectTool(const QString &id) {
+    flushPendingParameterValues();
     if (!m_raw.contains(id)) return;
     const auto target=m_raw.value(id).value(QStringLiteral("section")).toString();
     if (target!=m_section) navigate(target);
@@ -192,6 +289,7 @@ void AppController::selectTool(const QString &id) {
     m_model->setSelectedToolId(id); loadConsole(id); selectionChanged();
 }
 void AppController::clearToolSelection() {
+    flushPendingParameterValues();
     m_selected.clear(); m_model->setSelectedToolId({}); selectionChanged();
 }
 void AppController::selectionChanged() {
@@ -285,6 +383,7 @@ int AppController::usageFor(const QString &id) const {
     return m_metadata.value(QStringLiteral("usage_count")).toObject().value(id).toInt();
 }
 bool AppController::runTool(const QString &id,const QVariantMap &values) {
+    flushPendingParameterValues(id);
     if (!m_raw.contains(id)) return false;
     if (id == scrcpyToolId) {
         auto *displays = static_cast<ScrcpyDisplayController *>(m_scrcpy);
@@ -465,6 +564,7 @@ void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bo
 bool AppController::saveCommand(QJsonObject tool,const QString &title,const QString &description,
     const QString &kind,const QString &command,const QString &icon,const QString &mode,bool create) {
     if (title.trimmed().isEmpty() || command.trimmed().isEmpty()) { emit commandSaveFailed(QStringLiteral("请输入脚本名称和命令")); return false; }
+    flushPendingParameterValues();
     auto executor=tool.value(QStringLiteral("executor")).toObject();
     executor.insert(QStringLiteral("kind"),kind); executor.insert(QStringLiteral("command"),command);
     executor.insert(QStringLiteral("args"),QJsonArray{}); executor.insert(QStringLiteral("android_device_mode"),mode);
@@ -506,6 +606,7 @@ QVariantMap AppController::previewCommandTemplate(const QString &command) const 
         {QStringLiteral("error"),r.ok ? preview.value(QStringLiteral("error")).toString() : r.errorMessage}};
 }
 bool AppController::saveDefaults(const QString &toolId,const QVariantMap &values) {
+    flushPendingParameterValues(toolId);
     if (!m_raw.contains(toolId) || runningFor(toolId)) {
         setToolStatus(toolId,QStringLiteral("默认值保存失败：当前脚本不存在或正在运行"));
         return false;
@@ -520,6 +621,7 @@ bool AppController::saveDefaults(const QString &toolId,const QVariantMap &values
     QString message;
     if (r.ok) {
         reloadToolData(false);
+        refreshParameterValues(toolId);
         message=values.size()==1
             ? QStringLiteral("已更新参数“%1”的默认值。").arg(values.firstKey())
             : QStringLiteral("已更新参数默认值。");
@@ -534,6 +636,8 @@ bool AppController::deleteSelected() {
     if (!isCustomScript(m_selected) || running()) return false;
     const auto r=m_bridge->invoke(QStringLiteral("delete_custom_tool"),toolArg(m_selected));
     if (!r.ok) { setToolStatus(m_selected,r.errorMessage); return false; }
+    m_parameterValues.remove(m_selected);
+    m_pendingParameterUpdates.remove(m_selected);
     reloadTools(); return true;
 }
 QString AppController::localPathFromUrl(const QString &url) const { const QUrl u(url); return u.isLocalFile()?u.toLocalFile():url; }
@@ -559,6 +663,7 @@ QVariantMap AppController::importScriptFromClipboard() {
     return finishImport(text);
 }
 QVariantMap AppController::finishImport(const QString &text,const QString &replaceId) {
+    flushPendingParameterValues();
     QJsonObject args{{QStringLiteral("text"),text}};
     if (!replaceId.isEmpty()) args.insert(QStringLiteral("replace_id"),replaceId);
     const auto r=m_bridge->invoke(QStringLiteral("import_script_clipboard"),args);
@@ -659,6 +764,7 @@ QString AppController::previewAndroidDetection(const QString &kind,const QString
 ToolSessionController::ToolSessionController(AppController *backend,const QString &id)
     : QObject(backend),m_backend(backend),m_id(id) {
     connect(backend,&AppController::customToolsChanged,this,[this]{ emit selectedToolDataChanged(); emit selectedToolChanged(); });
+    connect(backend,&AppController::toolParameterValuesChanged,this,[this](const QString &id){ if (id==m_id) emit parameterValuesChanged(); });
     connect(backend,&AppController::toolConsoleChanged,this,[this](const QString &id){ if (id==m_id) emit consoleTextChanged(); });
     connect(backend,&AppController::toolStatusChanged,this,[this](const QString &id){ if (id==m_id) { emit runningChanged(); emit statusTextChanged(); } });
     connect(backend,&AppController::toolUsageChanged,this,[this](const QString &id){ if (id==m_id) emit usageCountChanged(); });

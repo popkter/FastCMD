@@ -27,6 +27,8 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
+#include <QUuid>
+#include <memory>
 #include <QWindow>
 #include <algorithm>
 #include <cmath>
@@ -63,8 +65,31 @@ template<class Predicate> bool waitFor(Predicate predicate, int timeout = 15000)
     return false;
 }
 #define WAIT(expr) CHECK(waitFor([&] { return (expr); }))
+// Restricted CI runners can supply a writable parent for isolated workspaces.
+// QTemporaryDir's private Windows ACL otherwise excludes restricted test tokens.
+struct WorkspaceDirectory {
+    std::unique_ptr<QTemporaryDir> temporary;
+    QString isolatedPath;
+    WorkspaceDirectory() {
+        const auto parent = qEnvironmentVariable("FASTCMD_TEST_WORKSPACE_ROOT");
+        if (parent.isEmpty()) {
+            temporary = std::make_unique<QTemporaryDir>();
+        } else {
+            const QDir root(parent);
+            const auto name = QStringLiteral("controller-test-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+            if (root.isAbsolute() && root.mkdir(name))
+                isolatedPath = root.absoluteFilePath(name);
+        }
+    }
+    ~WorkspaceDirectory() {
+        if (!isolatedPath.isEmpty()) QDir(isolatedPath).removeRecursively();
+    }
+    bool isValid() const { return temporary ? temporary->isValid() : !isolatedPath.isEmpty(); }
+    QString path() const { return temporary ? temporary->path() : isolatedPath; }
+    QString filePath(const QString &name) const { return QDir(path()).filePath(name); }
+};
 struct Workspace {
-    QTemporaryDir directory;
+    WorkspaceDirectory directory;
     RustBridge bridge;
     QString resourceDirectory;
     QJsonArray startupPlugins;
@@ -389,6 +414,72 @@ void terminalPersistence() {
         bridge.shutdown();
     }
     CHECK(savedGroups().isEmpty());
+}
+void rememberedParameters() {
+    Workspace w;
+    QString id;
+    {
+        AndroidController android(&w.bridge);
+        android.stopAutoRefresh();
+        ScrcpyDisplayController displays(&w.bridge, &android);
+        int cardChanges = 0, mainChanges = 0;
+        AppController app(&w.bridge, &android, &displays);
+        CHECK(app.createCommand("Remembered", "", "batch", "echo ${name:abc} ${token@secret}"));
+        id = selectedId(app);
+        auto *session = qobject_cast<ToolSessionController *>(app.createToolSession(id));
+        CHECK(session);
+        QObject::connect(session, &ToolSessionController::parameterValuesChanged, &app, [&] { ++cardChanges; });
+        QObject::connect(&app, &AppController::toolParameterValuesChanged, &app, [&](const QString &tid) {
+            if (tid == id) ++mainChanges;
+        });
+        app.updateParameterValue("name", "working");
+        CHECK(cardChanges == 1 && session->parameterValues().value("name") == "working");
+        session->updateParameterValue("token", "session-only", true);
+        CHECK(mainChanges >= 2 && app.selectedParameterValues().value("token") == "session-only");
+        app.updateParameterValue("name", "");
+        app.navigate("preset");
+        app.selectTool(id);
+        CHECK(app.selectedParameterValues().value("name") == "");
+        CHECK(app.selectedParameterValues().value("token") == "session-only");
+        CHECK(w.call("get_parameter_values", {{"tool_id", id}}).toObject()["name"] == "");
+        app.updateParameterValue("name", "timer-flush");
+        WAIT(w.call("get_parameter_values", {{"tool_id", id}}).toObject()["name"] == "timer-flush");
+        app.updateParameterValue("name", "discard-this");
+        session->updateParameterValue("token", "still-pending");
+        CHECK(session->resetParameterValue("name"));
+        CHECK(w.call("get_parameter_values", {{"tool_id", id}}).toObject()["token"] == "still-pending");
+        CHECK(app.selectedParameterValues().value("name") == "abc");
+        CHECK(app.selectedParameterValues().value("token") == "still-pending");
+        session->updateParameterValue("name", "pending");
+        CHECK(app.resetParameterValues());
+        CHECK(session->parameterValues().value("name") == "abc");
+        CHECK(session->parameterValues().value("token") == "");
+        app.updateParameterValue("name", "stale");
+        CHECK(app.saveSelected("Remembered", "", "batch", "echo ${name:changed} ${token@secret}"));
+        CHECK(session->parameterValues().value("name") == "changed");
+        session->updateParameterValue("token", "run-secret", true);
+        app.updateParameterValue("name", "run-flush");
+        CHECK(app.runSelected(app.selectedParameterValues()));
+        CHECK(w.call("get_parameter_values", {{"tool_id", id}}).toObject()["name"] == "run-flush");
+        WAIT(session->usageCount() >= 1 && !app.running());
+        session->updateParameterValue("token", "not-on-disk", true);
+        app.updateParameterValue("name", "destructor-flush");
+    }
+    CHECK(!readFile(w.directory.filePath("parameter-state.json")).contains("not-on-disk"));
+    w.bridge.shutdown();
+    RustBridge fresh;
+    QString error;
+    CHECK_INFO(fresh.initialize(w.resourceDirectory, w.directory.path(), &error), error);
+    {
+        AndroidController android(&fresh);
+        android.stopAutoRefresh();
+        ScrcpyDisplayController displays(&fresh, &android);
+        AppController app(&fresh, &android, &displays);
+        app.selectTool(id);
+        CHECK(app.selectedParameterValues().value("name") == "destructor-flush");
+        CHECK(app.selectedParameterValues().value("token") == "");
+    }
+    fresh.shutdown();
 }
 void scripts() {
     Workspace w;
@@ -1251,7 +1342,7 @@ int main(int argc, char **argv) {
         {"androidDeviceStartup", androidDeviceStartup},
         {"terminal", terminal}, {"terminalRuntimeRefresh", terminalRuntimeRefresh},
         {"terminalPersistence", terminalPersistence},
-        {"scripts", scripts}, {"settingsAndPlugins", settingsAndPlugins},
+        {"scripts", scripts}, {"rememberedParameters", rememberedParameters}, {"settingsAndPlugins", settingsAndPlugins},
         {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
         if (argc > 1 && QString::fromLocal8Bit(argv[1]) != QString::fromLatin1(name)) continue;
         ran = true;

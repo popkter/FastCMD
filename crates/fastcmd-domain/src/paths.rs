@@ -40,6 +40,10 @@ impl AppPaths {
         self.data_dir.join("config.json")
     }
 
+    pub fn parameter_state_file(&self) -> PathBuf {
+        self.data_dir.join("parameter-state.json")
+    }
+
     pub fn tools_dir(&self) -> PathBuf {
         self.data_dir.join("tools")
     }

@@ -27,21 +27,25 @@ Column {
         return parameterRepeater.count > 0 && parameterRepeater.itemAt(0)
             ? parameterRepeater.itemAt(0).height : 0
     }
-    readonly property bool hasDirtyParameters: {
+    readonly property bool hasDirtyParameters: dirtyParameterCount > 0
+    onParameterValuesChanged: ++valueRevision
+    readonly property int dirtyParameterCount: {
         const revision = valueRevision
-        return parameters.some(param => {
+        return parameters.filter(param => {
             const value = parameterValues[param.id] === undefined ? param.default : parameterValues[param.id]
             return normalizedValue(param, value) !== normalizedValue(param, param.default)
-        })
+        }).length
     }
     function normalizedValue(param, value) {
         return param.kind === "boolean" ? value === true || String(value).toLowerCase() === "true" : String(value ?? "")
     }
     function resetToDefaults() {
+        if (typeof controller.resetParameterValues === "function"
+                && controller.resetParameterValues() === false) return
         for (const param of parameters)
             parameterValues[param.id] = param.default
-        displayedParameters = []
-        displayedParameters = parameters
+        for (let i = 0; i < parameterRepeater.count; ++i)
+            parameterRepeater.itemAt(i).syncDefault()
         ++valueRevision
         for (const param of parameters)
             parameterEdited(param.id)
@@ -72,17 +76,28 @@ Column {
             required property var modelData
             width: root.width
             spacing: 6
+            function syncDefault() { parameterInput.syncControl(modelData.default) }
             function focusInput() {
                 if (parameterInput.item)
                     parameterInput.item.forceActiveFocus()
             }
 
-            Text {
+            Row {
                 visible: !root.inlineLabels
                 width: parent.width
-                text: parameterItem.modelData.label + (parameterItem.modelData.required ? " *" : "")
-                color: parameterRow.isMissing ? _visualPalette.errorColor : _visualPalette.textPrimary
-                font.pixelSize: Theme.fontLabel
+                spacing: 6
+                Rectangle {
+                    objectName: root.inlineLabels ? "" : "parameterDirtyDot_" + parameterItem.modelData.id
+                    visible: parameterRow.isDirty
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 6; height: 6; radius: 3
+                    color: _visualPalette.primary
+                }
+                Text {
+                    text: parameterItem.modelData.label + (parameterItem.modelData.required ? " *" : "")
+                    color: parameterRow.isMissing ? _visualPalette.errorColor : _visualPalette.textPrimary
+                    font.pixelSize: Theme.fontLabel
+                }
             }
             Rectangle {
                 id: parameterRow
@@ -97,6 +112,7 @@ Column {
                 GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
                 readonly property bool inputFocused: parameterInput.item
                     ? parameterInput.item.activeFocus : false
+                readonly property bool isDirty: parameterInput.dirty
                 readonly property bool isMissing: root.missingParameterIds.indexOf(parameterItem.modelData.id) >= 0
                 border.color: isMissing ? _visualPalette.errorColor
                     : inputFocused ? _visualPalette.primary : _visualPalette.inputBorder
@@ -125,12 +141,21 @@ Column {
                         onClicked: if (parameterInput.item)
                             parameterInput.item.forceActiveFocus()
                     }
+                    readonly property real labelMargin: parameterRow.isDirty ? Theme.space12 + 10 : Theme.space12
+                    Rectangle {
+                        objectName: root.inlineLabels ? "parameterDirtyDot_" + parameterItem.modelData.id : ""
+                        visible: parameterRow.isDirty
+                        x: Theme.space12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 6; height: 6; radius: 3
+                        color: _visualPalette.primary
+                    }
                     HoverTips {
                         anchors.fill: undefined
                         anchors.left: parent.left
-                        anchors.leftMargin: Theme.space12
+                        anchors.leftMargin: parameterLabelCell.labelMargin
                         width: Math.max(0, Math.min(parameterLabelText.implicitWidth,
-                            parent.width - Theme.space12 - Theme.space8 - (requiredLabel.visible ? requiredLabel.width + Theme.space4 : 0)))
+                            parent.width - parameterLabelCell.labelMargin - Theme.space8 - (requiredLabel.visible ? requiredLabel.width + Theme.space4 : 0)))
                         anchors.verticalCenter: parent.verticalCenter
                         height: parameterLabelText.implicitHeight
                         expansionDirection: Qt.Horizontal
@@ -152,8 +177,8 @@ Column {
                     }
                     Rectangle {
                         id: requiredLabel
-                        x: Theme.space12 + Math.min(parameterLabelText.implicitWidth,
-                            Math.max(0, parent.width - Theme.space12 - Theme.space8 - width - Theme.space4)) + Theme.space4
+                        x: parameterLabelCell.labelMargin + Math.min(parameterLabelText.implicitWidth,
+                            Math.max(0, parent.width - parameterLabelCell.labelMargin - Theme.space8 - width - Theme.space4)) + Theme.space4
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !!parameterItem.modelData.required && !root.decadeCardLayout
                         width: requiredText.implicitWidth + 8
@@ -205,6 +230,10 @@ Column {
                     onSubmitRequested: root.submitRequested()
                     onValueEdited: parameterId => {
                         root.parameterValues[parameterId] = parameterInput.parameterValues[parameterId]
+                        ++root.valueRevision
+                        root.parameterEdited(parameterId)
+                    }
+                    onValueReset: parameterId => {
                         ++root.valueRevision
                         root.parameterEdited(parameterId)
                     }

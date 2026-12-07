@@ -6,15 +6,10 @@ Item {
     property bool active: false
     property var windows: ({})
     property var pendingIds: []
-    property var parameterSnapshots: ({})
     property var launchOrigin: null
     property var dockBounds: null
     signal launchRequested(string toolId)
 
-    function remember(card) {
-        if (card && card.customScriptMode)
-            parameterSnapshots[card.toolId] = Object.assign({}, card.parameterValues)
-    }
     function request(id) {
         const card = windows[id]
         if (card && (card.returnPending || card.recycleAnimationRunning || card.outgoing)) {
@@ -30,7 +25,6 @@ Item {
             if (!card.customScriptMode || !card.visible || card.closing) continue
             card.handoffBlocked = false
             if (card.returnPending || card.recycleAnimationRunning) {
-                remember(card)
                 card.dismissCard()
                 continue
             }

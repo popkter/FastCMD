@@ -99,7 +99,6 @@ Window {
         if (ownsController && toolController)
             toolController.dispose()
     }
-    property var initialParameterValues: null
     property var parameterValues: ({})
     property var presetUtilities
     property var deviceController
@@ -160,8 +159,20 @@ Window {
         y = Screen.virtualY + Math.round((Screen.height - height) / 2)
     }
 
+    function syncParameterValues() {
+        const values = {}
+        for (const param of toolController.selectedTool.parameters || [])
+            values[param.id] = param.default
+        parameterValues = typeof toolController.parameterValues === "function"
+            ? Object.assign(values, toolController.parameterValues()) : values
+    }
+    Connections {
+        target: root.toolController
+        ignoreUnknownSignals: true
+        function onParameterValuesChanged() { root.syncParameterValues() }
+    }
+
     function showWithTool(tid) {
-        const initialValues = initialParameterValues
         closing = false
         presented = false
         formLoader.active = true
@@ -174,13 +185,7 @@ Window {
         toolController = session
         ownsController = true
         session.attachWindow(root)
-        var values = {}
-        var tool = root.selectedTool
-        var parameters = tool.parameters || []
-        for (var i = 0; i < parameters.length; i++)
-            values[parameters[i].id] = initialValues && initialValues[parameters[i].id] !== undefined
-                ? initialValues[parameters[i].id] : parameters[i].default
-        parameterValues = values
+        syncParameterValues()
         formLoader.setSource(Qt.resolvedUrl("RecentToolContent.qml"), {dialog: root})
         if (customScriptMode && LauncherStyle.mechanical
                 && launchOrigin.width > 0 && launchOrigin.height > 0) {

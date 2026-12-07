@@ -13,6 +13,7 @@ class AndroidController;
 class ScrcpyDisplayController;
 class ScrcpyWindowHost;
 class QWindow;
+class QTimer;
 
 class AppController : public QObject {
     Q_OBJECT
@@ -38,6 +39,7 @@ class AppController : public QObject {
 public:
     explicit AppController(RustBridge *bridge, AndroidController *androidController,
         ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);
+    ~AppController() override;
     ToolListModel *toolsModel() const { return m_model; }
     bool toolsReady() const { return m_ready; }
     QString section() const { return m_section; }
@@ -57,6 +59,15 @@ public:
     QString presetSearchQuery() const { return m_queries.value(QStringLiteral("preset")); }
     QObject *scrcpyDisplays() const { return m_scrcpy; }
     QStringList openCardIds() const { return m_cards.values(); }
+    Q_INVOKABLE QVariantMap parameterValuesFor(const QString &toolId);
+    Q_INVOKABLE QVariantMap selectedParameterValues() { return parameterValuesFor(m_selected); }
+    Q_INVOKABLE void updateParameterValue(const QString &id, const QVariant &value, bool immediate = false) { setParameterValueFor(m_selected,id,value,immediate); }
+    Q_INVOKABLE bool resetParameterValue(const QString &id) { return resetParameterValueFor(m_selected,id); }
+    Q_INVOKABLE bool resetParameterValues() { return resetParameterValuesFor(m_selected); }
+    void flushPendingParameterValues(const QString &toolId = {});
+    void setParameterValueFor(const QString &toolId, const QString &id, const QVariant &value, bool immediate);
+    bool resetParameterValueFor(const QString &toolId, const QString &id);
+    bool resetParameterValuesFor(const QString &toolId);
     Q_INVOKABLE void navigate(const QString &section);
     Q_INVOKABLE void selectTool(const QString &toolId);
     Q_INVOKABLE void clearToolSelection();
@@ -133,6 +144,7 @@ signals:
     void pythonDependencyInstallStatus(const QString &message);
     void executionCapacityRequested(const QString &victimTitle, const QString &requestedTitle);
     void recentToolDialogRequested(const QString &toolId);
+    void toolParameterValuesChanged(const QString &toolId);
     void toolConsoleChanged(const QString &toolId);
     void toolStatusChanged(const QString &toolId);
     void toolUsageChanged(const QString &toolId);
@@ -145,6 +157,7 @@ private:
         qint64 lastSeq = -1;
         qsizetype locallyEvicted = 0;
     };
+    void refreshParameterValues(const QString &toolId);
     void refreshModel();
     void reloadToolData(bool resetSelection);
     void loadConsole(const QString &id);
@@ -173,7 +186,8 @@ private:
     QString m_projectionError;
     ToolListModel *m_model;
     QVariantList m_tools;
-    QHash<QString,QVariantMap> m_data;
+    QHash<QString,QVariantMap> m_data, m_parameterValues, m_pendingParameterUpdates;
+    QTimer *m_parameterFlushTimer;
     QHash<QString,QJsonObject> m_raw;
     QHash<QString,QString> m_queries, m_selections, m_status;
     QHash<QString,Console> m_console;
@@ -205,6 +219,10 @@ public:
     QString consoleText() const { return m_backend->consoleFor(m_id); }
     int usageCount() const { return m_backend->usageFor(m_id); }
     QObject *scrcpyDisplays() const { return m_backend->scrcpyDisplays(); }
+    Q_INVOKABLE QVariantMap parameterValues() { return m_backend->parameterValuesFor(m_id); }
+    Q_INVOKABLE void updateParameterValue(const QString &id, const QVariant &value, bool immediate = false) { m_backend->setParameterValueFor(m_id,id,value,immediate); }
+    Q_INVOKABLE bool resetParameterValue(const QString &id) { return m_backend->resetParameterValueFor(m_id,id); }
+    Q_INVOKABLE bool resetParameterValues() { return m_backend->resetParameterValuesFor(m_id); }
     Q_INVOKABLE bool runSelected(const QVariantMap &values) { return m_backend->runTool(m_id, values); }
     Q_INVOKABLE void stopExecution() { m_backend->stopTool(m_id); }
     Q_INVOKABLE bool copyTextToClipboard(const QString &text) const { return m_backend->copyTextToClipboard(text); }
@@ -232,6 +250,7 @@ signals:
     void statusTextChanged();
     void consoleTextChanged();
     void usageCountChanged();
+    void parameterValuesChanged();
 private:
     AppController *m_backend;
     QString m_id;

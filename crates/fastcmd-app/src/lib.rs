@@ -23,6 +23,7 @@ pub use events::{AppEvent, EventSender};
 pub use execution::ExecutionCoordinator;
 pub use features::{
     floating_launcher::FloatingLauncherService,
+    parameter_state::ParameterStateService,
     recording::AndroidRecordingService,
     scripts::{ScriptCatalogService, ToolAnalysisService},
     terminal::TerminalSessionManager,

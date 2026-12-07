@@ -61,20 +61,21 @@ fastcmd-app (Use Cases, Coordinators, Feature Services)
 ## 3. Core Subsystem Contracts
 
 ### 3.1 `fastcmd-domain`
-- **`AppPaths`**: Immutable workspace layout (`data_dir`, `config_file`, `custom_tools_dir`, `override_tools_dir`, `scripts_dir`, `outputs_dir`, `backups_dir`, `logs_dir`, `runtime_dir`, `python_dir`, `plugins_dir`, `updates_dir`, `themes_dir`, `video_cache_dir`, `video_session_file`) + pure `ensure()`.
+- **`AppPaths`**: Immutable workspace layout (`data_dir`, `config_file`, `custom_tools_dir`, `override_tools_dir`, `scripts_dir`, `outputs_dir`, `backups_dir`, `logs_dir`, `runtime_dir`, `python_dir`, `plugins_dir`, `updates_dir`, `themes_dir`, `video_cache_dir`, `video_session_file`, `parameter_state_file`) + pure `ensure()`.
 - **Models**:
   - `ToolDefinition`, `ExecutorKind` (`internal`, `process`, `python`, `powershell`, `bash`, `batch`, `url`), `ParameterDefinition` (11 kinds), `AndroidDeviceMode`, legacy v1 ID/section migration.
   - `AppConfigSchema` (v2): strongly-typed sections (`appearance`, `terminal`, `floating_launcher`, `execution`, `python`, `powershell`, `bash`, `android`, `update`, `custom_tools`) + transparent v1 `config.json` migration with per-field recovery for corrupt values.
   - `TerminalTabSpec`, `TerminalGroupSpec`, `PluginKind`, `PluginPackage`, `PluginInstallRecord`, `RuntimeSourceKind`.
 - **Policies**:
   - `parameter_templates`: `${label}`, `${label:default}`, `${label:A=1|B=2}`, `${label@file}`, `${label@dir}`, `${label@secret}`, `Var`/`pVal` aliases, synchronize, validate, render, update default.
+  - `parameter_state`: normalizes remembered values and reconciles overrides against template defaults and parameter definitions, excluding Android device controls.
   - `adb_detection`: Non-executing static analyzer across PowerShell, Bash, Batch, and Python (using injected script reader callback).
   - `concurrency`: `ConcurrencyPolicy` (1–5 ordinary limit + reserved `scrcpy` slot + FIFO eviction victim selection).
 - **Ports (Traits)**: `ToolRepository`, `ConfigRepository`, `ThemeCatalogPort`, `ResourceGuard`, `TrayCommandPort`.
 
 ### 3.2 `fastcmd-platform` & `fastcmd-infra`
 - **Platform**: `PlatformIntegration` trait unifying `WindowChromeAdapter`, `DesktopBackdropAdapter`, `ForegroundMonitor` (`SetWinEventHook` on Windows), `ProcessTerminator` (process tree kill), `WindowPlacement` (edge drawer / decade pack / ZIO dock / card flight geometry).
-- **Storage**: `AtomicJsonFile` (temp write + sync + atomic rename + timestamped corrupt backup), `legacy_migration` (first-run non-destructive copy from legacy `PopTools` data directory), `JsonConfigRepository` (file stat mtime/size cache), `JsonToolRepository` (corrupt file quarantine), `ToolRegistry`, `custom_tool_transfer` (`fastcmd.custom-script` v1 + legacy `poptools.custom-script` import compatibility).
+- **Storage**: `AtomicJsonFile` (temp write + sync + atomic rename + timestamped corrupt backup), `legacy_migration` (first-run non-destructive copy from legacy `PopTools` data directory), `JsonConfigRepository` (file stat mtime/size cache), `JsonToolRepository` (corrupt file quarantine), `ParameterStateStore` (atomic working-value storage and corrupt JSON recovery), `ToolRegistry`, `custom_tool_transfer` (`fastcmd.custom-script` v1 + legacy `poptools.custom-script` import compatibility).
 - **Runtime & Plugins**: `ArchiveInstaller` (SHA-256/512 + zip-slip safe extraction), `PluginService` (cross-process lockfile + seed/migrate/recover/install/uninstall), `RuntimeEnvironment` (managed vs custom probe validation), `PythonEnvironment`, `PythonDoctor`, `BackgroundProcess`.
 - **Terminal**: `PortablePtySession` (`portable-pty` wrapping Windows ConPTY) + `ManagedPowerShell`.
 - **Android**: `AdbDeviceService` & `ScrcpyController` accepting explicit `RuntimeEnvironment`.
@@ -97,13 +98,14 @@ Updater selection, checksum parsing, cache reuse and pending integrity tests run
 - **`ResourceOccupationCoordinator`**: Central registry of `Arc<dyn ResourceGuard>` + per-plugin mutation lock.
 - **`PresetRegistry`**: Declarative metadata registry for presets (`preset.video_preview`, `preset.android.recording`, `preset.android.scrcpy`, `preset.colors`).
 - **`ConsoleRingBuffer`**: Bounded per-tool & global line ring buffer (e.g., 10,000 lines max) emitting O(Δ) `ConsoleDelta` events.
+- **`ParameterStateService`**: keeps only non-default, non-secret working overrides in `parameter-state.json`; secret overrides remain in memory, and catalog edits/default saves/deletion reconcile the state.
 - **Feature Services**: `ScriptCatalogService`, `ExecutionCoordinator`, `TerminalSessionManager` (with OSC 7 CWD stream parser), `VideoPreviewService` (`PlaybackEngine` + `ScrubCoordinator` + `FilmstripService` + `PlaylistStore`), `AndroidRecordingService`, `FloatingLauncherService` (`LauncherStrategy` implementations), `WorkspaceBackupService`.
 
 ### 3.4 `fastcmd-ffi` and `qt-shell`
 
 The FFI handle owns the Tokio runtime, `ApplicationContainer` and event subscription. `RustBridge` sends UTF-8 JSON requests through `fastcmd_invoke` and queues incoming application events onto the Qt thread. Video frame bytes use a separate FFI function. The public header defines ownership of returned strings and buffers. [C ABI](../crates/fastcmd-ffi/include/fastcmd_ffi.h) · [RPC contract](../qt-shell/RPC_CONTRACT.md)
 
-`qt-shell/src/main.cpp` registers the native terminal item, installs the video image provider and exposes controllers to the QML engine before loading `qt-shell/qml/Main.qml`. QML implements the terminal, custom scripts, presets, settings, floating launcher and tool cards. [C++ controller interfaces](../qt-shell/CPP_INTERFACES.md)
+`qt-shell/src/main.cpp` registers the native terminal item, installs the video image provider and exposes controllers to the QML engine before loading `qt-shell/qml/Main.qml`. QML implements the terminal, custom scripts, presets, settings, floating launcher and tool cards. `AppController` owns the shared effective parameter cache; `ToolSessionController` forwards live edits across main and card surfaces. Text edits use a 300 ms persistence debounce with explicit flushes on navigation, execution, definition changes and shutdown. [C++ controller interfaces](../qt-shell/CPP_INTERFACES.md)
 
 ## 4. Building the Windows desktop shell
 

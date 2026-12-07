@@ -163,6 +163,18 @@ pub(super) async fn dispatch(
             value(synchronize_parameters(&templates, &existing)?)
         }
 
+        "get_parameter_values" => value(
+            c.parameter_state
+                .effective_values(&a.take::<String>("tool_id")?)?,
+        ),
+        "set_parameter_values" => value(
+            c.parameter_state
+                .set_values(&a.take::<String>("tool_id")?, &a.take("values")?)?,
+        ),
+        "reset_parameter_values" => value(c.parameter_state.reset_values(
+            &a.take::<String>("tool_id")?,
+            a.optional::<String>("parameter_id")?.as_deref(),
+        )?),
         "save_parameter_defaults" => value(
             c.scripts
                 .save_parameter_defaults(&a.take::<String>("tool_id")?, &a.take("values")?)?,

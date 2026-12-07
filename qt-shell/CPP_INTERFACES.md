@@ -27,6 +27,8 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
   - Constructor: `explicit AppController(RustBridge *bridge, AndroidController *androidController, ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);`
   - Public methods needed by `main.cpp` / `SystemTrayController` / `FloatingLauncherController`:
     - `void setMainWindow(QWindow *window);` supplies the native parent for the Windows projection area.
+    - `parameterValuesFor(toolId)`, `selectedParameterValues()`, `updateParameterValue(id, value, immediate=false)`, `resetParameterValue(id)`, `resetParameterValues()`: shared working values; text edits flush after 300 ms and before navigation, execution, definition changes and shutdown.
+    - `toolParameterValuesChanged(toolId)`: live updates for the selected tool and every open session. `ToolSessionController` exposes `parameterValues()` and the same update/reset invokables scoped to its tool, with `parameterValuesChanged()`.
     - `Q_INVOKABLE void navigate(const QString &section);`
     - `Q_INVOKABLE void selectTool(const QString &toolId);`
     - `Q_INVOKABLE void reloadTools();`

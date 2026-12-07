@@ -183,6 +183,7 @@ int main(int argc, char *argv[]) {
         pluginController.shutdown();
         updateController.shutdown();
         systemBackdropController.shutdown();
+        appController.flushPendingParameterValues();
         bridge.shutdown();
     };
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &bridge, shutdown);
