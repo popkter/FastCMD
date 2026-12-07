@@ -184,14 +184,15 @@ impl AppUpdater {
             .ok_or_else(|| InfraError::Invalid("invalid installed version".into()))?;
         let expected: &[&str] = match platform {
             "windows-x64" => match edition {
-                Some(AppEdition::Bundled) => {
-                    &["FastCmd-windows-x64-Setup.exe", "FastCmd-Setup.exe"]
-                }
-                Some(AppEdition::Clean) => &["FastCmd-windows-x64-Clean-Setup.exe"],
+                Some(AppEdition::Bundled | AppEdition::Clean) => &[
+                    "FastCmd-windows-x64-Clean-Setup.exe",
+                    "FastCmd-windows-x64-Setup.exe",
+                    "FastCmd-Setup.exe",
+                ],
                 Some(AppEdition::Portable) => &["FastCmd-windows-x64-Portable.zip"],
                 None => &[
-                    "FastCmd-windows-x64-Setup.exe",
                     "FastCmd-windows-x64-Clean-Setup.exe",
+                    "FastCmd-windows-x64-Setup.exe",
                     "FastCmd-windows-x64-Portable.zip",
                     "FastCmd-Setup.exe",
                 ],

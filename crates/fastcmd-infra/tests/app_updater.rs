@@ -19,10 +19,11 @@ use sha2::{Digest, Sha256};
 const BUNDLED: &str = "FastCmd-windows-x64-Setup.exe";
 const CLEAN: &str = "FastCmd-windows-x64-Clean-Setup.exe";
 const PORTABLE: &str = "FastCmd-windows-x64-Portable.zip";
+const LEGACY: &str = "FastCmd-Setup.exe";
 
 fn release(tag: &str, asset: &str, preview: bool, draft: bool) -> Value {
     json!({"tag_name":tag, "draft":draft, "prerelease":preview, "assets":[
-        {"name":asset, "browser_download_url":"https://example.org/update", "size":3,
+        {"name":asset, "browser_download_url":format!("https://github.com/popkter/FastCMD/releases/download/{tag}/{asset}"), "size":3,
          "digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}
     ]})
 }
@@ -69,18 +70,19 @@ fn verifies_the_selected_digest_against_the_actual_download() -> Result<(), Box<
 }
 
 #[test]
-fn selects_the_installed_edition_and_skips_partial_releases() -> Result<(), Box<dyn Error>> {
+fn selects_the_latest_compatible_release_and_skips_partial_releases() -> Result<(), Box<dyn Error>>
+{
     let releases: Vec<GithubRelease> = serde_json::from_value(json!([
         release("v2.1.0", BUNDLED, false, false),
         release("V2.2.0", CLEAN, false, false),
         release("v2.3.0", PORTABLE, false, false),
         {"tag_name":"v2.4.0"},
     ]))?;
-    for (edition, version, name) in [
-        (Some(AppEdition::Bundled), "2.1.0", BUNDLED),
-        (Some(AppEdition::Clean), "2.2.0", CLEAN),
-        (Some(AppEdition::Portable), "2.3.0", PORTABLE),
-        (None, "2.3.0", PORTABLE),
+    for (edition, version, name, matched_edition) in [
+        (Some(AppEdition::Bundled), "2.2.0", CLEAN, "clean"),
+        (Some(AppEdition::Clean), "2.2.0", CLEAN, "clean"),
+        (Some(AppEdition::Portable), "2.3.0", PORTABLE, "portable"),
+        (None, "2.3.0", PORTABLE, "portable"),
     ] {
         let selected = AppUpdater::select_release_for_edition(
             &releases,
@@ -92,34 +94,122 @@ fn selects_the_installed_edition_and_skips_partial_releases() -> Result<(), Box<
         .ok_or("missing edition release")?;
         assert_eq!(selected.version, version);
         assert_eq!(selected.name, name);
-        assert_eq!(
-            selected.edition.as_deref(),
-            Some(edition.unwrap_or(AppEdition::Portable).as_str())
-        );
+        assert_eq!(selected.edition.as_deref(), Some(matched_edition));
     }
-    assert!(AppUpdater::select_release_for_edition(
-        &releases,
-        "2.1.0",
-        true,
-        "windows-x64",
-        Some(AppEdition::Bundled),
-    )?
-    .is_none());
+    for edition in [AppEdition::Bundled, AppEdition::Clean] {
+        assert!(AppUpdater::select_release_for_edition(
+            &releases,
+            "2.2.0",
+            true,
+            "windows-x64",
+            Some(edition),
+        )?
+        .is_none());
+    }
     Ok(())
 }
 
 #[test]
-fn development_prefers_bundled_then_clean_then_portable_then_legacy() -> Result<(), Box<dyn Error>>
+fn installed_editions_prefer_clean_and_fall_back_only_to_installers() -> Result<(), Box<dyn Error>>
 {
-    let mut document = release("v2.1.0", "FastCmd-Setup.exe", false, false);
-    for name in [PORTABLE, CLEAN, BUNDLED] {
+    for (names, expected, matched_edition, fallback_key) in [
+        (
+            &[BUNDLED, PORTABLE, CLEAN, LEGACY][..],
+            Some(CLEAN),
+            Some("clean"),
+            Some("clean"),
+        ),
+        (
+            &[BUNDLED][..],
+            Some(BUNDLED),
+            Some("bundled"),
+            Some("bundled"),
+        ),
+        (
+            &[LEGACY, PORTABLE, BUNDLED][..],
+            Some(BUNDLED),
+            Some("bundled"),
+            Some("bundled"),
+        ),
+        (&[LEGACY][..], Some(LEGACY), Some("bundled"), None),
+        (&[PORTABLE][..], None, None, None),
+    ] {
+        let releases = release_with_assets(names)?;
+        for edition in [AppEdition::Bundled, AppEdition::Clean] {
+            let selected = AppUpdater::select_release_for_edition(
+                &releases,
+                "2.0.0",
+                false,
+                "windows-x64",
+                Some(edition),
+            )?;
+            assert_eq!(selected.as_ref().map(|r| r.name.as_str()), expected);
+            if let Some(selected) = selected {
+                assert_eq!(selected.edition.as_deref(), matched_edition);
+                assert_eq!(
+                    selected.fallback_url,
+                    fallback_key
+                        .map(|key| format!("https://fastcmd.site/downloads/tag/v2.1.0/{key}"))
+                );
+                assert_eq!(
+                    selected.fallback_checksum_url,
+                    fallback_key.map(|key| format!(
+                        "https://fastcmd.site/downloads/tag/v2.1.0/{key}.sha256"
+                    ))
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn release_with_assets(names: &[&str]) -> Result<Vec<GithubRelease>, serde_json::Error> {
+    let assets: Vec<_> = names
+        .iter()
+        .map(|name| release("v2.1.0", name, false, false)["assets"][0].clone())
+        .collect();
+    serde_json::from_value(json!([{"tag_name":"v2.1.0", "assets":assets}]))
+}
+
+#[test]
+fn portable_only_matches_portable_packages() -> Result<(), Box<dyn Error>> {
+    for (names, expected) in [
+        (&[CLEAN, BUNDLED, PORTABLE, LEGACY][..], Some(PORTABLE)),
+        (&[PORTABLE][..], Some(PORTABLE)),
+        (&[CLEAN, BUNDLED, LEGACY][..], None),
+    ] {
+        let releases = release_with_assets(names)?;
+        let selected = AppUpdater::select_release_for_edition(
+            &releases,
+            "2.0.0",
+            false,
+            "windows-x64",
+            Some(AppEdition::Portable),
+        )?;
+        assert_eq!(selected.as_ref().map(|r| r.name.as_str()), expected);
+        if let Some(selected) = selected {
+            assert_eq!(selected.edition.as_deref(), Some("portable"));
+            assert_eq!(
+                selected.fallback_url.as_deref(),
+                Some("https://fastcmd.site/downloads/tag/v2.1.0/portable")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn development_prefers_clean_then_bundled_then_portable_then_legacy() -> Result<(), Box<dyn Error>>
+{
+    let mut document = release("v2.1.0", LEGACY, false, false);
+    for name in [PORTABLE, BUNDLED, CLEAN] {
         let asset = release("v2.1.0", name, false, false)["assets"][0].clone();
         document["assets"]
             .as_array_mut()
             .ok_or("assets")?
             .push(asset);
     }
-    for expected in [BUNDLED, CLEAN, PORTABLE, "FastCmd-Setup.exe"] {
+    for expected in [CLEAN, BUNDLED, PORTABLE, LEGACY] {
         let releases: Vec<GithubRelease> = serde_json::from_value(json!([document.clone()]))?;
         let selected = AppUpdater::select_release(&releases, "2.0.0", false, "windows-x64")?
             .ok_or("development release")?;
