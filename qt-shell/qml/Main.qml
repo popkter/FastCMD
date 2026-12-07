@@ -707,7 +707,7 @@ ApplicationWindow {
                         videoBackend: window.videoBackend
                         preferredContentWidth: Math.max(250, window.toolListWidth)
                         compact: window.compactContentActions
-                        overlaysVisible: window.applicationOverlayVisible || titleBar.presetDevicePopupVisible
+                        overlaysVisible: window.applicationOverlayVisible
                     }
 
                     TerminalPage {

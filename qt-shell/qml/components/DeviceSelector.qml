@@ -19,6 +19,7 @@ Column {
     property bool showHoverTips: false
     property bool inlineMode: false
     property bool inlineExpanded: false
+    property bool overNativeWindow: false
     property real uiScale: 1
     property real controlHeight: iconOnly ? LauncherStyle.decadeCardActionSize : compact ? Theme.captionActionHeight : 41
     property real labelFontSize: Theme.fontSupporting
@@ -252,9 +253,10 @@ Column {
         wrapMode: Text.WordWrap
     }
 
-    Popup {
+    SelectionPopup {
         id: devicePopup
         objectName: "toolDevicePopup"
+        overNativeWindow: root.overNativeWindow
         parent: root.Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
         width: Math.min(root.compact ? 240 : root.width,
             parent ? Math.max(0, parent.width - 16) : root.width)
@@ -265,6 +267,7 @@ Column {
         PopupPresentation {
             id: presentation
             popup: devicePopup
+            collapsedScale: devicePopup.overNativeWindow ? 1 : 0.95
         }
         onOpened: { root.positionDeviceMenu(); contentItem.keyboardIndex = -1; contentItem.forceActiveFocus() }
         onClosed: if (root.keyboardOpened) { selector.forceActiveFocus(); root.keyboardOpened = false }
@@ -274,13 +277,9 @@ Column {
         }
         // The trigger handles its own toggle; outside presses still dismiss elsewhere.
         closePolicy: Popup.CloseOnEscape | (selectorMouse.containsMouse ? Popup.NoAutoClose : Popup.CloseOnPressOutside)
-        background: AppPopupSurface {
-            fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
-            minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined
-                ? 0.97 : Theme.glassMaterial.tooltipOpacity
-            outlineColor: _visualPalette.outlineVariant
-            cornerRadius: Theme.radiusMedium
-        }
+        fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
+        minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined
+            ? 0.97 : Theme.glassMaterial.tooltipOpacity
         onHeightChanged: { if (opened) root.positionDeviceMenu() }
         contentItem: AndroidDevicePicker {
             controller: root.controller

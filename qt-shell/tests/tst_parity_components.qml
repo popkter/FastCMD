@@ -481,6 +481,36 @@ Item {
         DeviceSelector { width: 200; compact: true }
     }
     Component {
+        id: scrcpyWorkspaceComponent
+        CommandWorkspace {
+            width: 720
+            height: 380
+            parentWindow: harness.Window.window
+            scrcpySelected: true
+            parameterValues: ({})
+            androidController: backend
+            controller: QtObject {
+                property bool running: false
+                property bool projectionVisible: false
+                readonly property var selectedTool: ({id: "preset.android.scrcpy", uses_android_device: true})
+                readonly property var scrcpyDisplays: QtObject {
+                    readonly property bool deviceAvailable: true
+                    readonly property string deviceSerial: "fixture-1"
+                    readonly property bool loading: false
+                    readonly property string error: ""
+                    property var displays: [{id: "0", label: "主屏幕"}]
+                    property string selectedId: "0"
+                    signal changed()
+                    function setEnabled(enabled) {}
+                    function selectDisplay(id) { selectedId = id; changed(); return true }
+                }
+                function updateScrcpyGeometry(x, y, width, height, visible) {
+                    projectionVisible = visible
+                }
+            }
+        }
+    }
+    Component {
         id: pickerComponent
         AndroidDevicePicker { width: 400 }
     }
@@ -3452,6 +3482,38 @@ Item {
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", true)
             selector.closeDeviceMenu()
+        }
+        function test_scrcpyPickersRenderAboveProjection() {
+            const workspace = createTemporaryObject(scrcpyWorkspaceComponent, harness)
+            verify(waitForRendering(workspace))
+            tryCompare(workspace.controller, "projectionVisible", true)
+            const deviceSelector = findChild(workspace, "toolDeviceSelector")
+            deviceSelector.openDeviceMenu()
+            const devicePopup = findChild(deviceSelector, "toolDevicePopup")
+            tryCompare(devicePopup, "opened", true)
+            compare(devicePopup.contentItem.Window.window, harness.Window.window)
+            compare(devicePopup.leftInset, 0)
+            deviceSelector.closeDeviceMenu()
+
+            workspace.controller.running = true
+            click(findChild(workspace, "displayListButton"))
+            const displayPopup = findChild(workspace, "displaySelectorPopup")
+            tryCompare(displayPopup, "opened", true)
+            const popupWindow = displayPopup.contentItem.Window.window
+            verify(popupWindow !== harness.Window.window)
+            compare(popupWindow.transientParent, harness.Window.window)
+            compare(popupWindow.width, displayPopup.width + 2 * displayPopup.shadowMargin)
+            compare(displayPopup.background.children[0].width, displayPopup.width)
+            compare(workspace.controller.projectionVisible, true)
+            const singleDisplayHeight = displayPopup.height
+            workspace.controller.scrcpyDisplays.displays = [{id: "0", label: "主屏幕"}, {id: "1", label: "副屏幕"}]
+            tryVerify(() => displayPopup.height > singleDisplayHeight, 5000,
+                "Popup should grow when a display is added")
+            compare(popupWindow.height, displayPopup.height + 2 * displayPopup.shadowMargin)
+            click(byText(displayPopup.contentItem, "副屏幕"))
+            compare(workspace.controller.scrcpyDisplays.selectedId, "1")
+            tryCompare(displayPopup, "visible", false)
+            compare(workspace.controller.projectionVisible, true)
         }
         function test_androidDevicePicker() {
             const picker = createTemporaryObject(pickerComponent, harness, {

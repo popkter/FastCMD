@@ -42,8 +42,6 @@ Item {
     property var videoController: null
     property bool videoActionsVisible: false
     readonly property Item videoPlaylistButton: videoActions.playlistButton
-    readonly property bool presetDevicePopupVisible:
-        presetDevicePicker.popupVisible || presetDisplayPicker.popupVisible
     readonly property bool presetRunning: recordingSelected
         ? !!(recordingController && recordingController.recording)
         : !!(presetToolController && presetToolController.running)
@@ -465,15 +463,16 @@ Item {
             controller: root.androidBackend
             toolId: root.selectedScript.id || ""
             requiredDevice: true
+            overNativeWindow: !root.recordingSelected && root.presetRunning
             enabled: !root.presetRunning && !root.recordingExporting
         }
         DisplaySelector {
-            id: presetDisplayPicker
             objectName: "titleBarDisplaySelector"
             Layout.preferredWidth: 190
             Layout.preferredHeight: Theme.captionActionHeight
             visible: root.presetActionsVisible && !root.recordingSelected
             captionAction: true
+            overNativeWindow: !root.recordingSelected && root.presetRunning
             backend: root.presetToolController ? root.presetToolController.scrcpyDisplays : null
         }
     }
