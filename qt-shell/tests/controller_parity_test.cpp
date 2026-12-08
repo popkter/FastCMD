@@ -893,8 +893,8 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
         CHECK_INFO(QFileInfo(path).canonicalFilePath().startsWith(QFileInfo(pluginRoot).canonicalFilePath() + '/'), path);
         CHECK(w.call("probe_runtime", {{"kind", kind}}).toString().startsWith(QString("%1 version ").arg(kind)));
     }
-    CHECK(!w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}}).ok);
-    CHECK(!w.bridge.invoke("install_plugin", installArgs).ok); // Active desktop lease also blocks repair/update.
+    CHECK(w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}}).errorCode == "busy");
+    CHECK(w.bridge.invoke("install_plugin", installArgs).errorCode == "busy"); // Active desktop lease also blocks repair/update.
     // Verify the managed AAC decoder and the PCM format used by the desktop
     // audio player without requiring an audio device on a CI/clean machine.
     QProcess audio;
@@ -1030,9 +1030,17 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
     controller.clearPlaylist();
     CHECK(!controller.loaded() && controller.playlist().isEmpty());
-    // Rust proxy/filmstrip tasks retain their own short-lived leases after the
-    // desktop decoders stop; wait until those jobs drain before uninstalling.
-    CHECK(waitFor([&] { return w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}}).ok; }, 30000));
+    // After the desktop releases FFmpeg, Rust jobs keep their leases until their
+    // child processes exit. Both removal and repair must wait for those jobs.
+    auto mutateAfterMediaJobs = [&](const QString &method, const QJsonObject &args) {
+        RustResult result;
+        const bool finished = waitFor([&] {
+            result = w.bridge.invoke(method, args);
+            return result.ok || result.errorCode != "busy";
+        }, 30000);
+        CHECK_INFO(finished && result.ok, method + ": " + result.errorMessage);
+    };
+    mutateAfterMediaJobs("uninstall_plugin", {{"kind", "ffmpeg"}});
     plugins.refresh();
     CHECK(!controller.mediaAvailable() && !w.bridge.invoke("get_media_runtime").ok);
     controller.cancelMediaInstall();
@@ -1068,12 +1076,12 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     CHECK(!controller.loaded() && controller.mediaRepairable());
     CHECK(!controller.message().isEmpty() && !controller.message().contains("invalid data:"));
     CHECK(row(plugins.plugins(), "id", "ffmpeg").value("recorded").toBool());
-    w.call("install_plugin", installArgs); // Repair the recorded but incomplete pair.
+    mutateAfterMediaJobs("install_plugin", installArgs); // Repair the recorded but incomplete pair.
     plugins.refresh();
     CHECK(controller.mediaAvailable() && QFileInfo(w.call("get_media_runtime").toObject().value("ffprobe").toString()).isFile());
     WAIT(controller.loaded() && !controller.busy());
     controller.clearPlaylist();
-    w.call("uninstall_plugin", {{"kind", "ffmpeg"}});
+    mutateAfterMediaJobs("uninstall_plugin", {{"kind", "ffmpeg"}});
     plugins.refresh();
     CHECK(!controller.mediaAvailable());
     controller.shutdown();
