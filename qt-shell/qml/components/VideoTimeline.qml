@@ -529,7 +529,7 @@ ColumnLayout {
             }
         }
     }
-    ScrollBar {
+    AppScrollBar {
         Layout.fillWidth: true
         Layout.preferredHeight: 12
         orientation: Qt.Horizontal

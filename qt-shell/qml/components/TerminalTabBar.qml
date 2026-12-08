@@ -1005,7 +1005,7 @@ Item {
         onWidthChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
         onContentWidthChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
         onContentHeightChanged: Qt.callLater(root.ensureActiveTerminalTabVisible)
-        ScrollBar.vertical: ScrollBar { policy: root.vertical ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        ScrollBar.vertical: AppScrollBar { policy: root.vertical ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         HoverHandler {
             id: stripHover
             onHoveredChanged: if (!hovered && !viewportHold.running) root._heldTabWidth = 0

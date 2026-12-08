@@ -674,10 +674,18 @@ void settingsAndPlugins() {
     CHECK(settings.themeMode() == "dark");
     CHECK(settings.saveThemeMode("system"));
     CHECK(settings.saveThemeStyle("glass"));
+    const QVariantMap glass{{"tint", 70}, {"refraction", 145}, {"frost", 65}, {"highlights", 115},
+                            {"corner_roundness", 155}};
+    CHECK(settings.saveGlassPreferences(glass));
+    CHECK(settings.glassPreferences().value("refraction").toInt() == 145);
     CHECK(settings.saveCustomScriptConcurrency(3));
     CHECK(settings.saveTerminalEnabled(false));
     SettingsController reloaded(&w.bridge, &plugins);
     CHECK(reloaded.themeStyle() == "glass" && reloaded.themeMode() == "system");
+    for (auto item = glass.cbegin(); item != glass.cend(); ++item)
+        CHECK(reloaded.glassPreferences().value(item.key()).toInt() == item.value().toInt());
+    CHECK(reloaded.saveGlassPreferences({}));
+    CHECK(reloaded.glassPreferences().value("frost").toInt() == 100);
     CHECK(reloaded.customScriptConcurrency() == 3 && !reloaded.terminalEnabled());
     // Exercise the controller's path-based backup operations without a modal dialog.
     const auto backup = w.directory.filePath("workspace-backup");

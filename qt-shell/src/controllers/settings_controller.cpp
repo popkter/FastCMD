@@ -29,6 +29,9 @@ QJsonValue SettingsController::field(const QString &section,const QString &key) 
 int SettingsController::customScriptConcurrency() const { return field(QStringLiteral("execution"),QStringLiteral("custom_script_concurrency")).toInt(2); }
 QString SettingsController::themeMode() const { return field(QStringLiteral("appearance"),QStringLiteral("theme_mode")).toString(QStringLiteral("system")); }
 QString SettingsController::themeStyle() const { return field(QStringLiteral("appearance"),QStringLiteral("theme_style")).toString(QStringLiteral("material3")); }
+QVariantMap SettingsController::glassPreferences() const {
+    return field(QStringLiteral("appearance"), QStringLiteral("glass")).toObject().toVariantMap();
+}
 bool SettingsController::terminalEnabled() const { return field(QStringLiteral("terminal"),QStringLiteral("enabled")).toBool(); }
 bool SettingsController::floatingLauncherEnabled() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("enabled")).toBool(true); }
 QString SettingsController::floatingLauncherStyle() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("style")).toString(QStringLiteral("default")); }
@@ -50,11 +53,13 @@ void SettingsController::setStatus(const QString &status) {
 }
 void SettingsController::applyConfig(const QJsonObject &config) {
     const auto oldMode=themeMode(),oldStyle=themeStyle(),oldLauncherStyle=floatingLauncherStyle();
+    const auto oldGlass = glassPreferences();
     const bool oldDark=darkTheme(),oldTerminal=terminalEnabled(),oldLauncher=floatingLauncherEnabled(),oldGuide=userGuideSeen();
     const int oldConcurrency=customScriptConcurrency();
     m_config=config;
     if (oldMode!=themeMode() || oldStyle!=themeStyle()) emit themeChanged();
     if (oldStyle!=themeStyle()) emit themeStyleChanged();
+    if (oldGlass != glassPreferences()) emit glassPreferencesChanged();
     if (oldDark!=darkTheme()) emit darkThemeChanged();
     if (oldTerminal!=terminalEnabled()) emit terminalEnabledChanged();
     if (oldLauncher!=floatingLauncherEnabled()) emit floatingLauncherEnabledChanged();
@@ -81,6 +86,20 @@ bool SettingsController::saveThemeMode(const QString &mode) {
 bool SettingsController::saveThemeStyle(const QString &style) {
     if (themeConfigJson(style).isEmpty()) return false;
     return saveFields(QStringLiteral("appearance"),{{QStringLiteral("theme_style"),style}});
+}
+bool SettingsController::saveGlassPreferences(const QVariantMap &preferences) {
+    const auto saved = m_bridge->invoke(QStringLiteral("save_glass_preferences"),
+        {{QStringLiteral("preferences"), QJsonObject::fromVariantMap(preferences)}});
+    if (!saved.ok) {
+        setStatus(saved.errorMessage);
+        return false;
+    }
+    auto appearance = m_config.value(QStringLiteral("appearance")).toObject();
+    appearance.insert(QStringLiteral("glass"), saved.object());
+    auto config = m_config;
+    config.insert(QStringLiteral("appearance"), appearance);
+    applyConfig(config);
+    return true;
 }
 bool SettingsController::saveTerminalEnabled(bool enabled) { return saveFields(QStringLiteral("terminal"),{{QStringLiteral("enabled"),enabled}}); }
 bool SettingsController::saveFloatingLauncherStyle(const QString &style) {

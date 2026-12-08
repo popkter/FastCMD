@@ -346,7 +346,7 @@ Rectangle {
             contentHeight: parameterColumn.height
             boundsBehavior: Flickable.StopAtBounds
             acceptedButtons: Qt.NoButton
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded }
 
             Column {
                 id: parameterColumn

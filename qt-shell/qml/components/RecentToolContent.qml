@@ -350,10 +350,21 @@ Item {
                                 anchors.fill: parent
                                 radius: content.standardCard ? Theme.radiusSmall
                                     : content.decadeCard ? Theme.radiusSmall : Theme.radiusTiny
-                                color: pinButton.checked || pinButton.hovered ? _visualPalette.primaryContainer
+                                color: _visualPalette.glassMode ? "transparent"
+                                    : pinButton.checked || pinButton.hovered ? _visualPalette.primaryContainer
                                     : content.decadeCard ? LauncherStyle.decadeCardActionFill : "transparent"
-                                border.width: content.decadeCard || pinButton.checked ? Theme.borderWidthThin : 0
+                                border.width: !_visualPalette.glassMode && (content.decadeCard || pinButton.checked)
+                                    ? Theme.borderWidthThin : 0
                                 border.color: pinButton.checked ? _visualPalette.primary : LauncherStyle.decadeCardActionBorder
+                                GlassListHighlight {
+                                    anchors.fill: parent
+                                    cornerRadius: parent.radius
+                                    selected: pinButton.checked
+                                    hovered: pinButton.hovered || pinButton.visualFocus
+                                    pressed: pinButton.down
+                                    focused: pinButton.visualFocus
+                                    contentColor: pinButton.checked ? _visualPalette.primaryText : _visualPalette.textPrimary
+                                }
                             }
                             foreground: MaterialIcon {
                                 anchors.fill: parent

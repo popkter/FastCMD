@@ -27,9 +27,10 @@ ApplicationWindow {
     readonly property bool drawWindowBorder: !Theme.glassMode
     readonly property bool glassEnabled: Theme.glassMode
     readonly property Item popupBackgroundSource: pageContent
+    readonly property Item glassBackgroundSource: desktopBackground.glassScene
+    readonly property Item glassBackgroundTexture: desktopBackground.glassTexture
     readonly property bool glassBackgroundReady: desktopBackground.ready
     readonly property bool systemBackdropTinted: desktopBackground.drawBackground
-    DesktopBackground { id: desktopBackground; hostWindow: window; anchors.fill: parent; z: -10 }
     property real nativeTitleBarHeight: 0
     readonly property real titleBarHeight: customTitleBar ? Theme.navigationRailWidth
         : Math.max(Theme.navigationRailWidth, nativeTitleBarHeight)
@@ -116,7 +117,7 @@ ApplicationWindow {
     readonly property bool scrcpySelected:
         appController.selectedTool.workspace === "scrcpy"
     readonly property bool applicationOverlayVisible:
-        titleBar.systemMenuVisible || executionCapacityDialog.visible
+        titleBar.systemMenuVisible || executionCapacityDialog.visible || settingsPage.glassSettingsVisible
         || customScriptImportDialog.visible
         || powershellPluginDialog.visible
         || ffmpegPluginDialog.visible
@@ -474,6 +475,13 @@ ApplicationWindow {
         id: pageContent
         objectName: "mainPageBackdrop"
         anchors.fill: parent
+        DesktopBackground {
+            id: desktopBackground
+            hostWindow: window
+            drawWallpaper: true
+            anchors.fill: parent
+            z: -10
+        }
         TerminalTabLayoutTransition {
             id: terminalTabLayoutTransition
             controller: developerConsoleController

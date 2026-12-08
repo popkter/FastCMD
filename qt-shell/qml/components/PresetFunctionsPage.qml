@@ -63,7 +63,7 @@ Rectangle {
                 spacing: Theme.space4
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {
+                ScrollBar.vertical: AppScrollBar {
                     parent: listPanel
                     x: listPanel.width - width - Theme.space4
                     y: toolList.y

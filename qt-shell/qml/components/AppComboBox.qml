@@ -68,6 +68,8 @@ ComboBox {
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
             variant: "regular"
+            tintColor: control.enabled ? _visualPalette.popupSurface : _visualPalette.inputDisabled
+            contentColor: _visualPalette.textSecondary
             interactive: true
             elevated: control.enabled
             hovered: control.hovered
@@ -103,6 +105,7 @@ ComboBox {
                 selected: control.currentIndex === index
                 hovered: option.highlighted || option.hovered
                 pressed: option.down
+                contentColor: option.contentItem.color
             }
         }
     }
@@ -137,7 +140,7 @@ ComboBox {
             model: control.popup.visible ? control.delegateModel : null
             currentIndex: control.highlightedIndex
             boundsBehavior: Flickable.StopAtBounds
-            ScrollIndicator.vertical: ScrollIndicator { }
+            ScrollBar.vertical: AppScrollBar { interactive: false }
         }
 
         background: AppPopupSurface { }

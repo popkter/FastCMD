@@ -9,6 +9,8 @@ Window {
 
     id: root
     readonly property bool glassBackgroundReady: desktopBackground.ready
+    readonly property Item glassBackgroundSource: desktopBackground.glassScene
+    readonly property Item glassBackgroundTexture: desktopBackground.glassTexture
     readonly property bool glassEnabled: _visualPalette.glassMode && !LauncherStyle.mechanical
     readonly property bool systemBackdropTinted: desktopBackground.drawBackground
     property var backdropBackend: typeof systemBackdropController !== "undefined"

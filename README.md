@@ -1,6 +1,6 @@
 # FastCmd
 
-**当前版本：`2.0.0-alpha.4`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：仅支持 Windows 10/11 x64**
+**当前版本：`2.0.0-alpha.5`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：仅支持 Windows 10/11 x64**
 
 > [架构设计](docs/ARCHITECTURE.md) · [V1 → V2 更新日志](CHANGELOG.md) · [FFI RPC 契约](qt-shell/RPC_CONTRACT.md) · [C++ 控制器接口](qt-shell/CPP_INTERFACES.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
 

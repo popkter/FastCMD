@@ -67,6 +67,10 @@ TextField {
         GlassSurface {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
             variant: "well"
+            tintColor: !control.enabled ? _visualPalette.inputDisabled
+                : control.activeFocus ? _visualPalette.inputFocused
+                : control.hovered ? _visualPalette.inputHover : _visualPalette.inputDefault
+            contentColor: control.length > 0 ? control.color : control.placeholderTextColor
             focused: control.activeFocus
             hovered: control.hovered
             interactive: true

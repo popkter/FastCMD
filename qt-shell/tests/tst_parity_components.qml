@@ -524,6 +524,8 @@ Item {
         ]
         property var savedThemeStyles: []
         property var savedThemeModes: []
+        property var glassPreferences: ({})
+        property bool glassSaveAllowed: true
         property bool floatingLauncherEnabled: true
         property string floatingLauncherStyle: "default"
         property string configurationDirectory: "fixture-config"
@@ -541,6 +543,12 @@ Item {
         function saveThemeMode(mode) {
             savedThemeModes = savedThemeModes.concat([mode])
             themeMode = mode
+            return true
+        }
+        function saveGlassPreferences(preferences) {
+            if (!glassSaveAllowed)
+                return false
+            glassPreferences = Object.assign({}, preferences)
             return true
         }
         function saveFloatingLauncherStyle(style) {
@@ -721,7 +729,6 @@ Item {
             const rail = createTemporaryObject(navigationMotionComponent, harness)
             verify(rail)
             const marker = rail.marker
-            const translation = marker.transform[0]
             const navInset = Theme.navigationItemInset
             const firstOffset = rail.firstItem.y + navInset
             const secondOffset = rail.secondItem.y + navInset
@@ -731,20 +738,20 @@ Item {
             compare(marker.radius, Theme.radiusSmall)
             const firstBackground = findChild(rail.firstItem, "navItemBackground")
             compare(firstBackground.color, Qt.rgba(0, 0, 0, 0))
-            compare(translation.y, firstOffset)
+            compare(marker.y, firstOffset)
             verify(rail.firstItem.selectedForeground)
             marker.animateChange = true
             marker.currentItem = rail.secondItem
             marker.animateChange = false
-            verify(translation.y < secondOffset)
+            verify(marker.y < secondOffset)
             const secondBackground = findChild(rail.secondItem, "navItemBackground")
             compare(secondBackground.color, Qt.rgba(0, 0, 0, 0))
-            tryVerify(() => translation.y > firstOffset && translation.y < secondOffset)
-            tryCompare(translation, "y", secondOffset)
+            tryVerify(() => marker.y > firstOffset && marker.y < secondOffset)
+            tryCompare(marker, "y", secondOffset)
             verify(rail.secondItem.selectedForeground)
             verify(!rail.firstItem.selectedForeground)
             marker.currentItem = rail.firstItem
-            compare(translation.y, firstOffset)
+            compare(marker.y, firstOffset)
 
             const previousPreferences = Theme.motionPreferences
             try {
@@ -752,7 +759,7 @@ Item {
                 testMotionPreferences.reducedMotion = true
                 marker.animateChange = true
                 marker.currentItem = rail.secondItem
-                compare(translation.y, secondOffset)
+                compare(marker.y, secondOffset)
             } finally {
                 testMotionPreferences.reducedMotion = false
                 Theme.motionPreferences = previousPreferences
@@ -2244,6 +2251,7 @@ Item {
             verify(!panel.consoleExpanded)
             panel.consoleExpanded = true
             tryCompare(panel, "consoleReveal", 1)
+            tryCompare(maximizeAnimation, "running", false)
             compare(panel.consoleHeightRatioCard, 0.54)
             compare(consolePanel.height, Math.max(consolePanel.minimumSplitHeight,
                 Math.min(consolePanel.maximumSplitHeight, panel.height * 0.54)))
@@ -2516,16 +2524,66 @@ Item {
         function clickSlidingSettingsChoice(row, from, to) {
             const background = findChild(row, "settingsChoiceBackground")
             verify(background && background.visible)
-            const slide = background.transform[0]
-            compare(slide.x, from.x)
-            compare(slide.y, from.y)
+            compare(background.x, from.x)
+            compare(background.y, from.y)
             compare(background.width, from.width)
             click(to)
             verify(to.chosen)
-            verify(slide.x !== to.x || slide.y !== to.y)
-            tryCompare(slide, "x", to.x)
-            tryCompare(slide, "y", to.y)
+            verify(background.x !== to.x || background.y !== to.y)
+            tryCompare(background, "x", to.x)
+            tryCompare(background, "y", to.y)
             compare(background.width, to.width)
+        }
+
+        function test_glassPreferencesPreviewApplyAndReset() {
+            const originalStyle = settingsBackend.themeStyle
+            try {
+                settingsBackend.themeStyle = "glass"
+                settingsBackend.glassPreferences = {refraction: 65}
+                const page = createTemporaryObject(settingsComponent, harness, {
+                    controller: settingsBackend, updateBackend: updateBackend
+                })
+                verify(page)
+                waitForRendering(page)
+                const opener = findChild(page, "openGlassPreferences")
+                verify(opener && opener.visible)
+                click(opener)
+                const dialog = findChild(page, "glassSettingsDialog")
+                verify(dialog)
+                tryCompare(dialog, "opened", true)
+
+                const slider = findChild(dialog.contentItem, "glassAdjustment_refraction")
+                const preview = findChild(dialog.contentItem, "glassSettingsPreview")
+                verify(slider, "Refraction slider")
+                verify(preview, "Material preview")
+                compare(slider.value, 65)
+                slider.forceActiveFocus()
+                keyClick(Qt.Key_Right)
+                tryCompare(slider, "value", 70)
+                compare(preview.adjustments.refraction, 70)
+                compare(settingsBackend.glassPreferences.refraction, 65)
+
+                click(findChild(dialog.contentItem, "cancelGlassPreferences"))
+                tryCompare(dialog, "visible", false)
+                click(opener)
+                tryCompare(dialog, "opened", true)
+                compare(slider.value, 65)
+                click(findChild(dialog.contentItem, "resetGlassPreferences"))
+                compare(slider.value, 100)
+                const apply = findChild(dialog.contentItem, "applyGlassPreferences")
+                settingsBackend.glassSaveAllowed = false
+                click(apply)
+                verify(dialog.opened && dialog.saveFailed)
+                compare(settingsBackend.glassPreferences.refraction, 65)
+                settingsBackend.glassSaveAllowed = true
+                click(apply)
+                tryCompare(dialog, "visible", false)
+                compare(Theme.glassAdjustment(settingsBackend.glassPreferences, "refraction"), 100)
+            } finally {
+                settingsBackend.themeStyle = originalStyle
+                settingsBackend.glassPreferences = ({})
+                settingsBackend.glassSaveAllowed = true
+            }
         }
 
         function test_themeModeAndLauncherBackgroundsSlide() {
@@ -2573,7 +2631,7 @@ Item {
             compare(updateBackend.updateCheckFrequency, "daily")
             compare(daily.border.width, 0)
             updateBackend.setUpdateCheckFrequency("weekly")
-            compare(background.transform[0].x, weekly.x)
+            compare(background.x, weekly.x)
         }
         function test_themeStyleSelection() {
             settingsBackend.themeStyle = "material3"

@@ -41,16 +41,16 @@ Item {
     Loader {
         anchors.fill: surface
         active: glassLens.effectsAvailable && (!root.resizableShadow || !_visualPalette.glassMode)
-        sourceComponent: root.resizableShadow ? roundedShadow : surfaceShadow
+        sourceComponent: root.resizableShadow || _visualPalette.glassMode ? roundedShadow : surfaceShadow
     }
     Component {
         id: roundedShadow
         // Resizing the dialog only updates geometry and shader uniforms.
         RectangularShadow {
             radius: root.cornerRadius
-            blur: 32
-            offset.y: 18
-            color: root._visualPalette.dialogShadow
+            blur: root.dialogSurface ? 32 : 20
+            offset.y: root.dialogSurface ? 18 : 10
+            color: root.dialogSurface ? root._visualPalette.dialogShadow : root._visualPalette.popupShadow
         }
     }
     Component {
@@ -73,6 +73,8 @@ Item {
         variant: "prominent"
         elevated: false
         tintColor: root.fillColor
+        contentColor: _visualPalette.textSecondary
+        strokeColor: root.outlineColor
         overlay: root.compositeOverWindow
         opacityFloor: root.compositeOverWindow ? root.pagePopupOpacity : root.hasOpticalBackdrop
             ? (root.tooltipSurface ? Theme.glassMaterial.pageTooltipOpacity || 0.88
@@ -88,7 +90,7 @@ Item {
         tintStrength: root.hasOpticalBackdrop ? opacityFloor
             : _visualPalette.darkMode ? Theme.glassMaterial.darkTintStrength || 0.32
                 : Theme.glassMaterial.lightTintStrength || 0.25
-        // Pre-blur optical backdrops to avoid sparse-kernel echoes of sharp text.
+        // Frost the page behind the lens so labels on different layers stay distinct.
         blurRadius: root.hasOpticalBackdrop
             ? Math.max(1, root.dialogSurface ? Theme.glassMaterial.dialogBlurRadius || 48
                 : Theme.glassMaterial.popupBlurRadius || 36) : -1

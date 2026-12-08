@@ -648,7 +648,7 @@ AppDialog {
                                                 cellHeight: 48
                                                 model: root.commandIcons
                                                 clip: true
-                                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                                ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded }
                                                 delegate: Item {
                                                     id: iconChoice
                                                     required property var modelData
@@ -881,8 +881,9 @@ AppDialog {
                                         contentItem: ListView {
                                             clip: true
                                             model: root.parameterSnippets
-                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded }
                                             delegate: ItemDelegate {
+                                                id: snippetOption
                                                 required property var modelData
                                                 required property int index
                                                 objectName: "commandEditorSnippet_" + index
@@ -906,7 +907,16 @@ AppDialog {
                                                 }
                                                 background: Rectangle {
                                                     radius: Theme.radiusSmall
-                                                    color: parent.hovered ? _visualPalette.primaryContainer : "transparent"
+                                                    color: !_visualPalette.glassMode && snippetOption.hovered
+                                                        ? _visualPalette.primaryContainer : "transparent"
+                                                    GlassListHighlight {
+                                                        anchors.fill: parent
+                                                        cornerRadius: parent.radius
+                                                        hovered: snippetOption.hovered || snippetOption.visualFocus
+                                                        pressed: snippetOption.down
+                                                        focused: snippetOption.visualFocus
+                                                        contentColor: _visualPalette.textSecondary
+                                                    }
                                                 }
                                             }
                                         }

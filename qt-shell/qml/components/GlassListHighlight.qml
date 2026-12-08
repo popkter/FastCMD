@@ -1,19 +1,15 @@
 import QtQuick
-import QtQuick.Window
-import "../theme"
 
 GlassSurface {
-    readonly property var _visualPalette: Theme.paletteFor(this)
-
     id: root
     property bool selected: false
-    property color hoverColor: _visualPalette.textPrimary
+    property color hoverColor: _visualPalette.navigationHover
     property bool outlineVisible: selected
     overlay: true
+    contentColor: _visualPalette.textPrimary
     visible: _visualPalette.glassMode && (selected || hovered)
     tintColor: selected ? Qt.alpha(_visualPalette.primaryContainer, 1) : hoverColor
-    variant: selected ? "tinted" : "clear"
+    variant: selected ? "tinted" : "regular"
     interactive: true
-    elevated: selected
     specularIntensity: outlineVisible ? -1 : 0.35
 }

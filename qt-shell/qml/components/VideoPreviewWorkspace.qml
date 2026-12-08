@@ -598,7 +598,7 @@ Item {
                     playlistContent.keyboardIndex = count > 0
                         ? Math.max(0, Math.min(playlistContent.keyboardIndex, count - 1)) : -1
                 }
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: AppScrollBar {}
                 delegate: Rectangle {
                     id: row
                     objectName: "videoPlaylistRow"

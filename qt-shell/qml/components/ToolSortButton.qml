@@ -93,9 +93,16 @@ PrimaryButton {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 44
                     radius: Theme.radiusMedium
-                    color: modelData.value === root.controller.toolSortMode
+                    color: _visualPalette.glassMode ? "transparent" : modelData.value === root.controller.toolSortMode
                            ? _visualPalette.primaryContainer
                            : (optionMouse.containsMouse ? _visualPalette.surfaceContainerHigh : "transparent")
+                    GlassListHighlight {
+                        anchors.fill: parent
+                        cornerRadius: optionRow.radius
+                        selected: optionRow.modelData.value === root.controller.toolSortMode
+                        hovered: optionMouse.containsMouse
+                        pressed: optionMouse.pressed
+                    }
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: Theme.space12

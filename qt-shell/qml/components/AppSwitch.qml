@@ -47,7 +47,7 @@ Switch {
                 pressed: control.down
                 lensActive: control.down
             }
-            Behavior on x { NumberAnimation { duration: Theme.motionFast } }
+            Behavior on x { enabled: !Theme.reducedMotion; NumberAnimation { duration: Theme.motionFast } }
         }
     }
     contentItem: Text {

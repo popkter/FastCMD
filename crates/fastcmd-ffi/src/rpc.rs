@@ -194,6 +194,12 @@ pub(super) async fn dispatch(
         // Settings, themes, plugins, Python Doctor, backup and updates.
         "get_config" => value(c.config_repo.load()?),
         "save_config" => value(c.config_repo.save(&a.take("config")?)?),
+        "save_glass_preferences" => {
+            let preferences: fastcmd_domain::GlassPreferences = a.take("preferences")?;
+            c.config_repo
+                .update(|config| config.appearance.glass = preferences.clone())?;
+            value(preferences)
+        }
         "list_themes" => value(c.theme_catalog.list_themes()?),
         "get_theme_config" => value(
             c.theme_catalog

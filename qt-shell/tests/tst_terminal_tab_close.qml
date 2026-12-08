@@ -574,7 +574,12 @@ Item {
             compare(item.subMenu, menu.menuAt(0))
             menu.currentIndex = 0
             tryCompare(item, "highlighted", true)
-            compare(item.background.color, item._visualPalette.popupHover)
+            const highlight = findChild(item.background, "menuItemGlass")
+            compare(highlight.visible, data.theme === "glass")
+            if (highlight.visible)
+                compare(highlight.tintColor, item._visualPalette.popupHover)
+            else
+                compare(item.background.color, item._visualPalette.popupHover)
             compare(item.background.radius, Theme.radiusSmall)
             verify(item.arrow.visible)
             compare(item.arrow.icon, "chevron_right")

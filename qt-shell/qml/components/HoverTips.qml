@@ -228,6 +228,7 @@ Item {
             variant: "prominent"
             specularIntensity: _visualPalette.darkMode ? 0.45 : 0.48
             tintColor: root.resolvedGlassTintColor
+            contentColor: root.textColor
             opacityFloor: root.glassOpacityFloor
             minimumTintOpacity: opacityFloor
             tintStrength: opacityFloor

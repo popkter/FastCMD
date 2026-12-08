@@ -15,6 +15,7 @@ class SettingsController : public QObject {
     Q_PROPERTY(int customScriptConcurrency READ customScriptConcurrency NOTIFY customScriptConcurrencyChanged)
     Q_PROPERTY(QString themeMode READ themeMode NOTIFY themeChanged)
     Q_PROPERTY(QString themeStyle READ themeStyle NOTIFY themeStyleChanged)
+    Q_PROPERTY(QVariantMap glassPreferences READ glassPreferences NOTIFY glassPreferencesChanged)
     Q_PROPERTY(QVariantList themeStyles READ themeStyles NOTIFY themeStylesChanged)
     Q_PROPERTY(bool terminalEnabled READ terminalEnabled NOTIFY terminalEnabledChanged)
     Q_PROPERTY(bool floatingLauncherEnabled READ floatingLauncherEnabled NOTIFY floatingLauncherEnabledChanged)
@@ -36,6 +37,7 @@ public:
     int customScriptConcurrency() const;
     QString themeMode() const;
     QString themeStyle() const;
+    QVariantMap glassPreferences() const;
     QVariantList themeStyles() const { return m_themes; }
     bool terminalEnabled() const;
     bool floatingLauncherEnabled() const;
@@ -64,6 +66,7 @@ public:
     Q_INVOKABLE bool saveCustomScriptConcurrency(int value);
     Q_INVOKABLE bool saveThemeMode(const QString &mode);
     Q_INVOKABLE bool saveThemeStyle(const QString &style);
+    Q_INVOKABLE bool saveGlassPreferences(const QVariantMap &preferences);
     Q_INVOKABLE bool refreshThemeCatalog();
     Q_INVOKABLE QString themeConfigJson(const QString &style) const;
     Q_INVOKABLE bool saveTerminalEnabled(bool enabled);
@@ -73,6 +76,7 @@ signals:
     void themeChanged();
     void darkThemeChanged();
     void themeStyleChanged();
+    void glassPreferencesChanged();
     void themeStylesChanged();
     void terminalEnabledChanged();
     void floatingLauncherEnabledChanged();
