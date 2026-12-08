@@ -13,7 +13,6 @@ Item {
     property int cornerRadius: Theme.radiusMedium
     property bool dialogSurface: false
     property bool resizableShadow: false
-    property bool compositeOverWindow: false
     // Hosts without an isolated optical texture (e.g. floating cards) need an
     // almost opaque popup so controls below it cannot bleed through.
     property real minimumOpacity: 0.97
@@ -21,20 +20,16 @@ Item {
     readonly property var hostWindow: root.Window.window
     readonly property Item pageBackgroundSource: _visualPalette.glassMode && hostWindow
         && hostWindow.popupBackgroundSource !== undefined ? hostWindow.popupBackgroundSource : null
-    property Item backgroundSource: compositeOverWindow ? null
-        : pageBackgroundSource || glassLens.windowBackgroundSource
+    property Item backgroundSource: pageBackgroundSource || glassLens.windowBackgroundSource
     readonly property bool hasOpticalBackdrop: root.backgroundSource !== null
     readonly property bool usesPageBackground: !!pageBackgroundSource && backgroundSource === pageBackgroundSource
-    readonly property real pagePopupOpacity: _visualPalette.darkMode
-        ? Theme.glassMaterial.darkPagePopupOpacity || 0.72
-        : Theme.glassMaterial.pagePopupOpacity || 0.62
     DesktopBackground {
         id: popupBackdrop
         hostWindow: root.hostWindow
         drawBackground: false
         // Popup.Item shares the main window; only a separate Popup.Window
         // needs another native backdrop, with its own lifetime.
-        enabledForWindow: !root.compositeOverWindow && !root.usesPageBackground && root.visible && !!root.hostWindow
+        enabledForWindow: !root.usesPageBackground && root.visible && !!root.hostWindow
             && root.hostWindow.glassBackgroundReady === undefined
     }
 
@@ -73,13 +68,13 @@ Item {
         variant: "prominent"
         elevated: false
         tintColor: root.fillColor
-        overlay: root.compositeOverWindow
-        opacityFloor: root.compositeOverWindow ? root.pagePopupOpacity : root.hasOpticalBackdrop
+        opacityFloor: root.hasOpticalBackdrop
             ? (root.tooltipSurface ? Theme.glassMaterial.pageTooltipOpacity || 0.88
                 : root.dialogSurface
                     ? (_visualPalette.darkMode ? Theme.glassMaterial.darkDialogPopupOpacity || 0.78
                         : Theme.glassMaterial.lightDialogPopupOpacity || 0.72)
-                    : root.pagePopupOpacity) : root.minimumOpacity
+                    : (_visualPalette.darkMode ? Theme.glassMaterial.darkPagePopupOpacity || 0.72
+                        : Theme.glassMaterial.pagePopupOpacity || 0.62)) : root.minimumOpacity
         minimumTintOpacity: root.hasOpticalBackdrop ? opacityFloor
             : _visualPalette.darkMode ? (windowBackdropTinted ? Theme.glassMaterial.surfaceOpacity || 0.16 : 0.55)
                 : (windowBackdropTinted ? Theme.glassMaterial.lightSurfaceOpacity || 0.1 : 0.4)

@@ -37,7 +37,6 @@ ColumnLayout {
         visible: !!root.controller.selectedTool.uses_android_device
             && !(root.scrcpySelected && root.actionsInTitleBar)
         enabled: !root.scrcpySelected || !root.controller.running
-        overNativeWindow: root.scrcpySelected && root.controller.running
         controller: root.androidController
         toolId: root.controller.selectedTool.id || ""
         requiredDevice: !!root.controller.selectedTool.requires_android_device
@@ -45,13 +44,12 @@ ColumnLayout {
     }
 
     Loader {
+        id: workspaceDisplayPicker
         Layout.preferredWidth: 190
         active: root.scrcpySelected && !root.actionsInTitleBar
         visible: active
-        sourceComponent: DisplaySelector {
-            backend: root.controller.scrcpyDisplays
-            overNativeWindow: root.controller.running
-        }
+        readonly property bool popupVisible: item ? item.popupVisible : false
+        sourceComponent: DisplaySelector { backend: root.controller.scrcpyDisplays }
     }
 
     Rectangle {
@@ -113,6 +111,7 @@ ColumnLayout {
 
             const canShow = geometryReady && visible
                          && root.parentWindow.visible && !root.overlaysVisible
+                         && !workspaceDisplayPicker.popupVisible
             root.controller.updateScrcpyGeometry(
                         geometry.x, geometry.y,
                         geometry.width, geometry.height, canShow)

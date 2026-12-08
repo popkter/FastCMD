@@ -10,7 +10,6 @@ RowLayout {
     id: root
     property var backend: null
     property bool captionAction: false
-    property bool overNativeWindow: false
     readonly property bool popupVisible: screenPopup.visible
     property string lastSelectedId: ""
     property string lastSerial: ""
@@ -86,22 +85,20 @@ RowLayout {
         radius: Theme.radiusTiny
         onClicked: root.openMenu()
     }
-    SelectionPopup {
+    Popup {
         id: screenPopup
         objectName: "displaySelectorPopup"
-        overNativeWindow: root.overNativeWindow
         parent: Overlay.overlay
         width: Math.min(320, Overlay.overlay ? Overlay.overlay.width - 16 : 320)
         padding: 8
-        focus: overNativeWindow
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         transformOrigin: Popup.TopLeft
         enter: screenPresentation.enter
         PopupPresentation {
             id: screenPresentation
             popup: screenPopup
-            collapsedScale: screenPopup.overNativeWindow ? 1 : 0.95
         }
+        background: AppPopupSurface { }
         contentItem: ColumnLayout {
             spacing: 6
             RowLayout {
@@ -132,16 +129,15 @@ RowLayout {
                 wrapMode: Text.Wrap
             }
             ListView {
-                readonly property int rowHeight: 36
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(count * rowHeight, 220)
+                Layout.preferredHeight: Math.min(contentHeight, 220)
                 clip: true
                 model: root.backend ? root.backend.displays : []
                 delegate: ItemDelegate {
                     id: displayRow
                     required property var modelData
                     width: ListView.view.width
-                    height: ListView.view.rowHeight
+                    height: 36
                     text: modelData.label
                     highlighted: root.backend && modelData.id === root.backend.selectedId
                     contentItem: Text {
