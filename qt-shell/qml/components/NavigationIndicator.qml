@@ -11,7 +11,6 @@ Rectangle {
     width: currentItem ? Math.max(0, currentItem.width - 2 * _inset) : 0
     height: currentItem ? Math.max(0, currentItem.height - 2 * _inset) : 0
     x: currentItem ? currentItem.x + _inset : 0
-    y: currentItem ? currentItem.y + _inset : 0
     radius: currentItem ? currentItem.selectionRadius : 0
     scale: currentItem ? currentItem.selectionScale : 1
     color: _visualPalette.glassMode ? "transparent" : _visualPalette.navigationSelected
@@ -21,7 +20,7 @@ Rectangle {
         if (!visible)
             return item === currentItem
         const centerY = item.y + item.height / 2
-        return centerY >= y && centerY < y + height
+        return centerY >= slide.y && centerY < slide.y + height
     }
 
     GlassSurface {
@@ -29,19 +28,22 @@ Rectangle {
         cornerRadius: marker.radius
         variant: "tinted"
         tintColor: marker.currentItem ? marker.currentItem.glassSelectionTint : "transparent"
-        contentColor: _visualPalette.navigationActiveIcon
         elevated: true
         interactive: true
         hovered: marker.currentItem ? marker.currentItem.hovered : false
         pressed: marker.currentItem ? marker.currentItem.pressed : false
     }
 
-    Behavior on y {
-        enabled: marker.animateChange && !Theme.reducedMotion
-        NumberAnimation {
-            duration: Theme.motionStandard
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Theme.motionEaseInOut
+    transform: Translate {
+        id: slide
+        y: marker.currentItem ? marker.currentItem.y + marker._inset : 0
+        Behavior on y {
+            enabled: marker.animateChange && !Theme.reducedMotion
+            NumberAnimation {
+                duration: Theme.motionStandard
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.motionEaseInOut
+            }
         }
     }
 }

@@ -123,7 +123,7 @@ RowLayout {
         enabled: root.ready
         onClicked: root.controller.zoom(1 / 1.6)
     }
-    AppSlider {
+    Slider {
         id: zoomSlider
         objectName: "videoTimelineZoomSlider"
         visible: root.mode === "timeline"
@@ -136,10 +136,30 @@ RowLayout {
         value: root.zoomLevel
         Accessible.name: "时间轴缩放（双击复位）"
         onMoved: root.zoomLevelEdited(value)
-        plainHandleSize: 12
-        handleHeld: pressed || zoomPointer.pressed
+        background: Rectangle {
+            x: zoomSlider.leftPadding
+            y: zoomSlider.topPadding + (zoomSlider.availableHeight - height) / 2
+            width: zoomSlider.availableWidth
+            height: 4
+            radius: 2
+            color: _visualPalette.outlineVariant
+            Rectangle {
+                width: zoomSlider.visualPosition * parent.width
+                height: parent.height
+                radius: parent.radius
+                color: _visualPalette.primary
+            }
+        }
+        handle: Rectangle {
+            x: zoomSlider.leftPadding + zoomSlider.visualPosition * (zoomSlider.availableWidth - width)
+            y: zoomSlider.topPadding + (zoomSlider.availableHeight - height) / 2
+            implicitWidth: 12
+            implicitHeight: 12
+            radius: 6
+            color: _visualPalette.primary
+            opacity: zoomSlider.enabled ? 1 : 0.5
+        }
         MouseArea {
-            id: zoomPointer
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             function updateValue(x) {

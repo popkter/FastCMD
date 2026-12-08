@@ -424,8 +424,8 @@ ColumnLayout {
             flickableDirection: root.wordWrap ? Flickable.VerticalFlick : Flickable.AutoFlickIfNeeded
             contentWidth: Math.max(width, commandArea.width)
             contentHeight: Math.max(height, commandArea.height)
-            ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded }
-            ScrollBar.horizontal: AppScrollBar { policy: root.wordWrap ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.horizontal: ScrollBar { policy: root.wordWrap ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded }
 
             TextArea {
                 id: commandArea

@@ -247,23 +247,5 @@ if(WIN32 AND BUILD_TESTING)
                     "PATH=${QT_BIN_DIR}\\;${inherited_path}")
             endif()
         endforeach()
-
-        foreach(backend d3d11 software)
-            set(test_name "tst_glass_rendering_${backend}")
-            add_test(NAME ${test_name} COMMAND "${QML_TEST_RUNNER}"
-                -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_glass_rendering.qml")
-            set_tests_properties(${test_name} PROPERTIES TIMEOUT 30
-                ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QUICK_CONTROLS_STYLE=Basic;QT_FORCE_STDERR_LOGGING=1;QML_XHR_ALLOW_FILE_READ=1"
-                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT_BIN_DIR}")
-            if(backend STREQUAL "software")
-                set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT "QT_QUICK_BACKEND=software")
-            else()
-                set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT "QT_QUICK_BACKEND=;QSG_RHI_BACKEND=d3d11")
-            endif()
-            if(CMAKE_VERSION VERSION_LESS 3.22)
-                set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
-                    "PATH=${QT_BIN_DIR}\\;${inherited_path}")
-            endif()
-        endforeach()
     endif()
 endif()

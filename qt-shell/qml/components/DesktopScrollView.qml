@@ -6,8 +6,6 @@ import QtQuick.Controls
 // intended for a child control. Touch flicking remains available.
 ScrollView {
     id: root
-    ScrollBar.vertical: AppScrollBar {}
-    ScrollBar.horizontal: AppScrollBar {}
 
     function disableMouseDragging() {
         // Flickable exposes acceptedButtons since Qt 6.9. Leave interactive

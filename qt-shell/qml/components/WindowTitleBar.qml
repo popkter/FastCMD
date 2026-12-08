@@ -521,25 +521,12 @@ Item {
                 Rectangle {
                     objectName: "captionBackground"
                     anchors.fill: parent
-                    readonly property color activeColor: !button.enabled || !button.hovered ? "transparent"
+                    color: !button.enabled || !button.hovered ? "transparent"
                         : button.index === 2 ? (root.modern
                             ? (button.pressed ? _visualPalette.captionClosePressed : _visualPalette.captionCloseHover)
                             : (button.pressed ? _visualPalette.captionClosePressedClassic : _visualPalette.captionCloseHoverClassic))
                         : root.modern ? (button.pressed ? _visualPalette.captionPressed : _visualPalette.captionHover)
                         : button.pressed ? _visualPalette.captionPressedClassic : _visualPalette.captionHoverClassic
-                    color: _visualPalette.glassMode ? "transparent" : activeColor
-                    GlassSurface {
-                        anchors.fill: parent
-                        anchors.margins: Theme.space4
-                        visible: _visualPalette.glassMode && button.enabled && button.hovered
-                        cornerRadius: Theme.radiusSmall
-                        variant: button.index === 2 ? "tinted" : "regular"
-                        tintColor: parent.activeColor
-                        contentColor: button.foreground
-                        pressed: button.pressed
-                        hovered: button.hovered
-                        interactive: true
-                    }
                 }
                 Canvas {
                     id: glyph

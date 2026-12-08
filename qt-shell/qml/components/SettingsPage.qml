@@ -14,19 +14,11 @@ Rectangle {
     required property var updateBackend
     property var terminalBackend: null
     readonly property bool isDefaultTheme: controller.themeStyle === "material3" || controller.themeStyle === "glass"
-    readonly property bool glassSettingsVisible: !!glassSettingsLoader.item && glassSettingsLoader.item.visible
     signal pluginManageRequested()
     signal terminalEnableRequested()
     signal userHelpRequested()
     signal updateDialogRequested()
     color: "transparent"
-
-    Loader {
-        id: glassSettingsLoader
-        active: false
-        sourceComponent: GlassSettingsDialog { controller: root.controller }
-        onLoaded: item.open()
-    }
 
     function scrollToBottom() {     
         settingsFlick.contentY = Math.max(0, settingsFlick.contentHeight - settingsFlick.height)
@@ -260,7 +252,7 @@ Rectangle {
         contentHeight: settingsGrid.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
         acceptedButtons: Qt.NoButton
-        ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         GridLayout {
             id: settingsGrid
@@ -328,22 +320,6 @@ Rectangle {
                         label: "Glass 液态玻璃"
                         checked: root.isDefaultTheme && root.controller.themeStyle === "glass"
                         onToggled: function(value) { root.controller.saveThemeStyle(value ? "glass" : "material3") }
-                    }
-                    SettingRow {
-                        visible: root.controller.themeStyle === "glass"
-                        label: "液态玻璃参数"
-                        stacked: false
-                        Item { Layout.fillWidth: true }
-                        SettingsAction {
-                            objectName: "openGlassPreferences"
-                            text: "调整效果…"
-                            onClicked: {
-                                if (glassSettingsLoader.item)
-                                    glassSettingsLoader.item.open()
-                                else
-                                    glassSettingsLoader.active = true
-                            }
-                        }
                     }
                     SettingRow {
                         objectName: "launcherStyleRow"

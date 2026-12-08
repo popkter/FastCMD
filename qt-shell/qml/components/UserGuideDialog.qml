@@ -134,7 +134,7 @@ AppDialog {
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
             contentWidth: width; contentHeight: guideContent.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar { }
+            ScrollBar.vertical: ScrollBar { }
             ColumnLayout {
                 id: guideContent
                 width: guideScroll.width - Theme.space16; spacing: Theme.space12

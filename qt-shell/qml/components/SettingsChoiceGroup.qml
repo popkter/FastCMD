@@ -26,8 +26,8 @@ Item {
             return option.chosen
         const centerX = option.x + option.width / 2
         const centerY = option.y + option.height / 2
-        return centerX >= selectionBackground.x && centerX < selectionBackground.x + selectionBackground.width
-            && centerY >= selectionBackground.y && centerY < selectionBackground.y + selectionBackground.height
+        return centerX >= slide.x && centerX < slide.x + selectionBackground.width
+            && centerY >= slide.y && centerY < slide.y + selectionBackground.height
     }
 
     component SlideAnimation: NumberAnimation {
@@ -42,8 +42,6 @@ Item {
         visible: group._selectedOption !== null
         width: group._selectedOption?.width ?? 0
         height: group._selectedOption?.height ?? 0
-        x: group._selectedOption?.x ?? 0
-        y: group._selectedOption?.y ?? 0
         radius: Theme.radiusSmall
         color: group._visualPalette.glassMode ? "transparent" : glass.tintColor
         border.width: group._visualPalette.glassMode ? 0 : 1
@@ -54,21 +52,24 @@ Item {
             anchors.fill: parent
             cornerRadius: selectionBackground.radius
             tintColor: group.enabled ? group._visualPalette.primaryContainer : group._visualPalette.surfaceContainerHigh
-            contentColor: group.enabled ? group._visualPalette.primaryText : group._visualPalette.textSecondary
-            variant: "tinted"
             interactive: true
             elevated: group.enabled
             hovered: group._selectedOption?.hovered ?? false
             pressed: group._selectedOption?.pressed ?? false
         }
 
-        Behavior on x {
-            enabled: group._pointerSelecting && !Theme.reducedMotion
-            SlideAnimation {}
-        }
-        Behavior on y {
-            enabled: group._pointerSelecting && !Theme.reducedMotion
-            SlideAnimation {}
+        transform: Translate {
+            id: slide
+            x: group._selectedOption?.x ?? 0
+            y: group._selectedOption?.y ?? 0
+            Behavior on x {
+                enabled: group._pointerSelecting && !Theme.reducedMotion
+                SlideAnimation {}
+            }
+            Behavior on y {
+                enabled: group._pointerSelecting && !Theme.reducedMotion
+                SlideAnimation {}
+            }
         }
     }
 

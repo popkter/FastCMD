@@ -392,7 +392,7 @@ Item {
                             }
                         }
 
-                        AppScrollBar {
+                        ScrollBar {
                             anchors.top: terminalView.top; anchors.right: terminalView.right; anchors.bottom: terminalView.bottom
                             orientation: Qt.Vertical
                             policy: terminalView.scrollbackLineCount > 0 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff

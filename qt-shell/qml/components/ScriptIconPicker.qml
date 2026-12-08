@@ -70,7 +70,7 @@ PrimaryButton {
             model: root.icons
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: Item {
                 id: iconChoice
@@ -84,18 +84,10 @@ PrimaryButton {
                     background: Rectangle {
                         anchors.fill: parent
                         radius: Theme.radiusSmall
-                        color: _visualPalette.glassMode ? "transparent" : root.selectedIcon === iconChoice.modelData
+                        color: root.selectedIcon === modelData
                             ? _visualPalette.primaryContainer
                             : (choiceMouse.containsMouse
                                 ? _visualPalette.surfaceContainerHigh : "transparent")
-                        GlassListHighlight {
-                            anchors.fill: parent
-                            cornerRadius: parent.radius
-                            selected: root.selectedIcon === iconChoice.modelData
-                            hovered: choiceMouse.containsMouse
-                            pressed: choiceMouse.pressed
-                            contentColor: selected ? _visualPalette.primary : _visualPalette.textSecondary
-                        }
                     }
                     foreground: MaterialIcon {
                         anchors.fill: parent

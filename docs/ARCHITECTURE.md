@@ -1,6 +1,6 @@
 # FastCmd v2 — Rust and Qt 6 Architecture
 
-> **Version** `2.0.0-alpha.5` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
+> **Version** `2.0.0-alpha.4` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
 >
 > **Target Platform**: Windows 10/11 x64 only
 
@@ -106,16 +106,6 @@ Updater selection, checksum parsing, cache reuse and pending integrity tests run
 The FFI handle owns the Tokio runtime, `ApplicationContainer` and event subscription. `RustBridge` sends UTF-8 JSON requests through `fastcmd_invoke` and queues incoming application events onto the Qt thread. Video frame bytes use a separate FFI function. The public header defines ownership of returned strings and buffers. [C ABI](../crates/fastcmd-ffi/include/fastcmd_ffi.h) · [RPC contract](../qt-shell/RPC_CONTRACT.md)
 
 `qt-shell/src/main.cpp` registers the native terminal item, installs the video image provider and exposes controllers to the QML engine before loading `qt-shell/qml/Main.qml`. QML implements the terminal, custom scripts, presets, settings, floating launcher and tool cards. `AppController` owns the shared effective parameter cache; `ToolSessionController` forwards live edits across main and card surfaces. Text edits use a 300 ms persistence debounce with explicit flushes on navigation, execution, definition changes and shutdown. [C++ controller interfaces](../qt-shell/CPP_INTERFACES.md)
-
-The Glass theme uses one Qt Quick material for control surfaces. Its superellipse distance field drives the silhouette, antialiasing, edge normals, refraction and rim lighting. Each window can share one in-app background texture across its controls. Menus, dialogs and tooltips can sample a padded, frosted crop of the page below the overlay. Windows DWM composites the desktop outside FastCmd. Text remains in the QML foreground, and the material limits background luminance beneath labels. Windows transparency and contrast preferences switch the material to solid tints. [QtGlassFlow rendering reference](https://github.com/SuperSiyer/QtGlassFlow) · [Apple material guidance](https://developer.apple.com/design/human-interface-guidelines/materials)
-
-The checked-in QSB files are built from the same fragment source. Run these commands from the repository root when the shader changes.
-
-```powershell
-$glassShader = 'qt-shell/qml/components/glass/glasssurface.frag'
-qsb --qsbversion 64 --glsl '300 es,330' --hlsl 50 --msl 12 -DSAMPLE_BACKDROP -o "$glassShader.qsb" $glassShader
-qsb --qsbversion 64 --glsl '300 es,330' --hlsl 50 --msl 12 -o 'qt-shell/qml/components/glass/glasssurface-solid.frag.qsb' $glassShader
-```
 
 ## 4. Building the Windows desktop shell
 

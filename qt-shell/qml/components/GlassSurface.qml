@@ -2,10 +2,12 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Effects
 import "../theme"
+import "glass/LiquidGlass" as Liquid
 
 Item {
-    id: root
     readonly property var _visualPalette: Theme.paletteFor(this)
+
+    id: root
     property real cornerRadius: Theme.radiusMedium
     property real cornerPower: -1
     property color tintColor: _visualPalette.surfaceContainerLow
@@ -24,9 +26,6 @@ Item {
     property bool pressed: false
     property bool pointerReactive: false
     property bool overlay: false
-    property color contentColor: "transparent"
-    property color strokeColor: "transparent"
-    property var adjustments: Theme.glassPreferences
 
     function materialNumber(key, fallback) {
         const value = Theme.glassMaterial[key]
@@ -44,214 +43,137 @@ Item {
         default: return materialNumber(dark ? "controlDarkOpacity" : "controlLightOpacity", dark ? 0.28 : 0.36)
         }
     }
-    readonly property real frostScale: Theme.glassAdjustment(adjustments, "frost") / 100
-    readonly property real effectiveBlurRadius: {
-        const radius = Math.max(0, Math.min(64, blurRadius))
-        return frostScale <= 1 ? radius * frostScale
-            : radius + Math.min(radius, 64 - radius) * (frostScale - 1)
-    }
-    readonly property real effectiveTintOpacity: {
-        const fallback = !systemBackdropActive && !overlay && !safeBackgroundSource
-            ? (_visualPalette.darkMode ? 0.84 : 0.82) : 0
-        const nominal = Math.min(1, Math.max(fallback, opacityFloor, minimumTintOpacity,
-            tintColor.a * tintStrength + (focused ? 0.06 : 0)))
-        const scale = Theme.glassAdjustment(adjustments, "tint") / 100
-        const tint = scale <= 1 ? nominal * scale : nominal + (1 - nominal) * (scale - 1)
-        // A less frosted backdrop needs a stronger film to suppress text and detail behind the label.
-        const film = blurRadius > 0 && contentColor.a > 0 && frostScale < 1
-            ? tint + Math.max(0, 0.9 - tint) * (1 - frostScale) : tint
-        return Math.max(fallback, film)
-    }
+    readonly property real effectiveTintOpacity: Math.min(1, Math.max(0, opacityFloor,
+        minimumTintOpacity, tintColor.a * tintStrength + (focused ? 0.06 : 0),
+        !systemBackdropActive && !overlay && !safeBackgroundSource ? (_visualPalette.darkMode ? 0.84 : 0.82) : 0))
     readonly property bool reactive: pointerReactive || interactive
-    readonly property real touchAmount: Theme.reducedMotion ? 0 : lensActive ? 1 : reactive
+    readonly property real touchAmount: lensActive ? 1 : reactive
         ? (pressed ? 1 : hovered || hover.hovered ? 0.45 : 0) : 0
-    readonly property real specular: {
-        const nominal = Math.max(0, Math.min(1,
-            (specularIntensity >= 0 ? specularIntensity
-             : materialNumber(_visualPalette.darkMode ? "specularDark" : "specularLight", 0.62))
-            * (variant === "surface" ? 0.22 : variant === "well" ? 0.55 : 1)
-            * (enabled ? 1 : 0.45) + touchAmount * 0.18))
-        const scale = Theme.glassAdjustment(adjustments, "highlights") / 100
-        return scale <= 1 ? nominal * scale : nominal + Math.min(nominal, 1 - nominal) * (scale - 1)
-    }
+    readonly property real specular: Math.max(0, Math.min(1,
+        (specularIntensity >= 0 ? specularIntensity
+         : materialNumber(_visualPalette.darkMode ? "specularDark" : "specularLight", 0.62))
+        * (variant === "surface" ? 0.22 : variant === "well" ? 0.45 : 1)
+        * (enabled ? 1 : 0.45) + touchAmount * 0.18))
     readonly property real opticalRadius: Math.max(0, Math.min(cornerRadius, width / 2, height / 2))
-    readonly property real opticalPower: cornerPower >= 0 ? Math.max(2, Math.min(6, cornerPower))
-        : opticalRadius >= Math.min(width, height) / 2 ? 2
-        : Math.max(2, Math.min(6, materialNumber("cornerPower", 4)
-            + 2 * (1 - Theme.glassAdjustment(adjustments, "corner_roundness") / 100)))
-    readonly property real opticalRefraction: Math.min(12, Math.min(width, height) * 0.23)
-        * (variant === "well" || variant === "surface" ? 0.42 : 1)
-        * Theme.glassAdjustment(adjustments, "refraction") / 100
     readonly property var host: root.Window.window
-    property bool systemBackdropActive: !!host && host.glassBackgroundReady === true
-    readonly property bool windowBackdropTinted: !!host && host.systemBackdropTinted === true
-    readonly property Item windowBackgroundSource: host && host.glassBackgroundSource !== undefined
-        ? host.glassBackgroundSource : null
+    property bool systemBackdropActive: host && host.glassBackgroundReady !== undefined
+        && host.glassBackgroundReady
+    readonly property bool windowBackdropTinted: host && host.systemBackdropTinted !== undefined
+        && host.systemBackdropTinted
+    readonly property Item windowBackgroundSource: {
+        let candidate = host
+        while (candidate) {
+            if (candidate.glassBackgroundSource !== undefined && candidate.glassBackgroundSource)
+                return candidate.glassBackgroundSource
+            candidate = candidate.transientParent || null
+        }
+        return null
+    }
     property Item backgroundSource: windowBackgroundSource
+    // A texture source must never contain the effect that samples it.
     readonly property Item safeBackgroundSource: {
-        for (let item = root; item; item = item.parent) {
-            if (item === backgroundSource)
-                return null
+        let node = root
+        while (node) {
+            if (node === backgroundSource) return null
+            node = node.parent
         }
         return backgroundSource
     }
-    readonly property Item sharedBackdrop: safeBackgroundSource === windowBackgroundSource && host
-        && host.glassBackgroundTexture !== undefined ? host.glassBackgroundTexture : null
+    readonly property color nativeBorderColor: Qt.alpha("white",
+        (_visualPalette.darkMode ? 0.14 : 0.42)
+        * (enabled ? 1 : 0.45) * (variant === "surface" ? 0.45 : 1))
     readonly property bool effectsAvailable: GraphicsInfo.api !== GraphicsInfo.Software
-    readonly property bool shaderAllowed: visible && effectsAvailable && width > 0 && height > 0
-    readonly property Item sampleSource: shaderAllowed && !Theme.reducedTransparency ? safeBackgroundSource : null
-
-    function linear(channel) {
-        return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4)
-    }
-
-    function srgb(channel) {
-        return channel <= 0.0031308 ? channel * 12.92 : 1.055 * Math.pow(channel, 1 / 2.4) - 0.055
-    }
-
-    function luminance(color) {
-        return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
-    }
-
-    // Text stays above the lens. Bound luminance after refraction and lighting
-    // so a bright video or a dark terminal cannot wash out foreground labels.
-    readonly property real contentLuminance: luminance(contentColor)
-    readonly property real contrastDirection: contentColor.a === 0 ? 0 : contentLuminance < 0.179 ? 1 : -1
-    readonly property real contrastLimit: contrastDirection > 0
-        ? Math.min(1, 4.6 * (contentLuminance + 0.05) - 0.05)
-        : Math.max(0, (contentLuminance + 0.05) / 4.6 - 0.05)
-    readonly property bool solidBase: Theme.reducedTransparency || contrastDirection !== 0
-    readonly property color materialOutline: focused ? _visualPalette.primary
-        : strokeColor.a > 0 ? strokeColor : Qt.alpha(_visualPalette.outline,
-            variant === "well" ? 0.58 : variant === "clear" || variant === "surface" ? 0.12 : 0.32)
-
-    function fallbackColor() {
-        let opacity = Math.min(1, Theme.reducedTransparency ? 1 : effectiveTintOpacity)
-        if (contrastDirection === 0)
-            return Qt.alpha(tintColor, opacity)
-
-        const base = backgroundBaseColor
-        const color = Qt.rgba(
-            base.r * (1 - opacity) + tintColor.r * opacity,
-            base.g * (1 - opacity) + tintColor.g * opacity,
-            base.b * (1 - opacity) + tintColor.b * opacity, 1)
-        const current = luminance(color)
-        if (contrastDirection > 0 && current < contrastLimit) {
-            const lift = (contrastLimit - current) / (1 - current)
-            return Qt.rgba(srgb(linear(color.r) * (1 - lift) + lift),
-                srgb(linear(color.g) * (1 - lift) + lift), srgb(linear(color.b) * (1 - lift) + lift), 1)
-        }
-        if (contrastDirection < 0 && current > contrastLimit) {
-            const gain = contrastLimit / current
-            return Qt.rgba(srgb(linear(color.r) * gain), srgb(linear(color.g) * gain),
-                srgb(linear(color.b) * gain), 1)
-        }
-        return color
-    }
-
-    // Both coordinates can move independently as pages scroll and controls
-    // animate. Track the item chains so the texture stays in scene space.
-    function trackGeometry(item) {
-        for (; item; item = item.parent) {
-            item.x; item.y; item.width; item.height; item.scale; item.rotation; item.transformOrigin
-        }
-    }
-
-    readonly property var textureMapping: {
-        const source = sampleSource
-        if (!source || source.width <= 0 || source.height <= 0)
-            return null
-        trackGeometry(root)
-        trackGeometry(source)
-        return {
-            origin: source.mapFromItem(root, 0, 0),
-            across: source.mapFromItem(root, root.width, 0),
-            down: source.mapFromItem(root, 0, root.height),
-            bounds: source.mapFromItem(root, 0, 0, root.width, root.height)
-        }
-    }
-
     visible: _visualPalette.glassMode
 
     Loader {
-        id: capture
-        active: root.textureMapping !== null && !root.sharedBackdrop
-        sourceComponent: Component {
-            GlassBackdropCapture {
-                source: root.sampleSource
-                bounds: root.textureMapping ? root.textureMapping.bounds : Qt.rect(0, 0, 1, 1)
-                blurRadius: root.effectiveBlurRadius
-                refractionMargin: Math.max(16, Math.ceil(root.opticalRefraction * 1.28 + 2))
-            }
+        anchors.fill: parent
+        active: root.visible && root.effectsAvailable && root.width > 0 && root.height > 0
+        sourceComponent: root.safeBackgroundSource ? opticalComponent : nativeComponent
+    }
+    Component {
+        id: opticalComponent
+        Liquid.GlassSurface {
+            anchors.fill: parent
+            backdrop: root.safeBackgroundSource
+            backdropColor: root.backgroundBaseColor
+            radius: root.opticalRadius
+            dark: root._visualPalette.darkMode
+            variant: root.variant
+            cornerPower: root.cornerPower >= 0 ? root.cornerPower : root.materialNumber("cornerPower", 4)
+            hiChroma: root.materialNumber("hiChroma", 0.45)
+            specular: root.specular
+            fresnel: root.specular * 0.35
+            innerShadow: root.variant === "well" ? 0.20 : 0.04
+            outerContour: Qt.point(0.15, 0.35)
+            held: root.lensActive
+            heldGlow: 1.3
+            blurRadius: root.blurRadius
+            toneLift: dark ? root.materialNumber("darkLift", 0) : 0
+            tintAmount: root.materialNumber("tintAmount", 35)
+            tint: [root.tintColor.r, root.tintColor.g, root.tintColor.b, root.effectiveTintOpacity]
+            touch: hover.point.position
+            touchAmount: root.touchAmount
+            Behavior on touchAmount { NumberAnimation { duration: 140 } }
+            followsMovement: root.visible && root.safeBackgroundSource !== null
         }
     }
-
-    Loader {
-        anchors.fill: parent
-        active: root.shaderAllowed && root.elevated && !Theme.reducedTransparency
-            && root.variant !== "well" && root.variant !== "surface"
-        sourceComponent: Component {
-            RectangularShadow {
+    Component {
+        id: nativeComponent
+        Item {
+            // Render the body and its Gaussian shadow together, without a second
+            // translucent fill or a separate stack of hard-edged rectangles.
+            layer.enabled: root.visible && root.effectsAvailable && root.elevated
+                && root.variant !== "well" && root.variant !== "surface"
+            layer.effect: MultiEffect {
+                shadowEnabled: true
+                shadowBlur: 0.42
+                shadowVerticalOffset: root.pressed ? 1 : 3
+                shadowColor: Qt.alpha("black", root._visualPalette.darkMode ? 0.32 : 0.14)
+            }
+            ShaderEffect {
+                anchors.fill: parent
+                fragmentShader: "glass/LiquidGlass/shaders/nativeglass.frag.qsb"
+                property point uSize: Qt.point(width, height)
+                property real uRadius: root.opticalRadius
+                property vector4d uTint: Qt.vector4d(root.tintColor.r, root.tintColor.g,
+                    root.tintColor.b, root.effectiveTintOpacity)
+                property point uTouch: hover.point.position
+                property real uTouchAmount: root.touchAmount
+                Behavior on uTouchAmount { NumberAnimation { duration: 140 } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                visible: root.variant === "well"
                 radius: root.opticalRadius
-                blur: 8
-                offset.y: root.pressed ? 1 : 2
-                color: Qt.alpha("black", root._visualPalette.darkMode ? 0.33 : 0.16)
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Qt.alpha("black", 0.08) }
+                    GradientStop { position: 0.5; color: "transparent" }
+                }
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: root.opticalRadius
+                color: "transparent"
+                border.width: 1
+                border.color: root.nativeBorderColor
             }
         }
     }
-
-    ShaderEffect {
-        id: lens
-        anchors.fill: parent
-        visible: root.shaderAllowed && status !== ShaderEffect.Error
-        fragmentShader: backdropTexture ? "glass/glasssurface.frag.qsb" : "glass/glasssurface-solid.frag.qsb"
-        property var backdropTexture: root.sampleSource
-            ? root.sharedBackdrop || (capture.item ? capture.item.texture : null) : null
-        readonly property rect imageRect: capture.item ? capture.item.captureRect
-            : root.sampleSource ? Qt.rect(0, 0, root.sampleSource.width, root.sampleSource.height) : Qt.rect(0, 0, 1, 1)
-        readonly property var mapping: root.textureMapping
-
-        function uv(point) {
-            return Qt.point((point.x - imageRect.x) / Math.max(1, imageRect.width),
-                (point.y - imageRect.y) / Math.max(1, imageRect.height))
-        }
-
-        property point size: Qt.point(Math.max(1, width), Math.max(1, height))
-        property vector4d tint: Qt.vector4d(root.tintColor.r, root.tintColor.g, root.tintColor.b,
-            Theme.reducedTransparency ? 1 : root.effectiveTintOpacity)
-        property vector4d baseColor: Qt.vector4d(root.backgroundBaseColor.r, root.backgroundBaseColor.g,
-            root.backgroundBaseColor.b, root.solidBase ? 1 : 0)
-        property vector4d outlineColor: Qt.vector4d(root.materialOutline.r, root.materialOutline.g,
-            root.materialOutline.b, root.materialOutline.a)
-        property point uvOrigin: mapping ? uv(mapping.origin) : Qt.point(0, 0)
-        property point uvAcross: mapping
-            ? Qt.point(uv(mapping.across).x - uvOrigin.x, uv(mapping.across).y - uvOrigin.y) : Qt.point(1, 0)
-        property point uvDown: mapping
-            ? Qt.point(uv(mapping.down).x - uvOrigin.x, uv(mapping.down).y - uvOrigin.y) : Qt.point(0, 1)
-        property point touch: hover.hovered ? hover.point.position : Qt.point(width / 2, height / 2)
-        property real radius: root.opticalRadius
-        property real cornerPower: root.opticalPower
-        property real refraction: mapping ? root.opticalRefraction : 0
-        property real specular: Theme.reducedTransparency ? root.specular * 0.35 : root.specular
-        property real interaction: root.touchAmount
-        property real outlineWidth: root.focused ? 2 : 1
-        property real contrastLimit: root.contrastLimit
-        property real contrastDirection: root.contrastDirection
-        property real dark: root._visualPalette.darkMode ? 1 : 0
-        Behavior on interaction {
-            enabled: !Theme.reducedMotion
-            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-        }
-    }
-
     Rectangle {
         anchors.fill: parent
-        visible: !root.shaderAllowed || lens.status === ShaderEffect.Error
+        visible: !root.effectsAvailable
         radius: root.opticalRadius
-        color: visible ? root.fallbackColor() : "transparent"
-        border.width: root.focused ? 2 : 1
-        border.color: root.materialOutline
+        color: Qt.alpha(root.tintColor, root.effectiveTintOpacity)
+        border.width: 1
+        border.color: root.nativeBorderColor
     }
-
-    HoverHandler { id: hover; enabled: root.reactive && !Theme.reducedMotion; blocking: false }
+    Rectangle {
+        anchors.fill: parent
+        visible: root.focused
+        radius: root.opticalRadius
+        color: "transparent"
+        border.width: 2
+        border.color: root._visualPalette.primary
+    }
+    HoverHandler { id: hover; enabled: root.reactive; blocking: false }
 }

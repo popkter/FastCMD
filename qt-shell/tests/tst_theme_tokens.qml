@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtTest
 import "../qml/theme"
 import "../qml/components" as Components
+import "../qml/components/glass/LiquidGlass/material.js" as Material
 
 Item {
     id: harness
@@ -70,6 +71,38 @@ Item {
             compare(material.darkPagePopupOpacity, 0.72)
             compare(material.lightDialogPopupOpacity, 0.72)
             compare(material.darkDialogPopupOpacity, 0.78)
+        }
+
+        function test_liquidGlassUniforms() {
+            const defaults = Material.uniforms({}, 100, 40, 1)
+            compare(defaults.uCornerPower[0], 2)
+            compare(defaults.uSpecular[0], 0.25)
+            compare(defaults.uHeldLens[0], 0)
+            compare(defaults.uRefractDepth, [14])
+            compare(defaults.uAberration, [0.07])
+            for (const variant of ["prominent", "regular", "clear", "tinted"]) {
+                const optical = Material.uniforms({ variant, blurRadius: -1 }, 100, 40, 1)
+                const frosted = Material.uniforms({ variant, blurRadius: 24 }, 100, 40, 1)
+                verify(optical.uRefractDepth[0] > defaults.uRefractDepth[0], variant)
+                verify(optical.uAberration[0] > defaults.uAberration[0], variant)
+                compare(frosted.uRefractDepth, defaults.uRefractDepth, variant)
+                compare(frosted.uAberration, defaults.uAberration, variant)
+            }
+            const lens = Material.uniforms({
+                variant: "clear", cornerPower: 4, hiChroma: 0.45, fresnel: 0.3,
+                specular: 0.6, innerShadow: 0.12, outerContour: [0.2, 0.4],
+                heldLens: 1, heldMagnification: 0.15, heldGlow: 1.3
+            }, 100, 40, 1)
+            compare(lens.uCornerPower, [4])
+            compare(lens.uHiChroma, [0.45])
+            compare(lens.uFresnel, [0.3])
+            compare(lens.uSpecular, [0.6])
+            compare(lens.uInnerShadow, [0.12])
+            compare(lens.uOuterContour, [0.2, 0.4])
+            compare(lens.uProfile, [2])
+            compare(lens.uHeldLens, [1])
+            compare(lens.uHeldMagnification, [0.15])
+            compare(lens.uHeldGlow, [1.3])
         }
 
         Item {

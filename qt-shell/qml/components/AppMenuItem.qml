@@ -38,16 +38,6 @@ MenuItem {
 
     background: Rectangle {
         radius: Theme.radiusSmall
-        color: !_visualPalette.glassMode && control.highlighted ? _visualPalette.popupHover : "transparent"
-        GlassListHighlight {
-            objectName: "menuItemGlass"
-            anchors.fill: parent
-            cornerRadius: parent.radius
-            hovered: control.highlighted
-            pressed: control.down
-            hoverColor: _visualPalette.popupHover
-            contentColor: control.destructive ? _visualPalette.errorColor
-                : control.enabled ? _visualPalette.textPrimary : _visualPalette.textSecondary
-        }
+        color: control.highlighted ? _visualPalette.popupHover : "transparent"
     }
 }

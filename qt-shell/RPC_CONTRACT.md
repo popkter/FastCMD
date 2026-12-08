@@ -56,7 +56,6 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 ### 2. Settings, Themes, Plugins, Python Doctor, Backup, Updater & App Info
 - `get_config`: `{}` -> `AppConfigSchema`
 - `save_config`: `{ "config": AppConfigSchema }` -> `null`
-- `save_glass_preferences` takes `{ "preferences": GlassPreferences }` and returns the normalized preferences. It atomically updates `appearance.glass`. The fields `tint`, `refraction`, `frost`, `highlights` and `corner_roundness` are relative percentages. Omitted or invalid fields use 100. Integer values are clamped to 0–200.
 - `list_themes`: `{}` -> `ThemeSummary[]` (`[{ id, name }]`)
 - `get_theme_config`: `{ "theme_id": string }` -> `object | null`
 - `list_plugins`: `{}` -> `[{ "kind": "python"|"android"|"powershell"|"ffmpeg", "record": PluginInstallRecord|null, "resolved_path": string|null, "available": bool }]`

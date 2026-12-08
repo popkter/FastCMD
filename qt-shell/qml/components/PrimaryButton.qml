@@ -94,8 +94,9 @@ Item {
                 : root.hovered ? _visualPalette.primaryHover : _visualPalette.primary
             GlassSurface {
                 anchors.fill: parent; cornerRadius: root.radius
-                tintColor: Qt.alpha(root.color, 1)
-                contentColor: root.contentColor
+                tintColor: Qt.alpha(root.glassVariant === "tinted" && root.contentColor.r > 0.85
+                                    && root.contentColor.g > 0.85 && root.contentColor.b > 0.85
+                                    ? Qt.darker(root.color, 1.35) : root.color, 1)
                 variant: root.glassVariant
                 interactive: true
                 elevated: root.enabled && !root.captionAction
@@ -111,8 +112,6 @@ Item {
                 cornerRadius: root.radius
                 selected: root.captionHighlight
                 pressed: root.pressed
-                focused: root.activeFocus
-                contentColor: root.contentColor
             }
         }
         foreground: RowLayout {

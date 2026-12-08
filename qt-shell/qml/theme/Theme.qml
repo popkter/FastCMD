@@ -25,13 +25,6 @@ QtObject {
     readonly property bool glassMode: ThemeConfig.glassMode
     readonly property var glassPalette: ThemeConfig.activePalette
     readonly property var glassMaterial: ThemeConfig.activeMaterial
-    readonly property var glassPreferences: typeof settingsController !== "undefined"
-        ? settingsController.glassPreferences : null
-
-    function glassAdjustment(preferences, key) {
-        const value = preferences?.[key]
-        return typeof value === "number" && isFinite(value) ? Math.max(0, Math.min(200, value)) : 100
-    }
 
     function paletteFor(target) {
         const item = target && target.contentItem !== undefined ? target.contentItem : target
@@ -304,7 +297,6 @@ QtObject {
     // supply an equivalent QObject without changing the animation settings.
     property var motionPreferences: typeof uiMotionPreferences !== "undefined" ? uiMotionPreferences : null
     readonly property bool reducedMotion: !!motionPreferences && motionPreferences.reducedMotion
-    readonly property bool reducedTransparency: !!motionPreferences && motionPreferences.reducedTransparency === true
     readonly property real scriptCardScale: 5 / 7
     readonly property real floatingIdleOpacity: 0.55
 }

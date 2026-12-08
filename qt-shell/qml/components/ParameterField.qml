@@ -123,16 +123,8 @@ Loader {
         visible: root.framed
         radius: Theme.radiusMedium
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surface
-        GlassSurface {
-            anchors.fill: parent
-            cornerRadius: parent.radius
-            variant: "well"
-            tintColor: _visualPalette.inputDefault
-            contentColor: _visualPalette.textSecondary
-            focused: !!root.item && root.item.activeFocus
-        }
-        border.color: _visualPalette.glassMode ? "transparent"
-            : root.item && root.item.activeFocus ? _visualPalette.primary : _visualPalette.outline
+        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius }
+        border.color: root.item && root.item.activeFocus ? _visualPalette.primary : _visualPalette.outline
     }
     component ParameterResetButton: PrimaryButton {
         objectName: "parameterResetButton"

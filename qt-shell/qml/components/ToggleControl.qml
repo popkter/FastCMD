@@ -56,7 +56,6 @@ Rectangle {
             lensActive: mouseArea.pressed
         }
         Behavior on x {
-            enabled: !Theme.reducedMotion
             NumberAnimation {
                 duration: 140
                 easing.type: Easing.OutCubic

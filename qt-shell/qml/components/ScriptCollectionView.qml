@@ -99,7 +99,7 @@ ListView {
         color: _visualPalette.textSecondary
         font.pixelSize: Theme.fontSupporting
     }
-    ScrollBar.vertical: AppScrollBar {
+    ScrollBar.vertical: ScrollBar {
         id: verticalBar
         objectName: "scriptListScrollBar"
         policy: root.needsVerticalScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff

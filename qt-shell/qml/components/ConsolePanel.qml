@@ -193,13 +193,7 @@ Item {
             Layout.topMargin: Theme.space0
             radius: Theme.radiusMedium
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
-            GlassSurface {
-                anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
-                variant: "well"
-                tintColor: _visualPalette.consoleBackground
-                contentColor: _visualPalette.consoleMuted
-                opacityFloor: 0.93
-            }
+            GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 }
 
             DesktopScrollView {
                 anchors.fill: parent

@@ -1,7 +1,7 @@
 use fastcmd_domain::{
-    AppConfigSchema, GlassPreferences, HashAlgorithm, LauncherStyle, PendingUpdateRecord,
-    PluginInstallRecord, PluginKind, RuntimeSourceKind, TerminalGroupSpec, TerminalTabLayout,
-    ThemeMode, ToolSection, ToolSortMode, UpdateCheckFrequency,
+    AppConfigSchema, HashAlgorithm, LauncherStyle, PendingUpdateRecord, PluginInstallRecord,
+    PluginKind, RuntimeSourceKind, TerminalGroupSpec, TerminalTabLayout, ThemeMode, ToolSection,
+    ToolSortMode, UpdateCheckFrequency,
 };
 use serde_json::{from_value, json, to_value, Value};
 use std::error::Error;
@@ -27,33 +27,6 @@ fn defaults_are_a_stable_v2_document() -> Result<(), Box<dyn Error>> {
     ] {
         assert!(AppConfigSchema::from_json_value(invalid).is_err());
     }
-    Ok(())
-}
-
-#[test]
-fn glass_preferences_default_clamp_and_round_trip() -> Result<(), Box<dyn Error>> {
-    let older = AppConfigSchema::from_json_value(json!({
-        "schema_version": 2, "appearance": {"theme_style": "glass"}
-    }))?;
-    assert_eq!(older.appearance.glass, GlassPreferences::default());
-
-    let config = AppConfigSchema::from_json_value(json!({
-        "schema_version": 2,
-        "appearance": {
-            "theme_style": "glass",
-            "glass": {"tint": 75, "refraction": -5, "frost": 340, "highlights": "bad"}
-        }
-    }))?;
-    assert_eq!(
-        config.appearance.glass,
-        GlassPreferences {
-            tint: 75,
-            refraction: 0,
-            frost: 200,
-            ..GlassPreferences::default()
-        }
-    );
-    assert_eq!(from_value::<AppConfigSchema>(to_value(&config)?)?, config);
     Ok(())
 }
 

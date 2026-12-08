@@ -120,57 +120,9 @@ impl PendingUpdateRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Value")]
-pub struct GlassPreferences {
-    pub tint: u16,
-    pub refraction: u16,
-    pub frost: u16,
-    pub highlights: u16,
-    pub corner_roundness: u16,
-}
-
-impl From<Value> for GlassPreferences {
-    fn from(value: Value) -> Self {
-        Self::read(&value)
-    }
-}
-
-impl GlassPreferences {
-    fn read(value: &Value) -> Self {
-        let defaults = Self::default();
-        let adjustment = |key: &str, default: u16| {
-            value[key]
-                .as_i64()
-                .map_or(default, |value| value.clamp(0, 200) as u16)
-        };
-        Self {
-            tint: adjustment("tint", defaults.tint),
-            refraction: adjustment("refraction", defaults.refraction),
-            frost: adjustment("frost", defaults.frost),
-            highlights: adjustment("highlights", defaults.highlights),
-            corner_roundness: adjustment("corner_roundness", defaults.corner_roundness),
-        }
-    }
-}
-
-impl Default for GlassPreferences {
-    fn default() -> Self {
-        Self {
-            tint: 100,
-            refraction: 100,
-            frost: 100,
-            highlights: 100,
-            corner_roundness: 100,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceConfig {
     pub theme_mode: ThemeMode,
     pub theme_style: String,
-    #[serde(default)]
-    pub glass: GlassPreferences,
     pub language: String,
     pub last_section: ToolSection,
     pub console_expanded: bool,
@@ -182,7 +134,6 @@ impl Default for AppearanceConfig {
         Self {
             theme_mode: ThemeMode::System,
             theme_style: "material3".into(),
-            glass: GlassPreferences::default(),
             language: "zh-CN".into(),
             last_section: ToolSection::Custom,
             console_expanded: true,
@@ -468,7 +419,6 @@ fn read_appearance(value: &Value) -> AppearanceConfig {
     AppearanceConfig {
         theme_mode: field(value, "theme_mode", defaults.theme_mode),
         theme_style: style.map(String::from).unwrap_or(defaults.theme_style),
-        glass: GlassPreferences::read(&value["glass"]),
         language: value["language"]
             .as_str()
             .filter(|s| !s.trim().is_empty())

@@ -187,7 +187,7 @@ ColumnLayout {
         spacing: 4
         clip: true
         model: root.devices
-        ScrollBar.vertical: AppScrollBar {}
+        ScrollBar.vertical: ScrollBar {}
         delegate: Rectangle {
             id: deviceRow
             required property var modelData
@@ -342,7 +342,7 @@ ColumnLayout {
                 visible: root.processListActive && count > 0
                 clip: true
                 model: root.processListActive ? root.controller.processes : []
-                ScrollBar.vertical: AppScrollBar {}
+                ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
                     required property var modelData
                     width: processList.width
