@@ -19,12 +19,7 @@ pub struct MediaRuntimeService {
 }
 
 pub struct MediaJob {
-    // Drop the filesystem lease before marking the job idle for mutations.
     lease: MediaRuntimeLease,
-    _activity: JobActivity,
-}
-
-struct JobActivity {
     active: Arc<Mutex<Activity>>,
 }
 
@@ -34,7 +29,7 @@ impl MediaJob {
     }
 }
 
-impl Drop for JobActivity {
+impl Drop for MediaJob {
     fn drop(&mut self) {
         self.active.lock().jobs -= 1;
     }
@@ -88,9 +83,7 @@ impl MediaRuntimeService {
                 self.active.lock().jobs += 1;
                 Ok(MediaJob {
                     lease,
-                    _activity: JobActivity {
-                        active: self.active.clone(),
-                    },
+                    active: self.active.clone(),
                 })
             })
     }
