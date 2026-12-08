@@ -815,6 +815,16 @@ void videoMissingPlugin() {
     controller.shutdown();
     plugins.shutdown();
 }
+void uninstallMediaAfterClear(Workspace &w) {
+    // Clearing the playlist cancels Rust media jobs. They retain their leases
+    // until their FFmpeg processes have exited.
+    RustResult result;
+    waitFor([&] {
+        result = w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}});
+        return result.ok || result.errorCode != "busy";
+    }, 30000);
+    CHECK_INFO(result.ok, "uninstall_plugin: " + result.errorMessage);
+}
 void verifyVideo(const QString &resources, bool packaged, const QString &archive, const QString &seedRoot = {}) {
     const bool bundled = !seedRoot.isEmpty();
     Workspace w(resources, !packaged, seedRoot);
@@ -1038,9 +1048,7 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
     controller.clearPlaylist();
     CHECK(!controller.loaded() && controller.playlist().isEmpty());
-    // Rust proxy/filmstrip tasks retain their own short-lived leases after the
-    // desktop decoders stop; wait until those jobs drain before uninstalling.
-    CHECK(waitFor([&] { return w.bridge.invoke("uninstall_plugin", {{"kind", "ffmpeg"}}).ok; }, 30000));
+    uninstallMediaAfterClear(w);
     plugins.refresh();
     CHECK(!controller.mediaAvailable() && !w.bridge.invoke("get_media_runtime").ok);
     controller.cancelMediaInstall();
@@ -1081,7 +1089,8 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     CHECK(controller.mediaAvailable() && QFileInfo(w.call("get_media_runtime").toObject().value("ffprobe").toString()).isFile());
     WAIT(controller.loaded() && !controller.busy());
     controller.clearPlaylist();
-    w.call("uninstall_plugin", {{"kind", "ffmpeg"}});
+    CHECK(!controller.loaded() && controller.playlist().isEmpty());
+    uninstallMediaAfterClear(w);
     plugins.refresh();
     CHECK(!controller.mediaAvailable());
     controller.shutdown();
