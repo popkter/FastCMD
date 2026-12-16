@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QLibrary>
 #include <QMargins>
 #include <QOperatingSystemVersion>
@@ -18,6 +19,9 @@
 #include <commctrl.h>
 
 namespace {
+bool altKeyDown() {
+    return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+}
 constexpr int hits[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
 constexpr Qt::WindowType hints[] = {
     Qt::WindowMinimizeButtonHint, Qt::WindowMaximizeButtonHint, Qt::WindowCloseButtonHint
@@ -64,9 +68,19 @@ WindowChromeController::WindowChromeController(QWindow *window, QObject *parent)
     : QObject(parent), m_window(window) {
     if (!window) return;
     m_card = window->property("nativeCardFrame").toBool();
-    if (!m_card)
+    if (!m_card) {
         window->setProperty("chromeController", QVariant::fromValue<QObject *>(this));
-    window->installEventFilter(this);
+        // A transient popup can receive Alt events instead of its parent.
+        QCoreApplication::instance()->installEventFilter(this);
+#ifdef Q_OS_WIN
+        m_altReleaseCheck.setInterval(25);
+        connect(&m_altReleaseCheck, &QTimer::timeout, this, [this] {
+            if (!altKeyDown()) setAltHeld(false);
+        });
+#endif
+    } else {
+        window->installEventFilter(this);
+    }
     QCoreApplication::instance()->installNativeEventFilter(this);
     const QSize preferred = window->size();
     attachNative();
@@ -84,8 +98,11 @@ WindowChromeController::WindowChromeController(QWindow *window, QObject *parent)
 
 WindowChromeController::~WindowChromeController() {
     detachNative();
-    if (m_window) m_window->removeEventFilter(this);
-    if (auto *app = QCoreApplication::instance()) app->removeNativeEventFilter(this);
+    if (m_card && m_window) m_window->removeEventFilter(this);
+    if (auto *app = QCoreApplication::instance()) {
+        if (!m_card) app->removeEventFilter(this);
+        app->removeNativeEventFilter(this);
+    }
 }
 
 void WindowChromeController::attachNative() {
@@ -139,8 +156,40 @@ void WindowChromeController::synchronize() {
         m_window->setProperty("nativeTitleBarHeight", qMax(0, m_window->frameMargins().top()));
 }
 
+void WindowChromeController::setAltHeld(bool held) {
+    if (held == m_altHeld) return;
+    m_altHeld = held;
+#ifdef Q_OS_WIN
+    // A different application may receive the release. Only follow a physical
+    // Alt press that began in this window or one of its popups.
+    if (held && altKeyDown())
+        m_altReleaseCheck.start();
+    else
+        m_altReleaseCheck.stop();
+#endif
+    emit altHeldChanged();
+}
+
 bool WindowChromeController::eventFilter(QObject *watched, QEvent *event) {
+    if (!m_card && m_window &&
+        (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Alt && !key->isAutoRepeat()) {
+            const auto *receiver = qobject_cast<QWindow *>(watched);
+            if (event->type() == QEvent::KeyRelease) {
+#ifdef Q_OS_WIN
+                // Losing focus can synthesize a release while Alt is still down.
+                if (m_altReleaseCheck.isActive() && altKeyDown()) return false;
+#endif
+                setAltHeld(false);
+            } else if (receiver && (receiver == m_window || m_window->isAncestorOf(receiver)) &&
+                       !key->modifiers().testFlag(Qt::ControlModifier)) {
+                setAltHeld(true);
+            }
+        }
+    }
     if (watched == m_window) {
+        if (event->type() == QEvent::Hide) setAltHeld(false);
         if (event->type() == QEvent::PlatformSurface) {
             const auto *surface = static_cast<QPlatformSurfaceEvent *>(event);
             if (surface->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
@@ -268,7 +317,9 @@ int WindowChromeController::hitTest(int x, int y) const {
     POINT point{x, y};
     ScreenToClient(hwnd, &point);
     const QRectF actions = m_window->property("titleBarActionsRect").toRectF();
-    if (actions.contains(QPointF(point.x / scale, point.y / scale)) && y > rect.top + 1)
+    const QRectF device = m_window->property("titleBarDeviceRect").toRectF();
+    const QPointF position(point.x / scale, point.y / scale);
+    if (y > rect.top + 1 && (actions.contains(position) || device.contains(position)))
         return HTCLIENT;
     const int controlWidth = m_window->property("captionControlWidth").toInt();
     if (!IsZoomed(hwnd)) {

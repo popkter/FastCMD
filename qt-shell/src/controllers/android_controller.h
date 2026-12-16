@@ -42,6 +42,7 @@ signals:
     void processesChanged();
     void pluginManagementRequested();
 private:
+    friend struct AndroidControllerTestAccess;
     void poll();
     void reconcileSelection();
     QVariantMap deviceState(const QString &serial) const;

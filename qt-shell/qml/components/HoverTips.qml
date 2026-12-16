@@ -8,6 +8,8 @@ Item {
     readonly property var _visualPalette: Theme.paletteFor(this)
     property string text: ""
     property bool hovered: false
+    property bool forceOpen: false
+    property Item overlayTarget: null
     property bool available: true
     property Item activationSource: null
     property real controlScale: 1
@@ -21,18 +23,21 @@ Item {
     property alias background: surface.data
     property alias foreground: controlContent.data
     readonly property bool opened: reveal === 1
-    readonly property bool canShow: hovered && available && visible && enabled
-        && text.length > 0 && !dismissed && horizontalExtra > Theme.space12
+    readonly property bool canExpand: available && visible && enabled
+        && text.length > 0 && horizontalExtra > Theme.space12
+    readonly property bool canShow: hovered && !dismissed && canExpand
     property bool dismissed: false
-    property real reveal: 0
+    // A keyboard reveal leaves the pointer's delay and dismissal state intact.
+    readonly property real reveal: forceOpen && canExpand ? 1 : hoverReveal
+    property real hoverReveal: 0
 
     anchors.fill: parent
 
     readonly property var hostWindow: root.Window.window
-    readonly property Item hostLayer: Overlay.overlay || (hostWindow ? hostWindow.contentItem : null)
+    readonly property Item hostLayer: overlayTarget || Overlay.overlay || (hostWindow ? hostWindow.contentItem : null)
     readonly property Item pageBackgroundSource: _visualPalette.glassMode && hostWindow
         && hostWindow.popupBackgroundSource !== undefined ? hostWindow.popupBackgroundSource : null
-    readonly property Item glassBackgroundSource: pageBackgroundSource
+    readonly property Item glassBackgroundSource: pageBackgroundSource && hostLayer?.Window.window === hostWindow
         && isDescendantOf(root, pageBackgroundSource)
         && !isDescendantOf(hostLayer, pageBackgroundSource)
         ? pageBackgroundSource : null
@@ -116,8 +121,8 @@ Item {
         showDelay.stop()
         motion.stop()
         if (immediate)
-            reveal = 0
-        else if (reveal > 0) {
+            hoverReveal = 0
+        else if (hoverReveal > 0) {
             motion.to = 0
             motion.restart()
         }
@@ -142,7 +147,7 @@ Item {
     NumberAnimation {
         id: motion
         target: root
-        property: "reveal"
+        property: "hoverReveal"
         duration: Theme.reducedMotion ? 0 : Theme.tooltipMotionDuration
         easing.type: Easing.OutCubic
     }
@@ -203,9 +208,10 @@ Item {
     Rectangle {
         id: expandingPill
         objectName: "hoverTipReveal"
-        parent: root.hostLayer
+        // Even a hidden item keeps a popup window's overlay intercepting outside presses.
+        parent: root.available || root.inOverlay ? root.hostLayer : root
         z: 2000
-        visible: root.reveal > 0 && root.visible && !!root.hostLayer
+        visible: root.inOverlay
         radius: root.cornerRadius
         color: _visualPalette.glassMode ? "transparent" : root.resolvedPillColor
         border.width: 0

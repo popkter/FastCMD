@@ -17,11 +17,15 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
+use windows_sys::Win32::System::Console::{
+    AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleProcessList, CTRL_BREAK_EVENT,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThreadId, SetEvent, CREATE_NO_WINDOW, INFINITE,
+    CreateEventW, GetCurrentThreadId, SetEvent, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+    INFINITE,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -32,6 +36,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(crate) struct WindowsDesktop;
+
+fn has_console() -> bool {
+    let mut pid = 0;
+    // SAFETY: the buffer holds one PID. A larger required size also means attached.
+    unsafe { GetConsoleProcessList(&mut pid, 1) != 0 }
+}
+
+/// Start a dedicated group for targeted Ctrl+Break. Console hosts can share
+/// their existing console. The Qt GUI needs a private, windowless one.
+pub fn prepare_interruptible_command(command: &mut Command) {
+    let console = if has_console() { 0 } else { CREATE_NO_WINDOW };
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | console);
+}
 
 impl ProcessTerminator for WindowsDesktop {
     fn request_close(&self, pid: u32) -> Result<(), PlatformError> {
@@ -54,6 +71,26 @@ impl ProcessTerminator for WindowsDesktop {
         }
         Ok(())
     }
+    fn request_interrupt(&self, pid: u32) -> Result<(), PlatformError> {
+        validate_process(pid)?;
+        // Ctrl+Break requires a shared console. Never detach a host's own console
+        // or broadcast to group zero, which would interrupt unrelated processes.
+        let attach = !has_console();
+        // SAFETY: pid is the live child/group leader, and we release only our
+        // temporary attachment, including when signal delivery fails.
+        unsafe {
+            if attach && AttachConsole(pid) == 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            let sent = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
+            let error = (sent == 0).then(io::Error::last_os_error);
+            if attach {
+                FreeConsole();
+            }
+            error.map_or(Ok(()), |e| Err(e.into()))
+        }
+    }
+
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError> {
         validate_process(pid)?;
         let Err(error) = taskkill(pid) else {

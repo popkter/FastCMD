@@ -10,6 +10,7 @@ RowLayout {
     id: root
     property var backend: null
     property bool captionAction: false
+    property bool windowedPopup: false
     readonly property bool popupVisible: screenPopup.visible
     property string lastSelectedId: ""
     property string lastSerial: ""
@@ -27,11 +28,21 @@ RowLayout {
             displayInput.text = value
         }
     }
+    function closeMenu() {
+        screenPopup.close()
+    }
     function openMenu() {
-        const point = root.mapToItem(Overlay.overlay, 0, root.height)
-        screenPopup.x = Math.max(8, Math.min(point.x, Overlay.overlay.width - screenPopup.width - 8))
+        if (screenPopup.visible) {
+            closeMenu()
+            return
+        }
+        const host = screenPopup.parent
+        if (!host) return
+        const point = root.mapToItem(host, 0, root.height)
+        screenPopup.x = Math.max(8, Math.min(point.x, host.width - screenPopup.width - 8))
         screenPopup.y = point.y + 6
-        screenPresentation.openFromPointer()
+        if (windowedPopup) screenPopup.open()
+        else screenPopup.openFromPointer()
     }
     Component.onCompleted: {
         syncSelection()
@@ -40,7 +51,7 @@ RowLayout {
     Component.onDestruction: if (visible && backend) backend.setEnabled(false)
     onVisibleChanged: {
         if (backend) backend.setEnabled(visible)
-        if (!visible) screenPopup.close()
+        if (!visible) closeMenu()
     }
     Connections {
         target: root.backend
@@ -72,6 +83,8 @@ RowLayout {
         captionAction: root.captionAction
         captionSelected: root.popupVisible
         objectName: "displayListButton"
+        property bool dismissedOnPress: false
+        onPressedChanged: if (pressed) dismissedOnPress = screenPopup.dismissedThisEvent
         text: "选择屏幕"
         iconName: "expand_more"
         compact: true
@@ -83,22 +96,17 @@ RowLayout {
         foregroundColor: captionHighlight ? _visualPalette.primaryText : _visualPalette.chromeForeground
         border.width: 0
         radius: Theme.radiusTiny
-        onClicked: root.openMenu()
+        onClicked: if (!dismissedOnPress) root.openMenu()
     }
-    Popup {
+    PickerPopup {
         id: screenPopup
         objectName: "displaySelectorPopup"
-        parent: Overlay.overlay
-        width: Math.min(320, Overlay.overlay ? Overlay.overlay.width - 16 : 320)
+        popupType: root.windowedPopup ? Popup.Window : Popup.Item
+        parent: root.Overlay.overlay
+        implicitWidth: Math.min(320, parent ? parent.width - 16 : 320)
+        width: implicitWidth
         padding: 8
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         transformOrigin: Popup.TopLeft
-        enter: screenPresentation.enter
-        PopupPresentation {
-            id: screenPresentation
-            popup: screenPopup
-        }
-        background: AppPopupSurface { }
         contentItem: ColumnLayout {
             spacing: 6
             RowLayout {
@@ -110,6 +118,7 @@ RowLayout {
                     color: _visualPalette.textPrimary
                 }
                 PrimaryButton {
+                    objectName: "displayPopupRefresh"
                     text: "刷新屏幕列表"; iconName: "refresh"; compact: true
                     showHoverTips: false
                     Layout.preferredWidth: 28; Layout.preferredHeight: 28; glyphSize: 18
@@ -129,6 +138,7 @@ RowLayout {
                 wrapMode: Text.Wrap
             }
             ListView {
+                objectName: "displayChoicesList"
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(contentHeight, 220)
                 clip: true
@@ -155,7 +165,7 @@ RowLayout {
                     onClicked: {
                         root.backend.selectDisplay(modelData.id)
                         root.syncSelection(true)
-                        screenPopup.close()
+                        root.closeMenu()
                     }
                 }
                 ScrollIndicator.vertical: ScrollIndicator { }

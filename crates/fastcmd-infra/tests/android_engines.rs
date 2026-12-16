@@ -120,6 +120,9 @@ fn embedded_scrcpy_sdl2_preserves_initial_viewport() -> Result<(), Box<dyn Error
     let executable = directory.path().join("scrcpy.exe");
     let mut cmd = Command::new(&executable);
     prepare_embedded_window(&mut cmd, &executable);
+    assert!(cmd.get_envs().any(|(name, value)| {
+        name == "SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN" && value == Some("1".as_ref())
+    }));
     assert_eq!(
         cmd.get_args().collect::<Vec<_>>(),
         [
@@ -140,6 +143,14 @@ fn embedded_scrcpy_sdl3_disables_aspect_lock_and_starts_tiny() -> Result<(), Box
         let executable = directory.path().join("scrcpy.exe");
         let mut cmd = Command::new(&executable);
         prepare_embedded_window(&mut cmd, &executable);
+        for hint in [
+            "SDL_WINDOW_ACTIVATE_WHEN_SHOWN",
+            "SDL_WINDOW_ACTIVATE_WHEN_RAISED",
+        ] {
+            assert!(cmd
+                .get_envs()
+                .any(|(name, value)| name == hint && value == Some("0".as_ref())));
+        }
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             [

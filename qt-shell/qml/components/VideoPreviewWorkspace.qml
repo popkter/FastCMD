@@ -102,12 +102,24 @@ Item {
             Layout.fillHeight: true
             Layout.minimumHeight: 100
             color: _visualPalette.videoSurface
-            radius: Theme.radiusSmall
+            radius: Theme.radiusMedium
             clip: true
             property real zoomFactor: 1
             property real panX: 0
             property real panY: 0
             readonly property bool ready: root.controller && root.controller.loaded
+            // A rectangular clip lets a zoomed frame cover the rounded background.
+            // Only glass needs a transparent mask instead of solid corner covers.
+            readonly property bool pictureAtCorners: ready
+                && videoPicture.paintedWidth + 2 * radius >= width
+                && videoPicture.paintedHeight + 2 * radius >= height
+            layer.enabled: visible && pictureAtCorners && _visualPalette.glassMode
+                && GraphicsInfo.api !== GraphicsInfo.Software
+            layer.effect: MultiEffect {
+                maskEnabled: true
+                maskSource: glassVideoMask
+                autoPaddingEnabled: false
+            }
             function constrainPan() {
                 const limitX = Math.max(0, (videoPicture.paintedWidth - width) / 2)
                 const limitY = Math.max(0, (videoPicture.paintedHeight - height) / 2)
@@ -301,6 +313,24 @@ Item {
                 }
             }
         }
+    }
+    // Keep the decorations outside the viewport captured by grabToImage().
+    Rectangle {
+        id: glassVideoMask
+        width: videoSurface.width
+        height: videoSurface.height
+        radius: videoSurface.radius
+        visible: false
+        layer.enabled: videoSurface.layer.enabled
+    }
+    RoundedViewportCorners {
+        x: videoSurface.x
+        y: videoSurface.y
+        width: videoSurface.width
+        height: videoSurface.height
+        visible: videoSurface.pictureAtCorners && !videoSurface.layer.enabled
+        cornerRadius: videoSurface.radius
+        outsideColor: _visualPalette.glassMode ? _visualPalette.surface : _visualPalette.chromeBackground
     }
     DropArea {
         anchors.fill: parent

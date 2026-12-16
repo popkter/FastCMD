@@ -16,6 +16,7 @@ ColumnLayout {
     property bool scrcpySelected: false
     property bool actionsInTitleBar: false
     property bool overlaysVisible: false
+    property bool projectionPickerVisible: false
     readonly property int parameterCount:
         (root.controller.selectedTool.parameters || []).length
     readonly property bool hasParameters: parameterCount > 0
@@ -36,8 +37,9 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: !!root.controller.selectedTool.uses_android_device
             && !(root.scrcpySelected && root.actionsInTitleBar)
-        enabled: !root.scrcpySelected || !root.controller.running
         controller: root.androidController
+        selectionController: root.scrcpySelected && root.controller.running
+            ? root.controller.scrcpyDisplays : root.androidController
         toolId: root.controller.selectedTool.id || ""
         requiredDevice: !!root.controller.selectedTool.requires_android_device
         explicitTarget: !!root.controller.selectedTool.android_explicit_target
@@ -49,26 +51,51 @@ ColumnLayout {
         active: root.scrcpySelected && !root.actionsInTitleBar
         visible: active
         readonly property bool popupVisible: item ? item.popupVisible : false
-        sourceComponent: DisplaySelector { backend: root.controller.scrcpyDisplays }
+        sourceComponent: DisplaySelector {
+            backend: root.controller.scrcpyDisplays
+            windowedPopup: root.controller.running
+        }
+    }
+
+    // Keep status outside the native video surface so it remains legible.
+    Text {
+        Layout.alignment: Qt.AlignHCenter
+        visible: restoreNotice.running
+        text: "切换失败，已恢复原投屏"
+        color: _visualPalette.textPrimary
+        font.pixelSize: Theme.fontSupporting
+        Timer { id: restoreNotice; interval: 3000 }
+        Connections {
+            target: root.scrcpySelected && root.visible ? root.controller.scrcpyDisplays : null
+            function onProjectionRestored() { restoreNotice.restart() }
+        }
     }
 
     Rectangle {
         id: scrcpyHost
+        objectName: "projectionSurface"
+        property bool hidePending: false
         property bool geometryReady: false
         property int stableGeometryFrames: 0
         property string lastGeometryKey: ""
+        readonly property bool pickerOpen: root.projectionPickerVisible
+            || deviceSelector.popupVisible || workspaceDisplayPicker.popupVisible
+        onPickerOpenChanged: if (visible && geometryReady) syncGeometry()
         readonly property real nativeContentInset: Math.max(2, radius / 2)
         visible: root.scrcpySelected
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 180
-        radius: Theme.radiusLarge
+        radius: Theme.radiusMedium
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
         GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 }
         clip: true
 
         MouseArea {
             anchors.fill: parent
+            // A native popup press is also delivered to the host window. Let
+            // the picker keep the grab while the native child input is blocked.
+            enabled: !scrcpyHost.pickerOpen
             acceptedButtons: Qt.AllButtons
             preventStealing: true
             onPressed: function(mouse) { mouse.accepted = true }
@@ -87,13 +114,6 @@ ColumnLayout {
             }
         }
 
-        function hideUntilLayoutSettles() {
-            geometryReady = false
-            stableGeometryFrames = 0
-            lastGeometryKey = ""
-            root.controller.updateScrcpyGeometry(0, 0, 0, 0, false)
-        }
-
         function syncGeometry() {
             const geometry = geometrySnapshot()
             const geometryKey = geometry.x + ":" + geometry.y + ":"
@@ -109,15 +129,19 @@ ColumnLayout {
                 geometryReady = validGeometry && stableGeometryFrames >= 2
             }
 
-            const canShow = geometryReady && visible
+            // The display picker has its own window. Keep rendering underneath,
+            // but consume the click that dismisses a picker before it reaches Android.
+            const canShow = geometryReady && validGeometry && visible
                          && root.parentWindow.visible && !root.overlaysVisible
-                         && !workspaceDisplayPicker.popupVisible
             root.controller.updateScrcpyGeometry(
                         geometry.x, geometry.y,
-                        geometry.width, geometry.height, canShow)
+                        geometry.width, geometry.height, canShow, pickerOpen)
         }
 
         Column {
+            objectName: "projectionPlaceholder"
+            readonly property string phase: root.controller.scrcpyDisplays?.projectionState || ""
+            visible: phase !== "live"
             anchors.centerIn: parent
             spacing: Theme.space12
             MaterialIcon {
@@ -128,7 +152,9 @@ ColumnLayout {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: root.controller.running
+                text: parent.phase === "restoring" ? "切换失败，正在恢复原投屏…"
+                      : parent.phase === "switching" ? "正在切换投屏…"
+                      : root.controller.running
                       ? "正在连接设备并准备投屏…"
                       : "点击“开始投屏”，设备画面将在此处显示"
                 color: _visualPalette.consoleText
@@ -152,13 +178,21 @@ ColumnLayout {
             running: scrcpyHost.visible
             onTriggered: scrcpyHost.syncGeometry()
         }
-        onVisibleChanged: {
-            if (visible)
-                hideUntilLayoutSettles()
-            else
+        // Hide the native child only once the destination page has painted behind it.
+        // A quick return cancels the pending hide and reuses the settled geometry.
+        Connections {
+            target: scrcpyHost.hidePending ? root.parentWindow : null
+            function onFrameSwapped() {
+                if (!scrcpyHost.hidePending || scrcpyHost.visible) return
+                scrcpyHost.hidePending = false
                 root.controller.updateScrcpyGeometry(0, 0, 0, 0, false)
+            }
         }
-        Component.onCompleted: hideUntilLayoutSettles()
+        onVisibleChanged: {
+            if (!visible) restoreNotice.stop()
+            hidePending = !visible && geometryReady && root.parentWindow.visible
+            if (visible && geometryReady) syncGeometry()
+        }
     }
 
     PrimaryButton {

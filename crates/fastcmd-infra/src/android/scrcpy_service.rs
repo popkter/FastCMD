@@ -166,6 +166,11 @@ pub fn prepare_embedded_window(cmd: &mut Command, scrcpy_exe: &Path) {
     let is_sdl3 = scrcpy_exe
         .parent()
         .is_some_and(|dir| dir.join("SDL3.dll").is_file() || dir.join("libSDL3.0.dylib").is_file());
+    // SDL shows its top-level window before Qt can attach it. Keep keyboard
+    // focus (including a held Alt) in FastCmd during that first show.
+    cmd.env("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1") // SDL2
+        .env("SDL_WINDOW_ACTIVATE_WHEN_SHOWN", "0") // SDL3
+        .env("SDL_WINDOW_ACTIVATE_WHEN_RAISED", "0");
     cmd.args([
         "--no-audio",
         "--window-borderless",

@@ -14,6 +14,10 @@ pub trait ProcessTerminator: Send + Sync {
     fn request_close(&self, _pid: u32) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported("graceful process close"))
     }
+    /// Interrupt a console child so it can flush pending output without a window.
+    fn request_interrupt(&self, pid: u32) -> Result<(), PlatformError> {
+        self.request_close(pid)
+    }
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError>;
 }
 

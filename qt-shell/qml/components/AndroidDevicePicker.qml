@@ -10,6 +10,7 @@ ColumnLayout {
 
     id: root
     required property var controller
+    property var selectionController: controller
     required property var deviceState
     property bool explicitTarget: false
     property bool showHoverTips: false
@@ -45,7 +46,7 @@ ColumnLayout {
     }
     function choose(index) {
         if (!deviceState.pluginMissing && index >= 0 && index < devices.length && isAvailable(devices[index])) {
-            controller.selectAndroidDevice(devices[index].serial)
+            selectionController.selectAndroidDevice(devices[index].serial)
             deviceSelected()
         }
     }

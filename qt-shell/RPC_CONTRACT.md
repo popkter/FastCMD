@@ -123,7 +123,7 @@ Pending inspection and clearing return `busy` while a download is active, so val
 - `video_remove`: `{ "index": number }` -> `null`
 - `video_reorder`: `{ "from": number, "to": number }` -> `null`
 - `video_clear`: `{}` -> `null`
-- `video_probe`: `{}` -> `VideoMetadata`
+- `video_probe`: `{}` -> `VideoMetadata`. The optional `preview_color_filter` string defaults to empty. Rust selects a fixed FFmpeg filter for YCgCo inputs. Apply it before scaling the original video only. Scrub proxies already include the conversion.
 - `video_seek`: `{ "seconds": number }` -> `null`
 - `video_scrub`: `{ "position": number }` -> `string` (frame_id for `fastcmd_video_get_frame`)
 - `video_step`: `{ "frames": number }` -> `null`

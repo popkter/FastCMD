@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QSet>
 #include <QByteArray>
+#include <QDebug>
 #include <algorithm>
 #include <cmath>
 #include <QProcess>
@@ -65,7 +66,15 @@ QString nativePath(QString path) {
 }
 
 void configureDecoder(QProcess &process) {
-    process.setStandardErrorFile(QProcess::nullDevice());
+    // Drain stderr separately from the raw RGB/PCM pipe, even on long streams.
+    QObject::connect(&process, &QProcess::readyReadStandardError, &process,
+                     [&process, remaining = qsizetype(1024)]() mutable {
+        const auto bytes = process.readAllStandardError();
+        if (remaining <= 0 || bytes.isEmpty()) return;
+        const auto excerpt = bytes.left(remaining);
+        remaining -= excerpt.size();
+        qWarning().noquote() << "FFmpeg:" << QString::fromUtf8(excerpt).trimmed();
+    });
 #ifdef _WIN32
     process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
         args->flags |= CREATE_NO_WINDOW;
@@ -81,14 +90,15 @@ void stopDecoder(QProcess &process) {
 }
 
 QStringList rawArguments(const QString &path, double position, QSize size,
-                         double fps, bool single, bool fromEnd = false) {
+                         double fps, const QString &colorFilter, bool single, bool fromEnd = false) {
+    const auto scale = QStringLiteral("scale=%1:%2:flags=bilinear").arg(size.width()).arg(size.height());
     QStringList args{QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"),
         QStringLiteral("error"), QStringLiteral("-nostdin"), QStringLiteral("-threads"),
         QStringLiteral("2"), QStringLiteral("-filter_threads"), QStringLiteral("2"),
         fromEnd ? QStringLiteral("-sseof") : QStringLiteral("-ss"),
         QString::number(fromEnd ? -0.25 : position, 'f', 9),
         QStringLiteral("-i"), nativePath(path), QStringLiteral("-map"), QStringLiteral("0:V:0"),
-        QStringLiteral("-vf"), QStringLiteral("scale=%1:%2:flags=bilinear").arg(size.width()).arg(size.height())};
+        QStringLiteral("-vf"), colorFilter.isEmpty() ? scale : colorFilter + ',' + scale};
     if (single) args << QStringLiteral("-frames:v") << QStringLiteral("1");
     else args << QStringLiteral("-fps_mode") << QStringLiteral("cfr")
               << QStringLiteral("-r") << QString::number(fps, 'g', 12);
@@ -133,12 +143,14 @@ struct DecodedFrame {
 class VideoStreamDecoder {
 public:
     ~VideoStreamDecoder() { stop(); }
-    void start(const QString &ffmpeg, const QString &path, QSize size, double origin, double fps) {
+    void start(const QString &ffmpeg, const QString &path, QSize size, double origin, double fps,
+               const QString &colorFilter) {
         stop();
-        m_worker = std::jthread([this, ffmpeg, path, size, origin, fps](std::stop_token stop) {
+        m_worker = std::jthread([this, ffmpeg, path, size, origin, fps, colorFilter](std::stop_token stop) {
             QProcess process;
             configureDecoder(process);
-            process.start(nativePath(ffmpeg), rawArguments(path, origin, size, fps, false), QIODevice::ReadOnly);
+            process.start(nativePath(ffmpeg), rawArguments(path, origin, size, fps, colorFilter, false),
+                          QIODevice::ReadOnly);
             quint64 index = 0;
             while (!stop.stop_requested()) {
                 {
@@ -207,6 +219,7 @@ public:
         QSize size;
         double position, duration, fps;
         bool approximate;
+        QString colorFilter;
     };
     VideoSeekDecoder() : m_worker([this](std::stop_token stop) { run(stop); }) {}
     ~VideoSeekDecoder() {
@@ -258,8 +271,8 @@ private:
             auto decode = [&](bool fromEnd) {
                 QProcess process;
                 configureDecoder(process);
-                process.start(nativePath(job.ffmpeg), rawArguments(job.path, time, job.size, job.fps, true, fromEnd),
-                              QIODevice::ReadOnly);
+                const auto args = rawArguments(job.path, time, job.size, job.fps, job.colorFilter, true, fromEnd);
+                process.start(nativePath(job.ffmpeg), args, QIODevice::ReadOnly);
                 auto image = readRawFrame(process, job.size, cancelled);
                 stopDecoder(process);
                 return image;
@@ -366,6 +379,7 @@ public:
         QSize size;
         double anchor, duration, fps;
         int direction;
+        QString colorFilter;
     };
 
     explicit ScrubCacheWarmer(ScrubCache &cache)
@@ -423,7 +437,7 @@ private:
         while (count > 0 && m_cache.contains(start + (count - 1) / job.fps, job.size, false, tolerance))
             --count;
         if (count == 0 || cancelled()) return;
-        auto args = rawArguments(job.path, start, job.size, job.fps, false);
+        auto args = rawArguments(job.path, start, job.size, job.fps, job.colorFilter, false);
         args.insert(args.size() - 1, QStringLiteral("-frames:v"));
         args.insert(args.size() - 1, QString::number(count));
         QProcess process;
@@ -881,6 +895,7 @@ void VideoPreviewController::resetSelection() {
     m_scrubbing = m_scrubResume = false;
     m_proxyPending = false; m_proxyReady = false; m_hasAudio = false;
     m_proxyPath.clear();
+    m_previewColorFilter.clear();
     m_timer.stop(); m_playing = false; m_loaded = false; m_probing = false;
     m_videoWidth = m_videoHeight = 0;
     m_approximate = false;
@@ -1026,6 +1041,7 @@ void VideoPreviewController::probe() {
             m_videoWidth = metadata.value(QStringLiteral("width")).toInt();
             m_videoHeight = metadata.value(QStringLiteral("height")).toInt();
             m_hasAudio = metadata.value(QStringLiteral("has_audio")).toBool();
+            m_previewColorFilter = metadata.value(QStringLiteral("preview_color_filter")).toString();
             updateResolutions(std::min(m_videoWidth, m_videoHeight));
             updatePosition(std::clamp(m_position, 0.0, m_duration));
             requestFrame(m_position);
@@ -1054,7 +1070,7 @@ void VideoPreviewController::warmNeighborhood(int direction) {
     if (!m_loaded || m_playing || m_scrubbing || m_closed || !m_previewActive) return;
     m_warmTimer.stop();
     m_warmer->request({m_ffmpeg, m_selected, outputSize(), m_position, m_duration, m_fps,
-                       direction < 0 ? -1 : 1});
+                       direction < 0 ? -1 : 1, m_previewColorFilter});
 }
 void VideoPreviewController::prepareProxy() {
     const int height = std::min({m_videoWidth, m_videoHeight, 720});
@@ -1131,7 +1147,7 @@ void VideoPreviewController::requestFrame(double position, bool allowProxy) {
     const bool proxy = allowProxy && m_proxyReady;
     m_framePending = true;
     m_seekDecoder->request({m_ffmpeg, proxy ? m_proxyPath : m_selected, outputSize(),
-                            position, m_duration, m_fps, proxy});
+                            position, m_duration, m_fps, proxy, proxy ? QString() : m_previewColorFilter});
     m_timer.start();
     emit changed();
 }
@@ -1190,7 +1206,7 @@ void VideoPreviewController::startStream() {
     m_lastTarget = m_playOrigin;
     m_clock.invalidate();
     m_streamStartup.start();
-    m_stream->start(m_ffmpeg, m_selected, outputSize(), m_playOrigin, m_fps);
+    m_stream->start(m_ffmpeg, m_selected, outputSize(), m_playOrigin, m_fps, m_previewColorFilter);
     startAudio();
     m_timer.start();
 }

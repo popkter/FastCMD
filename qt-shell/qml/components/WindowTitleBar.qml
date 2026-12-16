@@ -11,8 +11,8 @@ Item {
     required property var hostWindow
     property var androidBackend: null
     property var selectedScript: ({})
-    readonly property bool scriptDeviceVisible: scriptActionsVisible && androidBackend !== null
-    readonly property bool compactScriptActions: scriptDeviceVisible && hostWindow.width < 1100
+    readonly property bool deviceSelectorVisible: (scriptActionsVisible || presetActionsVisible) && androidBackend !== null
+    readonly property bool compactScriptActions: androidBackend !== null && hostWindow.width < 1100
     property var terminalController: null
     property TerminalTabLayoutTransition tabLayoutTransition: null
     property var createVerticalTab: null
@@ -42,8 +42,11 @@ Item {
     property var videoController: null
     property bool videoActionsVisible: false
     readonly property Item videoPlaylistButton: videoActions.playlistButton
-    readonly property bool presetDevicePopupVisible:
-        presetDevicePicker.popupVisible || presetDisplayPicker.popupVisible
+    readonly property bool devicePopupVisible: titleDevicePicker.popupVisible || presetDisplayPicker.popupVisible
+    function closeDevicePopups() {
+        titleDevicePicker.closeDeviceMenu()
+        presetDisplayPicker.closeMenu()
+    }
     readonly property bool presetRunning: recordingSelected
         ? !!(recordingController && recordingController.recording)
         : !!(presetToolController && presetToolController.running)
@@ -85,6 +88,14 @@ Item {
             ? Qt.rect(scriptActions.x, scriptActions.y, scriptActions.width, scriptActions.height)
             : root.presetActionsVisible
             ? Qt.rect(presetActions.x, presetActions.y, presetActions.width, presetActions.height)
+            : Qt.rect(0, 0, 0, 0)
+    }
+
+    Binding {
+        target: root.hostWindow
+        property: "titleBarDeviceRect"
+        value: titleDevicePicker.visible
+            ? Qt.rect(titleDevicePicker.x, titleDevicePicker.y, titleDevicePicker.width, titleDevicePicker.height)
             : Qt.rect(0, 0, 0, 0)
     }
 
@@ -338,82 +349,83 @@ Item {
         visible: root.scriptActionsVisible
         enabled: root.scriptActionsEnabled
 
-        RowLayout {
-            id: scriptButtons
-            spacing: Theme.space4
-            ChromeAction {
-                objectName: "titleBarImportScript"
-                text: "导入"
-                iconName: "file_download"
-                onClicked: root.importRequested()
-            }
-            ChromeAction {
-                objectName: "titleBarCreateScript"
-                text: root.compactScriptActions ? "新建" : "新建脚本"
-                Accessible.name: "新建脚本"
-                iconName: "add"
-                onClicked: root.createRequested()
-            }
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.preferredHeight: 16
-                Layout.leftMargin: Theme.space8
-                Layout.rightMargin: Theme.space8
-                color: _visualPalette.navigationBorder
-                visible: !_visualPalette.glassMode
-            }
-            ChromeAction {
-                objectName: "titleBarShareScript"
-                text: "分享"
-                iconName: "file_upload"
-                enabled: root.scriptSelected
-                onClicked: root.shareRequested()
-            }
-            ChromeAction {
-                objectName: "titleBarEditScript"
-                text: root.compactScriptActions ? "编辑" : "编辑脚本"
-                Accessible.name: "编辑脚本"
-                iconName: "edit"
-                enabled: root.scriptSelected && root.scriptEditable && !root.scriptRunning
-                onClicked: root.editRequested()
-            }
-            ChromeAction {
-                objectName: "titleBarDeleteScript"
-                text: root.compactScriptActions ? "删除" : "删除脚本"
-                Accessible.name: "删除脚本"
-                iconName: "delete_outline"
-                enabled: root.scriptSelected && !root.scriptRunning
-                foregroundColor: hovered ? _visualPalette.errorColor : _visualPalette.chromeForeground
-                onClicked: root.deleteRequested()
-            }
-            ChromeAction {
-                objectName: "titleBarRunScript"
-                text: root.scriptRunning
-                    ? (root.compactScriptActions ? "停止" : "停止运行")
-                    : (root.compactScriptActions ? "运行" : "运行脚本")
-                Accessible.name: root.scriptRunning ? "停止运行" : "运行脚本"
-                iconName: root.scriptRunning ? "stop" : "play_arrow"
-                enabled: root.scriptSelected
-                foregroundColor: root.scriptRunning ? _visualPalette.errorColor : _visualPalette.success
-                onClicked: root.runRequested()
-            }
+        ChromeAction {
+            objectName: "titleBarImportScript"
+            text: "导入"
+            iconName: "file_download"
+            onClicked: root.importRequested()
         }
-        DeviceSelector {
-            id: titleDevicePicker
-            objectName: "titleBarDeviceSelector"
-            visible: root.scriptDeviceVisible
-            Layout.preferredWidth: Math.max(110, Math.min(210,
-                controls.x - root.contentLeftInset
-                - scriptButtons.implicitWidth - Theme.space12 - 32))
-            Layout.preferredHeight: Theme.captionActionHeight
+        ChromeAction {
+            objectName: "titleBarCreateScript"
+            text: root.compactScriptActions ? "新建" : "新建脚本"
+            Accessible.name: "新建脚本"
+            iconName: "add"
+            onClicked: root.createRequested()
+        }
+        Rectangle {
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 16
             Layout.leftMargin: Theme.space8
-            compact: true
-            captionAction: true
-            controller: root.androidBackend
-            toolId: root.selectedScript.id || ""
-            requiredDevice: !!root.selectedScript.requires_android_device
-            explicitTarget: !!root.selectedScript.android_explicit_target
+            Layout.rightMargin: Theme.space8
+            color: _visualPalette.navigationBorder
+            visible: !_visualPalette.glassMode
         }
+        ChromeAction {
+            objectName: "titleBarShareScript"
+            text: "分享"
+            iconName: "file_upload"
+            enabled: root.scriptSelected
+            onClicked: root.shareRequested()
+        }
+        ChromeAction {
+            objectName: "titleBarEditScript"
+            text: root.compactScriptActions ? "编辑" : "编辑脚本"
+            Accessible.name: "编辑脚本"
+            iconName: "edit"
+            enabled: root.scriptSelected && root.scriptEditable && !root.scriptRunning
+            onClicked: root.editRequested()
+        }
+        ChromeAction {
+            objectName: "titleBarDeleteScript"
+            text: root.compactScriptActions ? "删除" : "删除脚本"
+            Accessible.name: "删除脚本"
+            iconName: "delete_outline"
+            enabled: root.scriptSelected && !root.scriptRunning
+            foregroundColor: hovered ? _visualPalette.errorColor : _visualPalette.chromeForeground
+            onClicked: root.deleteRequested()
+        }
+        ChromeAction {
+            objectName: "titleBarRunScript"
+            text: root.scriptRunning
+                ? (root.compactScriptActions ? "停止" : "停止运行")
+                : (root.compactScriptActions ? "运行" : "运行脚本")
+            Accessible.name: root.scriptRunning ? "停止运行" : "运行脚本"
+            iconName: root.scriptRunning ? "stop" : "play_arrow"
+            enabled: root.scriptSelected
+            foregroundColor: root.scriptRunning ? _visualPalette.errorColor : _visualPalette.success
+            onClicked: root.runRequested()
+        }
+    }
+
+    // Keep the script toolbar as the alignment reference even when it is hidden.
+    DeviceSelector {
+        id: titleDevicePicker
+        objectName: "titleBarDeviceSelector"
+        visible: root.deviceSelectorVisible
+        x: scriptActions.x + scriptActions.implicitWidth + Theme.space12
+        width: Math.max(110, Math.min(210, controls.x - x - 32))
+        height: Theme.captionActionHeight
+        anchors.verticalCenter: parent.verticalCenter
+        compact: true
+        captionAction: true
+        controller: root.androidBackend
+        toolId: root.selectedScript.id || ""
+        requiredDevice: root.presetActionsVisible || !!root.selectedScript.requires_android_device
+        explicitTarget: root.scriptActionsVisible && !!root.selectedScript.android_explicit_target
+        enabled: root.scriptActionsVisible ? root.scriptActionsEnabled
+            : root.presetActionsEnabled && (!root.recordingSelected || (!root.presetRunning && !root.recordingExporting))
+        selectionController: root.presetActionsVisible && !root.recordingSelected && root.presetRunning
+            ? root.presetToolController.scrcpyDisplays : root.androidBackend
     }
 
     RowLayout {
@@ -438,7 +450,7 @@ Item {
                 : root.recordingSelected ? "fiber_manual_record" : "cast_connected"
             foregroundColor: root.presetRunning ? _visualPalette.errorColor : _visualPalette.success
             enabled: !root.recordingExporting && (root.presetRunning
-                || (presetDevicePicker.deviceState.available
+                || (titleDevicePicker.deviceState.available
                     && (!root.recordingSelected || !!(root.recordingController
                         && root.recordingController.recordingOutputDirectory.length > 0))))
             onClicked: {
@@ -446,7 +458,7 @@ Item {
                     if (root.presetRunning)
                         root.recordingController.stopRecording()
                     else
-                        root.recordingController.startRecording(presetDevicePicker.deviceState.serial)
+                        root.recordingController.startRecording(titleDevicePicker.deviceState.serial)
                 } else if (root.presetToolController) {
                     if (root.presetRunning)
                         root.presetToolController.stopExecution()
@@ -455,24 +467,13 @@ Item {
                 }
             }
         }
-        DeviceSelector {
-            id: presetDevicePicker
-            objectName: "titleBarPresetDeviceSelector"
-            Layout.preferredWidth: 210
-            Layout.preferredHeight: Theme.captionActionHeight
-            compact: true
-            captionAction: true
-            controller: root.androidBackend
-            toolId: root.selectedScript.id || ""
-            requiredDevice: true
-            enabled: !root.presetRunning && !root.recordingExporting
-        }
         DisplaySelector {
             id: presetDisplayPicker
             objectName: "titleBarDisplaySelector"
             Layout.preferredWidth: 190
             Layout.preferredHeight: Theme.captionActionHeight
             visible: root.presetActionsVisible && !root.recordingSelected
+            windowedPopup: root.presetRunning && !root.recordingSelected
             captionAction: true
             backend: root.presetToolController ? root.presetToolController.scrcpyDisplays : null
         }

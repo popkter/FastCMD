@@ -20,6 +20,7 @@ ApplicationWindow {
     property int captionHovered: -1
     property int captionPressed: -1
     property rect titleBarActionsRect: Qt.rect(0, 0, 0, 0)
+    property rect titleBarDeviceRect: Qt.rect(0, 0, 0, 0)
     property bool modernCaptionControls: true
     readonly property int captionControlWidth: Theme.captionControlWidth
     readonly property color chromeBackgroundColor: Theme.chromeBackground
@@ -65,11 +66,6 @@ ApplicationWindow {
     Binding { target: LauncherStyle; property: "style"; value: settingsController.floatingLauncherStyle }
 
     property var parameterValues: ({})
-    readonly property real primaryNavWidth: titleBarHeight
-    readonly property real toolListWidth: Math.max(
-        minimumToolListWidth,
-        Math.min(maximumNavigationWidth,
-                 width - primaryNavWidth - minimumContentWidth))
     property bool developerSelected: false
     readonly property var videoBackend: typeof videoPreviewController !== "undefined" ? videoPreviewController : null
     property var pendingDroppedVideos: []
@@ -87,9 +83,7 @@ ApplicationWindow {
                 ffmpegPluginDialog.open()
                 return
             }
-            window.hideScrcpyWindow()
-            window.openPresetFunctionsPage()
-            appController.selectTool("preset.video_preview")
+            window.openPresetTool("preset.video_preview")
             window.videoBackend.openDroppedFiles(urls)
         }
     }
@@ -105,12 +99,6 @@ ApplicationWindow {
         default: return ""
         }
     }
-    readonly property real minimumToolListWidth: 120
-    readonly property real maximumNavigationWidth: Theme.navigationMaximumWidth
-    readonly property real minimumContentWidth: 480
-    readonly property real minimumContentHeight: 480
-    property bool compactPrimaryNav: true
-    readonly property bool compactToolList: toolListWidth < 190
     readonly property bool compactContentActions: width < 760
     readonly property bool compactHeight: height < 620
     readonly property bool scrcpySelected:
@@ -142,24 +130,23 @@ ApplicationWindow {
             window.requestTerminalEnable()
             return
         }
-        window.hideScrcpyWindow()
         window.developerSelected = true
         window.settingsSelected = false
         developerConsoleController.ensureStarted()
     }
 
     function openCustomScriptsPage() {
-        window.hideScrcpyWindow()
+        appController.navigate("custom")
         window.developerSelected = false
         window.settingsSelected = false
-        appController.navigate("custom")
     }
 
-    function openPresetFunctionsPage() {
+    function openPresetTool(toolId) {
         const alreadyOpen = presetFunctionsPage.visible
+            && appController.selectedTool.id === toolId
+        appController.selectTool(toolId)
         window.developerSelected = false
         window.settingsSelected = false
-        appController.navigate("preset")
         if (!alreadyOpen)
             presetFunctionsPage.forceActiveFocus()
     }
@@ -174,42 +161,9 @@ ApplicationWindow {
         onActivated: developerConsoleController.createTerminalTab()
     }
 
-    Shortcut {
-        sequence: "Alt+1"
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: !window.applicationOverlayVisible
-        onActivated: window.openTerminalPage()
-    }
-
-    Shortcut {
-        sequence: "Alt+2"
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: !window.applicationOverlayVisible
-        onActivated: window.openCustomScriptsPage()
-    }
-
-    Shortcut {
-        sequence: "Alt+3"
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: !window.applicationOverlayVisible
-        onActivated: window.openPresetFunctionsPage()
-    }
-
-    Shortcut {
-        sequence: "Alt+4"
-        context: Qt.WindowShortcut
-        autoRepeat: false
-        enabled: !window.applicationOverlayVisible
-        onActivated: window.openSettingsDialog()
-    }
-
     function openSettingsDialog() {
-        developerSelected = false
         settingsSelected = true
-        hideScrcpyWindow()
+        developerSelected = false
     }
 
     Connections {
@@ -317,13 +271,7 @@ ApplicationWindow {
         appController.updateScrcpyGeometry(0, 0, 0, 0, false)
     }
 
-    onScrcpySelectedChanged: {
-        if (!scrcpySelected)
-            hideScrcpyWindow()
-    }
     onDeveloperSelectedChanged: {
-        if (developerSelected)
-            hideScrcpyWindow()
         if (developerSelected && appController.section === "custom")
             customScriptsPage.closeDrawerImmediately()
     }
@@ -357,8 +305,6 @@ ApplicationWindow {
 
         function onSelectedToolChanged() {
             window.syncParameters()
-            if (!window.scrcpySelected)
-                window.hideScrcpyWindow()
         }
 
         function onPythonDoctorWarning(message) {
@@ -404,9 +350,7 @@ ApplicationWindow {
             if (window.pendingDroppedVideos.length > 0) {
                 const urls = window.pendingDroppedVideos
                 window.pendingDroppedVideos = []
-                window.hideScrcpyWindow()
-                window.openPresetFunctionsPage()
-                appController.selectTool("preset.video_preview")
+                window.openPresetTool("preset.video_preview")
                 window.videoBackend.openDroppedFiles(urls)
             }
         }
@@ -533,116 +477,31 @@ ApplicationWindow {
             anchors.bottomMargin: Theme.space8
             spacing: 0
 
-            Rectangle {
+            MainNavigationRail {
                 id: navigationRail
-                property bool _pointerSelecting: false
-                Layout.preferredWidth: window.primaryNavWidth
-                Layout.minimumWidth: window.primaryNavWidth
-                Layout.maximumWidth: window.primaryNavWidth
+                Layout.preferredWidth: window.titleBarHeight
+                Layout.minimumWidth: window.titleBarHeight
+                Layout.maximumWidth: window.titleBarHeight
                 Layout.fillHeight: true
-                color: Theme.glassMode ? "transparent" : Theme.sidebar
-                clip: false
                 z: 2
-
-                function selectFromPointer(selectPage) {
-                    _pointerSelecting = true
-                    try {
-                        selectPage()
-                    } finally {
-                        _pointerSelecting = false
-                    }
-                }
-
-                NavigationIndicator {
-                    id: primaryNavigationBackground
-                    objectName: "primaryNavigationIndicator"
-                    currentItem: terminalNav.selected ? terminalNav : customNav.selected ? customNav
-                        : presetNav.selected ? presetNav : settingsNav.selected ? settingsNav : null
-                    animateChange: navigationRail._pointerSelecting
-                }
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    z: 1
-                    spacing: 0
-
-                    NavItem {
-                        id: terminalNav
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        visible: true
-                        label: "终端"
-                        shortcutText: "Alt+1"
-                        iconName: "terminal"
-                        compact: window.compactPrimaryNav
-                        dense: window.compactHeight
-                        selected: window.developerSelected && !window.settingsSelected
-                        sharedSelectionBackground: true
-                        selectedForeground: primaryNavigationBackground.covers(terminalNav)
-                        onClicked: navigationRail.selectFromPointer(window.openTerminalPage)
-                    }
-                    NavItem {
-                        id: customNav
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        label: "自定义"
-                        shortcutText: "Alt+2"
-                        iconName: "code"
-                        compact: window.compactPrimaryNav
-                        dense: window.compactHeight
-                        selected: !window.developerSelected && !window.settingsSelected
-                            && appController.section === "custom"
-                        sharedSelectionBackground: true
-                        selectedForeground: primaryNavigationBackground.covers(customNav)
-                        onClicked: navigationRail.selectFromPointer(window.openCustomScriptsPage)
-                    }
-
-                    NavItem {
-                        id: presetNav
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        label: "预设"
-                        shortcutText: "Alt+3"
-                        iconName: "widgets"
-                        compact: window.compactPrimaryNav
-                        dense: window.compactHeight
-                        selected: !window.developerSelected && !window.settingsSelected
-                            && appController.section === "preset"
-                        sharedSelectionBackground: true
-                        selectedForeground: primaryNavigationBackground.covers(presetNav)
-                        onClicked: navigationRail.selectFromPointer(window.openPresetFunctionsPage)
-                    }
-
-                    NavItem {
-                        id: settingsNav
-                        objectName: "settingsNavButton"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        label: "设置"
-                        shortcutText: "Alt+4"
-                        iconName: "settings"
-                        compact: window.compactPrimaryNav
-                        dense: window.compactHeight
-                        selected: window.settingsSelected
-                        sharedSelectionBackground: true
-                        selectedForeground: primaryNavigationBackground.covers(settingsNav)
-                        onClicked: navigationRail.selectFromPointer(window.openSettingsDialog)
-                    }
-
-                    NavItem {
-                        objectName: "updateNavButton"
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        visible: window.updateNavLabel.length > 0
-                        label: window.updateNavLabel
-                        iconName: "system_update"
-                        compact: window.compactPrimaryNav
-                        dense: window.compactHeight
-                        onClicked: window.queueUpdateDialog()
-                    }
-
-                    Item {
-                        Layout.fillHeight: true
+                activePage: window.settingsSelected ? "settings"
+                    : window.developerSelected ? "terminal"
+                    : appController.section === "custom" ? "custom"
+                    : appController.selectedTool.id || ""
+                presetItems: appController.presetNavigationItems
+                updateLabel: window.updateNavLabel
+                altHeld: !!window.chromeController?.altHeld
+                shortcutsEnabled: !window.applicationOverlayVisible
+                pickerOpen: titleBar.devicePopupVisible
+                onPageRequested: pageId => {
+                    if (titleBar.devicePopupVisible)
+                        titleBar.closeDevicePopups()
+                    switch (pageId) {
+                    case "terminal": window.openTerminalPage(); break
+                    case "custom": window.openCustomScriptsPage(); break
+                    case "settings": window.openSettingsDialog(); break
+                    case "update": window.queueUpdateDialog(); break
+                    default: window.openPresetTool(pageId)
                     }
                 }
             }
@@ -653,7 +512,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: "transparent"
-                radius: Theme.radiusSmall
+                radius: Theme.radiusMedium
                 clip: true
 
                 StackLayout {
@@ -696,7 +555,6 @@ ApplicationWindow {
                         id: presetFunctionsPage
                         actionsInTitleBar: window.customTitleBar
                         videoPlaylistAnchor: titleBar.videoPlaylistButton
-                        color: "transparent"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         controller: appController
@@ -705,9 +563,9 @@ ApplicationWindow {
                         presetUtilities: presetController
                         androidBackend: androidController
                         videoBackend: window.videoBackend
-                        preferredContentWidth: Math.max(250, window.toolListWidth)
                         compact: window.compactContentActions
-                        overlaysVisible: window.applicationOverlayVisible || titleBar.presetDevicePopupVisible
+                        overlaysVisible: window.applicationOverlayVisible
+                        projectionPickerVisible: titleBar.devicePopupVisible
                     }
 
                     TerminalPage {
@@ -1019,8 +877,7 @@ ApplicationWindow {
         }
         function openToolWindow(toolId, queuedRequest) {
             if (toolId === "preset.video_preview") {
-                window.openPresetFunctionsPage()
-                appController.selectTool(toolId)
+                window.openPresetTool(toolId)
                 trayController.show_window()
                 return
             }

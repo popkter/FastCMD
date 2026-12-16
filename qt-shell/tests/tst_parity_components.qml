@@ -382,12 +382,13 @@ Item {
             { id: "overview", title: "概览", icon: "info", cards: [] },
             { id: "tools", title: "工具与运行环境", icon: "extension", cards: [] }
         ]
-        readonly property var selectedTool: ({})
-        readonly property var toolsModel: ListModel {
-            property string selectedToolId: "picker"
-            ListElement { toolId: "picker"; title: "Color picker"; description: "Colors"; iconName: "palette"; selected: true }
-            ListElement { toolId: "recording"; title: "Recording"; description: "Capture"; iconName: "radio_button_checked"; selected: false }
-        }
+        property var selectedTool: ({})
+        readonly property var presetNavigationItems: [
+            { id: "preset.android.recording", title: "记录日志与视频", iconName: "videocam", command: "recording" },
+            { id: "preset.android.scrcpy", title: "Android 设备投屏", iconName: "cast_connected", command: "scrcpy" },
+            { id: "preset.video_preview", title: "视频预览", iconName: "video_library", command: "video_preview" },
+            { id: "preset.colors", title: "调色盘", iconName: "palette", command: "colors" }
+        ]
         property string toolSortModeLabel: "按添加时间"
         property bool running: false
         property bool recording: false
@@ -405,10 +406,9 @@ Item {
         function markUserGuideSeen() {}
         function updateScrcpyGeometry(x, y, width, height, visible) {}
         function selectTool(id) {
-            const model = toolsModel
-            model.selectedToolId = id
-            for (let i = 0; i < model.count; ++i)
-                model.setProperty(i, "selected", model.get(i).toolId === id)
+            const item = presetNavigationItems.find(entry => entry.id === id)
+            selectedTool = { id, workspace: item.command === "scrcpy" ? "scrcpy" : "preset",
+                             executor: { command: item.command } }
         }
     }
     Component {
@@ -430,15 +430,43 @@ Item {
         }
     }
     Component {
+        id: shortcutRailComponent
+        MainNavigationRail {
+            activePage: "custom"
+            presetItems: tabbedViewsBackend.presetNavigationItems
+            height: 400
+            property int requests: 0
+            onPageRequested: pageId => {
+                ++requests
+                activePage = pageId
+            }
+        }
+    }
+    Component {
         id: presetNavigationComponent
-        PresetFunctionsPage {
-            controller: tabbedViewsBackend
-            parentWindow: harness.Window.window
-            parameterValues: ({})
-            presetUtilities: tabbedViewsBackend
-            androidBackend: tabbedViewsBackend
-            resizedToolListWidth: 210
-            width: 720; height: 380
+        Item {
+            width: 900; height: 570
+            property alias rail: rail
+            property alias page: page
+            MainNavigationRail {
+                id: rail
+                height: parent.height
+                z: 1
+                presetItems: tabbedViewsBackend.presetNavigationItems
+                activePage: tabbedViewsBackend.selectedTool.id || "custom"
+                onPageRequested: pageId => tabbedViewsBackend.selectTool(pageId)
+            }
+            PresetFunctionsPage {
+                id: page
+                anchors.fill: parent
+                anchors.leftMargin: rail.width
+                controller: tabbedViewsBackend
+                parentWindow: harness.Window.window
+                parameterValues: ({})
+                presetUtilities: tabbedViewsBackend
+                androidBackend: tabbedViewsBackend
+                actionsInTitleBar: true
+            }
         }
     }
     Component {
@@ -809,27 +837,130 @@ Item {
             guide.close()
         }
 
-        function test_presetNavigationBackgroundSlidesAndRespectsReducedMotion() {
-            tabbedViewsBackend.selectTool("picker")
-            const page = createTemporaryObject(presetNavigationComponent, harness)
-            const marker = findChild(page, "presetToolSelectionBackground")
-            const list = findChild(page, "presetToolList")
-            verify(marker && list)
-            tryVerify(() => list.itemAtIndex(1) !== null)
-            const first = list.itemAtIndex(0)
-            const target = list.itemAtIndex(1)
-            compare(marker.currentItem, first)
-            mouseClick(target, target.width / 2, target.height / 2)
-            compare(tabbedViewsBackend.toolsModel.selectedToolId, "recording")
-            verify(marker._visualRect.y < target.y)
-            tryCompare(marker, "_visualRect", Qt.rect(target.x, target.y, target.width, target.height))
+        function test_navigationAltShortcutsAndHints() {
+            const rail = createTemporaryObject(shortcutRailComponent, harness)
+            // Closing a native tool card can leave the shortcut host inactive.
+            const hostWindow = harness.Window.window
+            hostWindow.requestActivate()
+            tryCompare(hostWindow, "active", true)
+            const pages = ["terminal", "custom", "preset.android.recording",
+                           "preset.android.scrcpy", "preset.video_preview", "preset.colors", "settings"]
+            const buttons = pages.map(id => findChild(rail, id + "NavButton"))
+            const update = findChild(rail, "updateNavButton")
+            mouseMove(harness, 450, 400)
+            waitForRendering(rail)
+            rail.altHeld = true
+            wait(Theme.tooltipDelay / 3)
+            verify(buttons.every(button => !button.labelExpanded))
+            rail.altHeld = false
+            wait(Theme.tooltipDelay)
+            verify(buttons.every(button => !button.labelExpanded))
+            rail.altHeld = true
+            tryVerify(() => buttons.every(button => button.labelExpanded))
+            const layer = buttons[0].shortcutLayer
+            verify(!!layer && layer.Window.window !== hostWindow)
+            verify(layer.width > rail.width && layer.width <= hostWindow.width)
+            const visibility = createTemporaryObject(signalSpyComponent, harness, {
+                target: layer.Window.window, signalName: "visibleChanged"
+            })
+            const projectionTip = findChild(buttons[3], "navItemHoverTip")
+            const layerChanges = createTemporaryObject(signalSpyComponent, harness, {
+                target: projectionTip, signalName: "hostLayerChanged"
+            })
+            verify(visibility.valid && layerChanges.valid)
+            verify(!update.visible && !update.labelExpanded)
+            keyClick(Qt.Key_8, Qt.AltModifier)
+            compare(rail.requests, 0)
+            for (let i = 0; i < pages.length; ++i) {
+                const tip = findChild(buttons[i], "navItemHoverTip")
+                compare(tip.text, buttons[i].label + " (Alt+" + (i + 1) + ")")
+                keyClick(Qt.Key_1 + i, Qt.AltModifier)
+                compare(rail.requests, i + 1)
+                compare(rail.activePage, pages[i])
+                verify(buttons[i].selected)
+                verify(buttons.every(button => button.labelExpanded && button.shortcutLayer === layer))
+            }
+            // A hide/show pair within one frame would evade a final visibility check.
+            compare(visibility.count, 0)
+            compare(layerChanges.count, 0)
+            for (const button of buttons) {
+                const tip = findChild(button, "navItemHoverTip")
+                compare(tip.hostLayer, layer)
+                compare(tip.controlBounds.y, tip.mapToItem(layer, 0, 0).y)
+                compare(tip.horizontalExtra, tip.desiredHorizontalExtra)
+                verify(button.labelExpanded)
+            }
+            rail.updateLabel = "有新版本可用"
+            tryCompare(update, "labelExpanded", true)
+            compare(update.shortcutLayer, layer)
+            compare(update.shortcutText, "Alt+8")
+            keyClick(Qt.Key_8, Qt.AltModifier)
+            compare(rail.requests, 8)
+            compare(rail.activePage, "update")
+            rail.shortcutsEnabled = false
+            verify(buttons.every(button => button.labelExpanded && button.shortcutLayer === layer))
+            verify(update.labelExpanded)
+            keyClick(Qt.Key_4, Qt.AltModifier)
+            compare(rail.requests, 8)
+            compare(visibility.count, 0)
+            compare(layerChanges.count, 0)
+            rail.altHeld = false
+            verify(buttons.every(button => !button.labelExpanded))
+            verify(!layer.Window.window.visible)
+            verify(!update.labelExpanded)
+            rail.shortcutsEnabled = true
+            rail.altHeld = true
+            keyClick(Qt.Key_4, Qt.AltModifier)
+            compare(rail.activePage, "preset.android.scrcpy")
+            verify(!layer.Window.window.visible)
+            tryCompare(layer.Window.window, "visible", true)
+            rail.altHeld = false
+        }
+
+        function test_primaryNavigationOpensFourFullWidthWorkspaces() {
+            tabbedViewsBackend.selectedTool = ({})
+            const view = createTemporaryObject(presetNavigationComponent, harness)
+            verify(view)
+            const rail = view.rail
+            const marker = findChild(rail, "primaryNavigationIndicator")
+            const custom = findChild(rail, "customNavButton")
+            const settings = findChild(rail, "settingsNavButton")
+            const buttons = rail.presetItems.map(item => findChild(rail, item.id + "NavButton"))
+            const workspaces = view.page.children
+            for (const name of ["recordingSurface", "projectionSurface", "videoSurface"])
+                compare(findChild(view, name).radius, Theme.radiusMedium, name)
+            verify(!findChild(view, "presetListPanel"))
+            verify(!findChild(view, "presetListDivider"))
+            verify(buttons.every(button => !!button))
+            tryCompare(marker, "currentItem", custom)
+            tryCompare(settings, "y", custom.y + 5 * custom.height)
+            for (let i = 0; i < buttons.length; ++i) {
+                const button = buttons[i]
+                compare(button.y, custom.y + (i + 1) * custom.height)
+                compare(button.width, custom.width)
+                compare(button.iconName, rail.presetItems[i].iconName)
+                compare(button.label, rail.presetItems[i].title)
+                mouseClick(button)
+                compare(tabbedViewsBackend.selectedTool.id, rail.presetItems[i].id)
+                compare(marker.currentItem, button)
+                verify(marker.transform[0].y < button.y + button.selectionInset)
+                tryCompare(marker.transform[0], "y", button.y + button.selectionInset)
+                verify(button.selectedForeground)
+                const active = workspaces.filter(child => child.visible)
+                compare(active.length, 1)
+                compare(active[0].mapToItem(view, 0, 0).x, rail.width)
+                compare(active[0].width, view.width - rail.width)
+                compare(findChild(view, "projectionPlaceholder").visible, i === 1)
+                compare(findChild(view, "videoSurface").visible, i === 2)
+                compare(findChild(view, "colorValueInput").visible, i === 3)
+            }
 
             const previousPreferences = Theme.motionPreferences
             try {
                 Theme.motionPreferences = testMotionPreferences
                 testMotionPreferences.reducedMotion = true
-                mouseClick(first, first.width / 2, first.height / 2)
-                compare(marker._visualRect, Qt.rect(first.x, first.y, first.width, first.height))
+                mouseClick(buttons[0])
+                compare(marker.transform[0].y, buttons[0].y + buttons[0].selectionInset)
             } finally {
                 testMotionPreferences.reducedMotion = false
                 Theme.motionPreferences = previousPreferences
@@ -2117,6 +2248,15 @@ Item {
             compare(motion.fadeOpacity, 1)
         }
 
+        function verifyConsoleCorners(consolePanel, collapsed) {
+            const header = findChild(consolePanel, "customConsoleHeader").parent
+            const divider = findChild(header, "customConsoleDivider")
+            const expectedRadius = collapsed ? consolePanel.radius : 0
+            compare(header.bottomLeftRadius, expectedRadius)
+            compare(header.bottomRightRadius, expectedRadius)
+            compare(divider.visible, !collapsed)
+        }
+
         function test_modernDefaultCard() {
             compare(LauncherStyle.style, "default")
             compare(LauncherStyle.floatingTipWidth, 40)
@@ -2183,8 +2323,10 @@ Item {
             const bottom = consolePanel.y + consolePanel.height
             findChild(panel, "customConsoleToggle").clicked()
             tryCompare(consolePanel, "height", 34)
+            verifyConsoleCorners(consolePanel, true)
             findChild(panel, "customConsoleToggle").clicked()
             tryCompare(panel, "consoleReveal", 1)
+            verifyConsoleCorners(consolePanel, false)
             compare(consolePanel.height, consolePanel.maximumSplitHeight)
             compare(consolePanel.y + consolePanel.height, bottom)
             const splitHeight = consolePanel.height
@@ -2321,9 +2463,12 @@ Item {
             click(findChild(panel, "customConsoleToggle"))
             compare(panel.consoleMaximized, false)
             compare(panel.consoleExpanded, false)
+            tryCompare(panel, "consoleReveal", 0)
+            tryCompare(panel, "consoleMaximizeProgress", 0)
+            verifyConsoleCorners(consolePanel, true)
             panel.consoleExpanded = true
             tryCompare(panel, "consoleReveal", 1)
-            tryCompare(panel, "consoleMaximizeProgress", 0)
+            verifyConsoleCorners(consolePanel, false)
             const handle = findChild(panel, "customConsoleResizeHandle")
             const hint = findChild(panel, "customConsoleDragHintPill")
             const hintText = findChild(panel, "customConsoleDragHintText")
@@ -2936,6 +3081,24 @@ Item {
             wait(120)
             compare(backend.stepCalls, count)
         }
+        function test_zoomedVideoKeepsRoundedCorners() {
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness,
+                                                    {controller: backend, actionsInTitleBar: true})
+            const surface = findChild(workspace, "videoSurface")
+            const picture = findChild(workspace, "videoPicture")
+            picture.source = "data:image/svg+xml," + encodeURIComponent(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="red"/></svg>')
+            tryCompare(picture, "status", Image.Ready)
+            surface.zoomFactor = 3
+            tryCompare(surface, "pictureAtCorners", true)
+            tryVerify(() => {
+                const shot = grabImage(surface)
+                return Qt.colorEqual(shot.pixel(0, 0), Theme.chromeBackground)
+                    && Qt.colorEqual(shot.pixel(60, 60), "red")
+            })
+            surface.fitPicture()
+            tryCompare(surface, "pictureAtCorners", false)
+        }
         function test_videoWorkspaceShortcuts() {
             const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
             verify(workspace)
@@ -3440,15 +3603,54 @@ Item {
                 controller: backend, toolId: "fixture-tool", width: 210
             })
             waitForRendering(selector)
+            const nameTip = findChild(selector, "deviceNameToolTip")
+            mouseMove(selector, 100, 12)
+            tryCompare(nameTip, "opened", true)
+            verify(nameTip.contentItem.Window.window !== harness.Window.window)
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", true)
+            tryCompare(nameTip, "visible", false)
             const popup = findChild(selector, "toolDevicePopup")
             tryCompare(popup, "width", 210)
-            compare(popup.x, Math.max(8, Math.min(selector.mapToItem(popup.parent, 0, 0).x, popup.parent.width - 218)))
+            tryCompare(popup, "opened", true)
+            verify(popup.contentItem.Window.window !== harness.Window.window)
+            compare(popup.surface.cornerRadius, Theme.radiusMedium)
+            verify(popup.surface.fillsPopupWindow)
+            // Only accelerated renderers draw the outer shadow. It must not
+            // leave a strip of partially opaque pixels along the window edge.
+            if (harness.GraphicsInfo.api !== GraphicsInfo.Software) {
+                const snapshot = grabImage(popup.surface)
+                const bottom = snapshot.height - 2
+                verify(snapshot.alpha(Math.floor(snapshot.width / 2), bottom) > 200)
+                compare(snapshot.alpha(1, bottom), 0)
+                compare(snapshot.alpha(snapshot.width - 2, bottom), 0)
+            }
+            function verifyMenuWidth() {
+                tryCompare(popup.contentItem.Window.window, "width", selector.width)
+                compare(popup.surface.width, selector.width)
+                compare(popup.contentItem.width, selector.width - popup.leftPadding - popup.rightPadding)
+                const x = selector.mapToItem(popup.parent, 0, 0).x
+                const anchor = Math.max(8, Math.min(x, popup.parent.width - selector.width - 8))
+                // The native window position is rounded at fractional display scales.
+                fuzzyCompare(popup.x, anchor, 1)
+            }
+            verifyMenuWidth()
+            // The status label gets shorter when the asynchronous scan finishes.
+            backend.androidDeviceRefreshing = true
+            verify(waitForPolish(popup.contentItem))
+            backend.androidDeviceRefreshing = false
+            verify(waitForPolish(popup.contentItem))
+            verifyMenuWidth()
+            popup.contentItem.showProcesses = true
+            verify(waitForPolish(popup.contentItem))
+            verifyMenuWidth()
             selector.width = 250
             tryCompare(popup, "width", 250)
+            verifyMenuWidth()
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", false)
+            // The next physical click follows the native popup's dismissal event.
+            tryCompare(popup, "dismissedThisEvent", false)
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", true)
             selector.closeDeviceMenu()

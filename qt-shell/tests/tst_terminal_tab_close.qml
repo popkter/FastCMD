@@ -138,6 +138,7 @@ Item {
         property int captionHovered: -1
         property int captionPressed: -1
         property rect titleBarActionsRect
+        property rect titleBarDeviceRect
         property QtObject chromeController: QtObject {
             signal systemMenuRequested(real x, real y, bool fromPointer)
         }
@@ -151,6 +152,35 @@ Item {
             hostWindow: titleHost
             terminalController: controller
             terminalTabsVisible: true
+        }
+    }
+
+    Component {
+        id: pickerNavigation
+        MainNavigationRail {
+            required property WindowTitleBar titleBar
+            height: harness.height
+            activePage: ""
+            presetItems: []
+            pickerOpen: !!titleBar?.devicePopupVisible
+            property int requests: 0
+            onPageRequested: pageId => {
+                titleBar.closeDevicePopups()
+                activePage = pageId
+                ++requests
+            }
+        }
+    }
+
+    Component {
+        id: projectionWorkspace
+        CommandWorkspace {
+            y: titleHost.titleBarHeight
+            width: harness.width
+            height: harness.height - y
+            scrcpySelected: true
+            parentWindow: harness.Window.window
+            parameterValues: ({})
         }
     }
 
@@ -687,6 +717,220 @@ Item {
                 tryCompare(loader, "visible", false)
             }
         }
+        function test_runningProjectionPickers_data() {
+            return [{ tag: "title", inTitle: true }, { tag: "workspace", inTitle: false }]
+        }
+        function test_runningProjectionPickers(data) {
+            harness.bar.visible = false
+            const backend = createTemporaryQmlObject(`import QtQml; QtObject {
+                signal stateChanged()
+                property bool running: true
+                property bool nativeVisible: false
+                property bool inputBlocked: false
+                property int hides: 0
+                property var selectedTool: ({ id: "preset.android.scrcpy", uses_android_device: true })
+                property var androidDevices: [{ serial: "first" }, { serial: "other" }]
+                property bool androidDeviceRefreshing: false
+                property int deviceRefreshes: 0
+                function refreshAndroidDevices() { ++deviceRefreshes }
+                property var selectedAndroidDevice: ({ serial: "first", available: true, label: "First" })
+                function updateScrcpyGeometry(x, y, w, h, visible, blocked) {
+                    if (nativeVisible && !visible) ++hides
+                    nativeVisible = visible
+                    inputBlocked = !!blocked
+                }
+                property QtObject scrcpyDisplays: QtObject {
+                    signal changed()
+                    signal projectionRestored()
+                    property string projectionState: "live"
+                    property bool deviceAvailable: true
+                    property string deviceSerial: "first"
+                    function selectAndroidDevice(serial) { deviceSerial = serial; return true }
+                    property string selectedId: "0"
+                    property var displays: [{ id: "0", label: "Main" }, { id: "2", label: "HDMI" }]
+                    property bool loading: false
+                    property string error: ""
+                    property int refreshes: 0
+                    function refresh() { ++refreshes }
+                    function selectDisplay(id) { selectedId = id; return true }
+                    function setEnabled(enabled) {}
+                }
+            }`, harness)
+            const title = createTemporaryObject(titleBarComponent, harness, {
+                terminalTabsVisible: false, presetActionsVisible: data.inTitle,
+                presetToolController: backend, androidBackend: backend
+            })
+            const workspace = createTemporaryObject(projectionWorkspace, harness, {
+                actionsInTitleBar: data.inTitle, controller: backend, androidController: backend,
+                projectionPickerVisible: Qt.binding(() => title.devicePopupVisible)
+            })
+            const host = data.inTitle ? title : workspace
+            const selector = findChild(host, data.inTitle ? "titleBarDeviceSelector" : "toolDeviceSelector")
+            verify(selector && selector.visible && selector.enabled)
+            function verifyPopupWindow(menu) {
+                verify(menu.contentItem.Window.window !== harness.Window.window)
+                // A native move event can arrive after the popup opens.
+                tryVerify(() => {
+                    const anchor = menu.parent.mapToGlobal(menu.x, menu.y)
+                    const surface = menu.surface.mapToGlobal(0, 0)
+                    return Math.abs(surface.x - anchor.x) <= 1 && Math.abs(surface.y - anchor.y) <= 1
+                })
+                compare(menu.height, menu.contentItem.implicitHeight + menu.topPadding + menu.bottomPadding)
+                compare(menu.surface.width, menu.width)
+                compare(menu.surface.height, menu.height)
+                compare(menu.contentItem.Window.window.width, menu.width)
+                compare(menu.contentItem.Window.window.height, menu.height)
+                verify(backend.nativeVisible && backend.inputBlocked)
+            }
+            tryCompare(backend, "nativeVisible", true)
+            const placeholder = findChild(workspace, "projectionPlaceholder")
+            verify(!placeholder.visible)
+            if (data.inTitle) {
+                const nameTip = findChild(selector, "deviceNameToolTip")
+                mouseMove(selector, 40, 12)
+                tryCompare(nameTip, "opened", true)
+                compare(nameTip.text, backend.selectedAndroidDevice.label)
+                verify(nameTip.contentItem.Window.window !== harness.Window.window)
+                verify(backend.nativeVisible && !backend.inputBlocked && !selector.popupVisible)
+                mouseMove(workspace, 10, 100)
+                tryCompare(nameTip, "visible", false)
+            }
+            // Native popup dismissal precedes delivery of the same press to
+            // the trigger. The release can arrive in a later event loop turn.
+            function dismissFromTrigger(menu, trigger) {
+                const point = trigger.mapToItem(menu.contentItem, trigger.width / 2, trigger.height / 2)
+                mousePress(menu.contentItem, point.x, point.y)
+                verify(!menu.visible)
+                mousePress(trigger)
+                wait(0)
+                mouseRelease(trigger)
+                verify(!menu.visible && !backend.inputBlocked && backend.nativeVisible)
+                mouseClick(trigger)
+                tryCompare(menu, "opened", true)
+            }
+            mouseClick(findChild(host, "displayListButton"))
+            const screens = findChild(host, "displaySelectorPopup")
+            tryCompare(screens, "opened", true)
+            verifyPopupWindow(screens)
+            compare(screens.width, 320)
+            mouseClick(findChild(screens.contentItem, "displayPopupRefresh"))
+            compare(backend.scrcpyDisplays.refreshes, 1)
+            verify(screens.opened && backend.nativeVisible && backend.inputBlocked)
+            dismissFromTrigger(screens, findChild(host, "displayListButton"))
+            // Deliver the outside press to the popup window, as the native mouse grab does.
+            function clickOutside(menu) {
+                const content = menu.contentItem
+                const outside = workspace.mapToItem(content, workspace.width - 50, workspace.height - 50)
+                verify(outside.x > content.width + menu.rightPadding
+                       || outside.y > content.height + menu.bottomPadding)
+                mouseClick(content, outside.x, outside.y)
+                tryCompare(menu, "visible", false)
+                wait(0)
+                verify(backend.nativeVisible && !backend.inputBlocked)
+            }
+            clickOutside(screens)
+            compare(backend.scrcpyDisplays.selectedId, "0")
+            const devices = findChild(selector, "toolDevicePopup")
+            mouseClick(selector)
+            tryCompare(devices, "opened", true)
+            verifyPopupWindow(devices)
+            compare(backend.deviceRefreshes, 1)
+            mouseClick(findChild(devices.contentItem, "devicePopupRefresh"))
+            compare(backend.deviceRefreshes, 2)
+            verify(devices.opened && backend.nativeVisible && backend.inputBlocked)
+            dismissFromTrigger(devices, selector)
+            clickOutside(devices)
+            compare(backend.scrcpyDisplays.deviceSerial, "first")
+            mouseClick(selector)
+            tryCompare(devices, "opened", true)
+            mouseClick(findChild(devices.contentItem, "androidDeviceChoicesList").itemAtIndex(1))
+            tryCompare(devices, "visible", false)
+            compare(backend.scrcpyDisplays.deviceSerial, "other")
+            verify(backend.nativeVisible && !backend.inputBlocked)
+            mouseClick(findChild(host, "displayListButton"))
+            tryCompare(screens, "opened", true)
+            mouseClick(findChild(screens.contentItem, "displayChoicesList").itemAtIndex(1))
+            tryCompare(screens, "visible", false)
+            compare(backend.scrcpyDisplays.selectedId, "2")
+            verify(backend.nativeVisible && !backend.inputBlocked)
+            let rail
+            if (data.inTitle) {
+                rail = createTemporaryObject(pickerNavigation, harness, {titleBar: title})
+                harness.Window.window.requestActivate()
+                tryCompare(harness.Window.window, "active", true)
+                selector.openDeviceMenu(true)
+                tryCompare(devices, "opened", true)
+                keyClick(Qt.Key_Down)
+                compare(devices.contentItem.keyboardIndex, 0)
+                rail.shortcutsEnabled = false
+                keyClick(Qt.Key_2, Qt.AltModifier)
+                compare(rail.requests, 0)
+                verify(devices.opened && backend.inputBlocked)
+                rail.shortcutsEnabled = true
+                keyClick(Qt.Key_2, Qt.AltModifier)
+                compare(rail.requests, 1)
+                compare(rail.activePage, "custom")
+                tryCompare(devices, "visible", false)
+                compare(backend.scrcpyDisplays.deviceSerial, "other")
+                verify(backend.nativeVisible && !backend.inputBlocked)
+                mouseClick(findChild(host, "displayListButton"))
+                tryCompare(screens, "opened", true)
+                keyClick(Qt.Key_1, Qt.AltModifier)
+                compare(rail.requests, 2)
+                compare(rail.activePage, "terminal")
+                tryCompare(screens, "visible", false)
+                compare(backend.scrcpyDisplays.selectedId, "2")
+                verify(backend.nativeVisible && !backend.inputBlocked)
+            }
+            compare(backend.hides, 0)
+            workspace.overlaysVisible = true
+            tryCompare(backend, "nativeVisible", false)
+            workspace.overlaysVisible = false
+            tryCompare(backend, "nativeVisible", true)
+            workspace.visible = false
+            verify(backend.nativeVisible)
+            workspace.visible = true
+            verify(backend.nativeVisible && !placeholder.visible)
+            verify(waitForRendering(workspace))
+            compare(backend.hides, 1)
+            workspace.visible = false
+            verify(backend.nativeVisible)
+            tryCompare(backend, "nativeVisible", false)
+            workspace.visible = true
+            verify(backend.nativeVisible && !placeholder.visible)
+            backend.scrcpyDisplays.projectionState = "switching"
+            verify(placeholder.visible)
+            backend.scrcpyDisplays.projectionState = "live"
+            verify(!placeholder.visible)
+            backend.running = false
+            verify(selector.enabled)
+            compare(selector.selectionController, backend)
+            mouseClick(findChild(host, "displayListButton"))
+            tryCompare(screens, "opened", true)
+            compare(screens.contentItem.Window.window, harness.Window.window)
+            if (data.inTitle) {
+                keyClick(Qt.Key_2, Qt.AltModifier)
+                compare(rail.requests, 3)
+                tryCompare(screens, "visible", false)
+            } else {
+                screens.close()
+            }
+            if (data.inTitle) {
+                const recording = createTemporaryQmlObject(`import QtQml; QtObject {
+                    property bool recording: true
+                    property bool exporting: false
+                    property string recordingOutputDirectory: "output"
+                }`, harness)
+                title.recordingController = recording
+                title.recordingSelected = true
+                verify(!selector.enabled)
+                recording.exporting = true
+                recording.recording = false
+                verify(!selector.enabled)
+                recording.exporting = false
+                verify(selector.enabled)
+            }
+        }
         function test_titleBarActionIconSizes() {
             const android = createTemporaryQmlObject(`import QtQml; QtObject {
                 signal stateChanged()
@@ -709,14 +953,32 @@ Item {
             titleBar.presetActionsVisible = true
             compare(findChild(titleBar, "titleBarStartPreset").glyphSize, 20)
             compare(findChild(titleBar, "displayListButton").glyphSize, 20)
-            for (const name of ["titleBarDeviceSelector", "titleBarPresetDeviceSelector"]) {
-                const picker = findChild(titleBar, name)
-                verify(picker)
-                compare(findChild(picker, "deviceSelectorStatusIcon").iconSize, 20)
-                compare(findChild(picker, "deviceSelectorChevron").iconSize, 20)
-                compare(findChild(picker, "deviceSelectorLabel").font.pixelSize, Theme.fontSupporting)
+            const picker = findChild(titleBar, "titleBarDeviceSelector")
+            compare(findChild(picker, "deviceSelectorStatusIcon").iconSize, 20)
+            compare(findChild(picker, "deviceSelectorChevron").iconSize, 20)
+            compare(findChild(picker, "deviceSelectorLabel").font.pixelSize, Theme.fontSupporting)
+            const scriptActions = findChild(titleBar, "titleBarScriptActions")
+            for (const width of [960, 1099, 1100, 1114, 1200]) {
+                titleHost.width = width
+                titleBar.recordingSelected = false
+                verify(waitForPolish(harness.Window.window))
+                const projectionRect = titleHost.titleBarDeviceRect
+                verify(projectionRect.x >= titleHost.titleBarActionsRect.x + titleHost.titleBarActionsRect.width)
+                verify(projectionRect.x + projectionRect.width <= width - 3 * titleHost.captionControlWidth)
+                titleBar.recordingSelected = true
+                verify(waitForPolish(harness.Window.window))
+                compare(titleHost.titleBarDeviceRect, projectionRect)
+                titleBar.presetActionsVisible = false
+                titleBar.scriptActionsVisible = true
+                verify(waitForPolish(harness.Window.window))
+                compare(titleHost.titleBarDeviceRect, projectionRect)
+                compare(picker.x, scriptActions.x + scriptActions.width + Theme.space12)
+                compare(picker.width, projectionRect.width)
+                titleBar.scriptActionsVisible = false
+                titleBar.presetActionsVisible = true
             }
             titleBar.presetActionsVisible = false
+            compare(titleHost.titleBarDeviceRect.width, 0)
             titleBar.videoActionsVisible = true
             for (const name of ["videoOpenButton", "videoPlaylistButton"]) {
                 const button = findChild(titleBar, name)

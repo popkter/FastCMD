@@ -27,6 +27,8 @@ pub struct VideoMetadata {
     pub height: u32,
     pub has_audio: bool,
     pub codec_name: String,
+    /// A fixed FFmpeg filter chosen here, never filter text supplied by the file.
+    pub preview_color_filter: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +95,28 @@ pub fn parse_ffprobe_metadata(json: &str) -> Result<VideoMetadata, InfraError> {
         height,
         has_audio: streams.iter().any(|stream| stream["codec_type"] == "audio"),
         codec_name: video["codec_name"].as_str().unwrap_or("unknown").into(),
+        preview_color_filter: preview_color_filter(video, &document["format"]["tags"]),
     })
+}
+
+fn preview_color_filter(video: &Value, tags: &Value) -> &'static str {
+    // swscale cannot negotiate YCgCo for either RGB frames or the scrub proxy.
+    if video["color_space"] != "ycgco" {
+        return "";
+    }
+    // Some Android AVC encoders signal YCgCo for BT.601 screen recordings.
+    // Limit the reinterpretation to the observed scrcpy metadata combination.
+    if video["codec_name"] == "h264"
+        && video["color_transfer"] == "smpte170m"
+        && matches!(video["color_primaries"].as_str(), None | Some("unknown"))
+        && tags["comment"]
+            .as_str()
+            .is_some_and(|comment| comment.starts_with("Recorded by scrcpy "))
+    {
+        return "setparams=colorspace=smpte170m";
+    }
+    // Preserve genuine YCgCo content by converting its samples before scale.
+    "zscale=matrixin=ycgco:matrix=bt709"
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -166,7 +189,8 @@ impl VideoEngine {
             "error",
             "-show_entries",
             concat!(
-                "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,r_frame_rate",
+                "format=duration:format_tags=comment:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,r_frame_rate",
+                ",color_space,color_transfer,color_primaries",
                 ":stream_disposition=attached_pic,timed_thumbnails:stream_tags=rotate:stream_side_data=rotation"
             ),
             "-of",
@@ -213,29 +237,26 @@ impl VideoEngine {
             video_path,
             timestamp_secs,
             max_height,
-            metadata.duration_secs,
-            metadata.fps,
+            &metadata,
             cancelled,
         )
         .await
     }
 
-    /// Extract using already-probed timing information during interactive playback.
+    /// Reuse the selected stream's timing and color handling during playback.
     pub async fn extract_frame_with_metadata(
         &self,
         video_path: &Path,
         timestamp_secs: f64,
         max_height: Option<u32>,
-        duration: f64,
-        fps: f64,
+        metadata: &VideoMetadata,
     ) -> Result<Vec<u8>, InfraError> {
         let (_cancel, cancelled) = watch::channel(false);
         self.extract_frame_with_metadata_cancelable(
             video_path,
             timestamp_secs,
             max_height,
-            duration,
-            fps,
+            metadata,
             &cancelled,
         )
         .await
@@ -246,10 +267,11 @@ impl VideoEngine {
         video_path: &Path,
         timestamp_secs: f64,
         max_height: Option<u32>,
-        duration: f64,
-        fps: f64,
+        metadata: &VideoMetadata,
         cancelled: &watch::Receiver<bool>,
     ) -> Result<Vec<u8>, InfraError> {
+        let duration = metadata.duration_secs;
+        let fps = metadata.fps;
         if !timestamp_secs.is_finite() || timestamp_secs < 0.0 || max_height == Some(0) {
             return Err(InfraError::Invalid(
                 "invalid frame timestamp or height".into(),
@@ -278,10 +300,17 @@ impl VideoEngine {
             }
         }
         let retry_distance = 0.05_f64.max(1.5 / fps.max(1.0));
-        match self
-            .extract_at(video_path, "-ss", timestamp, max_height, cancelled)
-            .await
-        {
+        let extract = |option, time| {
+            self.extract_at(
+                video_path,
+                option,
+                time,
+                max_height,
+                metadata.preview_color_filter,
+                cancelled,
+            )
+        };
+        match extract("-ss", timestamp).await {
             Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
             Err(error) if duration > 0.0 && timestamp + retry_distance < duration => {
                 return Err(error)
@@ -289,17 +318,12 @@ impl VideoEngine {
             _ => {}
         }
         let previous = (timestamp - retry_distance).max(0.0);
-        if let Ok(bytes) = self
-            .extract_at(video_path, "-ss", previous, max_height, cancelled)
-            .await
-        {
+        if let Ok(bytes) = extract("-ss", previous).await {
             if !bytes.is_empty() {
                 return Ok(bytes);
             }
         }
-        let bytes = self
-            .extract_at(video_path, "-sseof", -0.25, max_height, cancelled)
-            .await?;
+        let bytes = extract("-sseof", -0.25).await?;
         if bytes.is_empty() {
             return Err(InfraError::Invalid(format!(
                 "no video frame at {timestamp_secs}s"
@@ -314,6 +338,7 @@ impl VideoEngine {
         seek_option: &str,
         timestamp: f64,
         max_height: Option<u32>,
+        color_filter: &str,
         cancelled: &watch::Receiver<bool>,
     ) -> Result<Vec<u8>, InfraError> {
         let (mut cmd, _runtime) = self.ffmpeg()?;
@@ -323,6 +348,9 @@ impl VideoEngine {
             .arg(normalized_input(video_path)?)
             .args(["-map", "0:V:0", "-frames:v", "1"]);
         let mut filters = Vec::new();
+        if !color_filter.is_empty() {
+            filters.push(color_filter.to_owned());
+        }
         if let Some(height) = max_height {
             filters.push(format!("scale=-1:'min(ih,{height})'"));
         }
@@ -380,29 +408,26 @@ impl VideoEngine {
             video_path,
             timestamps,
             thumb_height,
-            metadata.duration_secs,
-            metadata.fps,
+            &metadata,
             cancelled,
         )
         .await
     }
 
-    /// Extract up to four frames concurrently using already-probed timing.
+    /// Extract up to four frames concurrently using already-probed metadata.
     pub async fn generate_filmstrip_with_metadata(
         &self,
         video_path: &Path,
         timestamps: &[f64],
         thumb_height: u32,
-        duration: f64,
-        fps: f64,
+        metadata: &VideoMetadata,
     ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
         let (_cancel, cancelled) = watch::channel(false);
         self.generate_filmstrip_with_metadata_cancelable(
             video_path,
             timestamps,
             thumb_height,
-            duration,
-            fps,
+            metadata,
             &cancelled,
         )
         .await
@@ -413,8 +438,7 @@ impl VideoEngine {
         video_path: &Path,
         timestamps: &[f64],
         thumb_height: u32,
-        duration: f64,
-        fps: f64,
+        metadata: &VideoMetadata,
         cancelled: &watch::Receiver<bool>,
     ) -> Result<Vec<(f64, Vec<u8>)>, InfraError> {
         if thumb_height == 0 {
@@ -432,8 +456,7 @@ impl VideoEngine {
                         video_path,
                         timestamp,
                         Some(thumb_height),
-                        duration,
-                        fps,
+                        metadata,
                         cancelled,
                     )
                     .await?;
@@ -495,12 +518,19 @@ impl VideoEngine {
         let parent = output
             .parent()
             .ok_or_else(|| InfraError::Invalid("missing proxy directory".into()))?;
+        let metadata = self.probe_metadata_cancelable(&video, cancelled).await?;
+        let scale = format!("scale=-2:'max(2,trunc(min(ih,{max_height})/2)*2)'");
+        let filters = if metadata.preview_color_filter.is_empty() {
+            scale
+        } else {
+            format!("{},{scale}", metadata.preview_color_filter)
+        };
         let temp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
         let (mut cmd, _runtime) = self.ffmpeg()?;
         cmd.args(["-abort_on", "empty_output", "-i"])
             .arg(video)
             .args(["-map", "0:V:0", "-vf"])
-            .arg(format!("scale=-2:'max(2,trunc(min(ih,{max_height})/2)*2)'"))
+            .arg(filters)
             .args([
                 "-c:v",
                 "libx264",
@@ -680,6 +710,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ycgco_frames_filmstrips_and_proxies() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let runtime = Arc::new(MediaRuntimeResolver::development(
+            fastcmd_domain::AppPaths::new(dir.path().join("data")),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+        ));
+        let Ok(resolved) = runtime.resolve() else {
+            return Ok(());
+        };
+        let engine = VideoEngine::new(
+            runtime,
+            BackgroundProcess::new(create_platform_integration().process_terminator()),
+        );
+        let (_cancel, cancelled) = watch::channel(false);
+        for comment in ["Recorded by scrcpy 4.0", "Other encoder"] {
+            let source = dir.path().join(format!("{comment}.mp4"));
+            let mut command = Command::new(&resolved.ffmpeg);
+            command.args([
+                "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=8:duration=1",
+                "-c:v", "libx264", "-bsf:v",
+                "h264_metadata=colour_primaries=2:transfer_characteristics=6:matrix_coefficients=8",
+                "-metadata", &format!("comment={comment}"),
+            ]).arg(&source);
+            engine
+                .run(&mut command, Duration::from_secs(30), &cancelled)
+                .await?;
+            let meta = engine.probe_metadata(&source).await?;
+            assert!(!meta.preview_color_filter.is_empty());
+            let png = engine
+                .extract_frame_with_metadata(&source, 0.0, None, &meta)
+                .await?;
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            let strip = engine
+                .generate_filmstrip(&source, &[0.0, 0.5, 1.0], 12)
+                .await?;
+            assert_eq!(strip.len(), 3);
+            let proxy = dir.path().join(format!("proxy-{comment}.mp4"));
+            engine.build_scrub_proxy(&source, &proxy, 24).await?;
+            let proxy_meta = engine.probe_metadata(&proxy).await?;
+            assert_eq!(proxy_meta.preview_color_filter, "");
+            assert_eq!(proxy_meta.height, 24);
+            assert!(!engine.extract_frame(&proxy, 0.0, None).await?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn extracts_frames_through_eof() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let runtime = Arc::new(MediaRuntimeResolver::development(
@@ -729,7 +806,7 @@ mod tests {
             }
         }
         let fallback = engine
-            .extract_at(&video, "-sseof", -0.25, None, &cancelled)
+            .extract_at(&video, "-sseof", -0.25, None, "", &cancelled)
             .await?;
         assert_eq!(fallback, last, "fallback returns the final frame");
         let timestamps = [3.0, 0.0, 1.5, 0.0, 2.0, 3.0];

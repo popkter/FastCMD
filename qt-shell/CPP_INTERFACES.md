@@ -27,12 +27,14 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
   - Constructor: `explicit AppController(RustBridge *bridge, AndroidController *androidController, ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);`
   - Public methods needed by `main.cpp` / `SystemTrayController` / `FloatingLauncherController`:
     - `void setMainWindow(QWindow *window);` supplies the native parent for the Windows projection area.
+    - `updateScrcpyGeometry(x, y, width, height, visible, inputBlocked)` keeps rendering beneath windowed projection pickers and temporarily blocks input to the child. Switching pages hides the child after the destination frame and reuses the session on return.
     - `parameterValuesFor(toolId)`, `selectedParameterValues()`, `updateParameterValue(id, value, immediate=false)`, `resetParameterValue(id)`, `resetParameterValues()`: shared working values; text edits flush after 300 ms and before navigation, execution, definition changes and shutdown.
     - `toolParameterValuesChanged(toolId)`: live updates for the selected tool and every open session. `ToolSessionController` exposes `parameterValues()` and the same update/reset invokables scoped to its tool, with `parameterValuesChanged()`.
     - `Q_INVOKABLE void navigate(const QString &section);`
     - `Q_INVOKABLE void selectTool(const QString &toolId);`
     - `Q_INVOKABLE void reloadTools();`
-    - `Q_INVOKABLE QVariantList presetMenuItems() const;` (list of `{id, title}`)
+    - `presetNavigationItems` exposes the enabled built-in tools in presentation order as `{id, toolId, title, iconName}`. The main navigation rail stays populated across section changes and script searches.
+    - `Q_INVOKABLE QVariantList presetMenuItems() const;` supplies the tray menu and excludes the embedded scrcpy view.
     - `Q_INVOKABLE QVariantList recentMenuItems() const;` (list of `{id, title}`)
     - `Q_INVOKABLE void setCardOpen(const QString &toolId, bool open);`
     - `ToolListModel *toolsModel() const;`
@@ -52,6 +54,8 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 - **`src/controllers/scrcpy_display_controller.h`** -> `class ScrcpyDisplayController : public QObject`
   - Constructor: `explicit ScrcpyDisplayController(RustBridge *bridge, AndroidController *androidController, QObject *parent = nullptr);`
   - Public methods: `Q_INVOKABLE void refreshDisplays();`, `int selectedDisplayId() const;`
+  - `selectAndroidDevice(serial)` handles an explicit choice in the projection picker. During projection it switches to the chosen device's remembered display, defaulting to display 0. Refreshing the list or choosing the active device leaves the stream running. Disconnecting a device never starts projection on a different device automatically.
+  - `projectionState` is empty while idle and otherwise reports `connecting`, `live`, `switching` or `restoring`. Only an embedded window confirms a working target. A failed switch can return to that target once if it remains available. Reselecting the active screen leaves the session untouched.
 - **`src/controllers/preset_controller.h`** -> `class PresetController : public QObject`
   - Constructor: `explicit PresetController(RustBridge *bridge, AndroidController *androidController, QObject *parent = nullptr);`
 - **`src/controllers/video_preview_controller.h`** -> `class VideoPreviewController : public QObject`
@@ -63,6 +67,7 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 ## 3. `src/platform/` & `floating_launcher_controller` & `main.cpp` (Owned by Codex Session 4)
 - **`src/platform/window_chrome.h`** -> `class WindowChromeController : public QObject`
   - Constructor: `explicit WindowChromeController(QWindow *window, QObject *parent = nullptr);`
+  - The read-only `altHeld` property tracks an Alt press from the main window or its popups until release, including across focus changes. Hiding the main window clears the state. The navigation rail waits for `Theme.tooltipDelay` before showing hints. Shortcuts remain immediate.
   - Exposes `Q_INVOKABLE void captionCommand(int index);`, `signal systemMenuRequested(qreal x, qreal y);`, sets `window->setProperty("chromeController", QVariant::fromValue<QObject*>(this))`.
 - **`src/platform/desktop_backdrop.h`** -> `class SystemBackdropController : public QObject`
   - Constructor: `explicit SystemBackdropController(QObject *parent = nullptr);`

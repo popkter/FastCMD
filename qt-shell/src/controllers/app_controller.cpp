@@ -1,6 +1,5 @@
 #include "app_controller.h"
 #include "android_controller.h"
-#include "scrcpy_display_controller.h"
 #include "../platform/scrcpy_window_host.h"
 #include "../rust_bridge.h"
 #include <QClipboard>
@@ -45,6 +44,9 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
     connect(scrcpyDisplayController, &ScrcpyDisplayController::projectionDeviceLost, this, [this] {
         if (runningFor(scrcpyToolId)) requestProjection({});
     });
+    connect(m_projection, &ScrcpyWindowHost::embedded, this, [this] {
+        if (!m_applyingProjection) m_scrcpy->projectionEmbedded();
+    });
     connect(m_projection, &ScrcpyWindowHost::embeddingFailed, this,
             [this](quint32 pid, const QString &title, const QString &message) {
         m_projectionError = message;
@@ -69,6 +71,10 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
         else if (type==QStringLiteral("launcher_state_changed")) refreshCards();
         else if (type==QStringLiteral("execution_state_changed")) {
             const bool active=p.value(QStringLiteral("running")).toBool();
+            // A switch emits an exit for the old process. Only the current session
+            // can tell us whether the replacement exited before its window appeared.
+            if (id == scrcpyToolId && !m_applyingProjection && refreshScrcpyWindowSession() != active)
+                return;
             if (active) m_running.insert(id); else m_running.remove(id);
             updateRunningIndicators();
             auto status=p.value(QStringLiteral("status")).toString();
@@ -79,10 +85,9 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
                 (p.value(QStringLiteral("exit_code")).toInt()==0?QStringLiteral("执行成功"):QStringLiteral("执行失败"));
             if (id == scrcpyToolId) {
                 if (active) {
-                    m_projectionError.clear();
-                    refreshScrcpyWindowSession();
+                    if (m_applyingProjection) refreshScrcpyWindowSession();
                 } else {
-                    m_projection->setSession(0, {});
+                    if (!m_applyingProjection) handleProjectionFailure();
                     if (!m_projectionError.isEmpty()) status = m_projectionError;
                 }
             }
@@ -281,10 +286,16 @@ void AppController::navigate(const QString &section) {
     emit sectionChanged(); emit sectionTitleChanged(); selectionChanged();
 }
 void AppController::selectTool(const QString &id) {
-    flushPendingParameterValues();
     if (!m_raw.contains(id)) return;
     const auto target=m_raw.value(id).value(QStringLiteral("section")).toString();
-    if (target!=m_section) navigate(target);
+    if (target != m_section) {
+        // Enter the requested workspace directly, without showing the last
+        // selection (which may have a live native projection) in between.
+        m_selections[target] = id;
+        navigate(target);
+        return;
+    }
+    flushPendingParameterValues();
     m_selected=id; m_selections[m_section]=id;
     m_model->setSelectedToolId(id); loadConsole(id); selectionChanged();
 }
@@ -302,10 +313,18 @@ bool AppController::isCustomScript(const QString &id) const {
     return t.value(QStringLiteral("section")).toString()==QStringLiteral("custom") &&
         t.value(QStringLiteral("executor")).toObject().value(QStringLiteral("kind")).toString()!=QStringLiteral("internal");
 }
-QVariantList AppController::presetMenuItems() const {
+QVariantList AppController::presetNavigationItems() const {
     QVariantList result;
-    for (const auto &v:m_tools) if (v.toMap().value(QStringLiteral("section")).toString()==QStringLiteral("preset") &&
-        idOf(v)!=QStringLiteral("preset.android.scrcpy")) result.append(menuItem(v.toMap()));
+    for (const auto &v : m_tools) {
+        const auto tool = v.toMap();
+        if (tool.value(QStringLiteral("section")).toString() == QStringLiteral("preset"))
+            result.append(menuItem(tool));
+    }
+    return result;
+}
+QVariantList AppController::presetMenuItems() const {
+    auto result = presetNavigationItems();
+    result.removeIf([](const QVariant &item) { return idOf(item) == scrcpyToolId; });
     return result;
 }
 QVariantList AppController::recentMenuItems() const {
@@ -386,7 +405,7 @@ bool AppController::runTool(const QString &id,const QVariantMap &values) {
     flushPendingParameterValues(id);
     if (!m_raw.contains(id)) return false;
     if (id == scrcpyToolId) {
-        auto *displays = static_cast<ScrcpyDisplayController *>(m_scrcpy);
+        auto *displays = m_scrcpy;
         if (!displays || !displays->deviceAvailable()) {
             setToolStatus(id, QStringLiteral("等待 Android 设备"));
             return false;
@@ -434,7 +453,10 @@ void AppController::updateRunningIndicators() {
     if (m_applyingProjection) running.insert(scrcpyToolId);
     m_model->setRunningToolIds(running);
 }
-void AppController::requestProjection(ProjectionRequest request) {
+void AppController::requestProjection(ProjectionRequest request, bool restoring) {
+    m_projectionError.clear();
+    if (request.serial.isEmpty()) m_scrcpy->projectionStopped();
+    else if (!restoring) m_scrcpy->beginProjection();
     if (m_applyingProjection) {
         // While scrcpy exits, keep the last selection or explicit stop.
         m_queuedProjection = request;
@@ -445,12 +467,20 @@ void AppController::requestProjection(ProjectionRequest request) {
     if (m_selected == scrcpyToolId) emit runningChanged();
     dispatchProjection(request);
 }
+void AppController::handleProjectionFailure() {
+    if (m_scrcpy->restorePreviousSelection()) {
+        // Rust reuses the existing process if validation failed before it was stopped.
+        requestProjection({m_scrcpy->deviceSerial(), m_scrcpy->selectedDisplayId()}, true);
+    } else {
+        m_scrcpy->projectionStopped();
+    }
+}
 void AppController::dispatchProjection(ProjectionRequest request) {
     const bool stop = request.serial.isEmpty();
     const auto method = stop ? QStringLiteral("stop_tool") : QStringLiteral("project_scrcpy_display");
     const auto args = stop ? toolArg(scrcpyToolId) : QJsonObject{
         {QStringLiteral("serial"), request.serial}, {QStringLiteral("display_id"), request.displayId}};
-    m_bridge->invokeAsync(method, args, this, [this](const RustResult &result) {
+    m_bridge->invokeAsync(method, args, this, [this, stop](const RustResult &result) {
         if (m_queuedProjection) {
             auto next = *m_queuedProjection;
             m_queuedProjection.reset();
@@ -463,7 +493,11 @@ void AppController::dispatchProjection(ProjectionRequest request) {
             setToolStatus(scrcpyToolId, result.errorMessage);
             appendToolConsoleMessage(scrcpyToolId, result.errorMessage + QLatin1Char('\n'));
         }
-        refreshScrcpyWindowSession();
+        const bool active = refreshScrcpyWindowSession();
+        if (active) m_running.insert(scrcpyToolId);
+        else m_running.remove(scrcpyToolId);
+        if (!stop && (!result.ok || !active)) handleProjectionFailure();
+        else if (active && m_projection->isEmbedded()) m_scrcpy->projectionEmbedded();
         updateRunningIndicators();
         if (m_selected == scrcpyToolId) emit runningChanged();
     });
@@ -548,18 +582,19 @@ bool AppController::copyTextToClipboard(const QString &text) const {
 void AppController::setMainWindow(QWindow *window) {
     m_projection->setHostWindow(window);
 }
-void AppController::refreshScrcpyWindowSession() {
+bool AppController::refreshScrcpyWindowSession() {
     const auto result = m_bridge->invoke(QStringLiteral("scrcpy_window_session"));
     if (!result.ok) {
         setToolStatus(scrcpyToolId, result.errorMessage);
-        return;
+        return m_running.contains(scrcpyToolId);
     }
     const auto session = result.object();
     m_projection->setSession(static_cast<quint32>(session.value(QStringLiteral("pid")).toInteger()),
                              session.value(QStringLiteral("title")).toString());
+    return !session.isEmpty();
 }
-void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bool visible) {
-    m_projection->setGeometry(QRect(x, y, width, height), visible);
+void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bool visible, bool inputBlocked) {
+    m_projection->setGeometry(QRect(x, y, width, height), visible, inputBlocked);
 }
 bool AppController::saveCommand(QJsonObject tool,const QString &title,const QString &description,
     const QString &kind,const QString &command,const QString &icon,const QString &mode,bool create) {

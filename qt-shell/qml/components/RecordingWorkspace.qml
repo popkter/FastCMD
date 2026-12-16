@@ -47,9 +47,10 @@ ColumnLayout {
 
     Item { Layout.fillHeight: true }
     Rectangle {
+        objectName: "recordingSurface"
         Layout.fillWidth: true
         Layout.preferredHeight: 190
-        radius: Theme.radiusLarge
+        radius: Theme.radiusMedium
         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
         GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; z: -0.5 }
 

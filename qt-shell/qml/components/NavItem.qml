@@ -11,6 +11,7 @@ Item {
     required property string label
     required property string iconName
     property string shortcutText: ""
+    property Item shortcutLayer: null
     property bool selected: false
     property bool compact: false
     property bool dense: false
@@ -27,6 +28,12 @@ Item {
     readonly property bool labelExpanded: compact && navTip.opened
     signal clicked()
 
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Accessible.description: shortcutText
+    Accessible.selected: selected
+    Accessible.onPressAction: root.clicked()
+
     implicitHeight: compact ? Theme.navigationItemHeight : (dense ? Theme.controlHeightLarge : 52)
 
     PressFeedback {
@@ -40,6 +47,8 @@ Item {
         anchors.fill: parent
         anchors.margins: root.selectionInset
         hovered: root.hovered
+        forceOpen: !!root.shortcutLayer && root.shortcutText.length > 0
+        overlayTarget: root.shortcutLayer
         available: root.compact
         activationSource: mouseArea
         controlScale: pressFeedback.scale

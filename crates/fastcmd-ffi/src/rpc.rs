@@ -400,6 +400,7 @@ pub(super) async fn dispatch(
                 "height": metadata.height,
                 "has_audio": metadata.has_audio,
                 "codec_name": metadata.codec_name,
+                "preview_color_filter": metadata.preview_color_filter,
             }))
         }
         "video_seek" => value(c.video_preview.seek(a.take("seconds")?)?),

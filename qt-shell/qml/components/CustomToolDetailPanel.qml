@@ -775,9 +775,11 @@ Rectangle {
             anchors.right: parent.right
             anchors.top: parent.top
             height: consolePanel.effectiveConsoleHeaderHeight
-            radius: root.splitConsole && !root.cardMode ? Theme.radiusMedium : Theme.radiusSmall
-            bottomLeftRadius: root.splitConsole ? 0 : radius
-            bottomRightRadius: root.splitConsole ? 0 : radius
+            // Follow the panel edge through both collapse and restore animations.
+            readonly property real outputHeight: Math.max(0, consolePanel.height - height)
+            radius: consolePanel.radius
+            bottomLeftRadius: root.splitConsole ? Math.max(0, radius - outputHeight) : radius
+            bottomRightRadius: bottomLeftRadius
             color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleHeaderBackground
             GlassSurface {
                 anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
@@ -973,7 +975,8 @@ Rectangle {
                 }
             }
             Rectangle {
-                visible: root.splitConsole
+                objectName: "customConsoleDivider"
+                visible: root.splitConsole && consoleHeader.outputHeight > 0 && consoleHeader.bottomLeftRadius === 0
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1

@@ -67,15 +67,14 @@ impl FilmstripService {
         path: &Path,
         times: &[f64],
         height: u32,
-        duration: Option<f64>,
-        fps: f64,
+        metadata: Option<&VideoMetadata>,
         cancelled: &watch::Receiver<bool>,
     ) -> AppResult<Vec<(f64, Vec<u8>)>> {
-        if let Some(duration) = duration {
+        if let Some(metadata) = metadata {
             Ok(self
                 .engine
                 .generate_filmstrip_with_metadata_cancelable(
-                    path, times, height, duration, fps, cancelled,
+                    path, times, height, metadata, cancelled,
                 )
                 .await?)
         } else {
@@ -89,13 +88,27 @@ impl FilmstripService {
 struct State {
     store: PlaylistStore,
     playback: PlaybackState,
+    metadata: Option<VideoMetadata>,
     scrub: ScrubCoordinator,
     revision: u64,
 }
 impl State {
+    fn frame_source(&self) -> AppResult<(PathBuf, Option<VideoMetadata>)> {
+        let mut metadata = self.metadata.clone();
+        if let Some(proxy) = self.scrub.proxy.as_ref().filter(|p| p.is_file()) {
+            // The proxy already had the source color conversion applied.
+            if let Some(m) = &mut metadata {
+                m.preview_color_filter = "";
+            }
+            return Ok((proxy.clone(), metadata));
+        }
+        Ok((self.store.selected()?.to_owned(), metadata))
+    }
+
     fn sync_selection(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.scrub.reset();
+        self.metadata = None;
         self.playback.playing = false;
         self.playback.duration = None;
         self.playback.fps = 30.0;
@@ -156,6 +169,7 @@ impl VideoPreviewService {
         let mut state = State {
             store: PlaylistStore::load(paths)?,
             playback: Default::default(),
+            metadata: None,
             scrub: ScrubCoordinator {
                 decode: Default::default(),
                 encode: Default::default(),
@@ -372,6 +386,7 @@ impl VideoPreviewService {
                 check_revision(rev, s.revision)?;
                 s.playback.duration = Some(m.duration_secs);
                 s.playback.fps = m.fps;
+                s.metadata = Some(m.clone());
                 if s.playback.position > m.duration_secs {
                     s.seek(m.duration_secs)?;
                 }
@@ -382,7 +397,7 @@ impl VideoPreviewService {
         .await
     }
     pub async fn scrub(&self, position: f64) -> AppResult<String> {
-        let (worker, rev, seq, time, height, duration, fps) = {
+        let (worker, rev, seq, time, height) = {
             let mut s = self.state.lock();
             if *self.shutdown.borrow() {
                 return Err(AppError::Closed);
@@ -394,27 +409,21 @@ impl VideoPreviewService {
                 s.scrub.sequence,
                 s.playback.position,
                 s.playback.resolution,
-                s.playback.duration,
-                s.playback.fps,
             )
         };
         self.work(rev, |cancelled| async move {
             // Coalesce queued pointer movements before spawning another decoder.
             let _worker = worker.lock().await;
-            let path = {
+            let (path, metadata) = {
                 let s = self.state.lock();
                 check_revision(rev, s.revision)?;
                 check_revision(seq, s.scrub.sequence)?;
-                s.scrub
-                    .proxy
-                    .as_deref()
-                    .unwrap_or(s.store.selected()?)
-                    .to_owned()
+                s.frame_source()?
             };
-            let bytes = if let Some(duration) = duration {
+            let bytes = if let Some(metadata) = metadata {
                 self.engine
                     .extract_frame_with_metadata_cancelable(
-                        &path, time, height, duration, fps, &cancelled,
+                        &path, time, height, &metadata, &cancelled,
                     )
                     .await?
             } else {
@@ -449,25 +458,17 @@ impl VideoPreviewService {
         self.cache.get(id)
     }
     pub async fn filmstrip(&self, times: &[f64], height: u32) -> AppResult<Vec<(f64, Vec<u8>)>> {
-        let (rev, path) = self.selection()?;
+        let (rev, _) = self.selection()?;
         self.work(rev, |cancelled| async move {
             let _worker = self.filmstrip.worker.lock().await;
-            let (path, duration, fps) = {
+            let (path, metadata) = {
                 let s = self.state.lock();
                 check_revision(rev, s.revision)?;
-                (
-                    s.scrub
-                        .proxy
-                        .clone()
-                        .filter(|p| p.is_file())
-                        .unwrap_or(path),
-                    s.playback.duration,
-                    s.playback.fps,
-                )
+                s.frame_source()?
             };
             let strip = self
                 .filmstrip
-                .generate(&path, times, height, duration, fps, &cancelled)
+                .generate(&path, times, height, metadata.as_ref(), &cancelled)
                 .await?;
             check_revision(rev, self.state.lock().revision)?;
             Ok(strip)

@@ -87,15 +87,28 @@ int main(int argc, char **argv) {
         return failure("Fixture window did not appear");
 
     ScrcpyWindowHost projection;
+    const auto fixturePid = static_cast<quint32>(fixture.processId());
+    int embeddedCount = 0;
+    quint32 embeddedPid = 0;
+    QString embeddedTitle;
+    QObject::connect(&projection, &ScrcpyWindowHost::embedded,
+                     [&](quint32 pid, const QString &name) {
+                         ++embeddedCount;
+                         embeddedPid = pid;
+                         embeddedTitle = name;
+                     });
     projection.setHostWindow(&host);
-    projection.setGeometry(QRect(20, 30, 200, 160), true);
+    const QRect initialArea(20, 30, 200, 160);
+    projection.setGeometry(initialArea, true);
     projection.setSession(GetCurrentProcessId(), title);
-    if (waitFor([&] { return GetParent(child) == parent; }, 300))
+    if (waitFor([&] { return GetParent(child) == parent; }, 300) || embeddedCount != 0)
         return failure("Attached to a window owned by another PID");
-    projection.setSession(static_cast<quint32>(fixture.processId()), title);
+    projection.setSession(fixturePid, title);
     projection.observeOutput(QStringLiteral("INFO: Texture: 1000x1000"));
     if (!waitFor([&] { return GetParent(child) == parent && IsWindowVisible(child); }))
         return failure("Projection did not appear inside the workbench");
+    if (embeddedCount != 1 || embeddedPid != fixturePid || embeddedTitle != title)
+        return failure("Embedding did not identify the active projection session");
     if (!(GetWindowLongPtrW(parent, GWL_STYLE) & WS_CLIPCHILDREN))
         return failure("Projection host did not clip native child windows");
     const LONG_PTR childStyle = GetWindowLongPtrW(child, GWL_STYLE);
@@ -106,6 +119,33 @@ int main(int argc, char **argv) {
     const QRect centered(scaled(20) + (scaled(200) - side) / 2, scaled(30), side, side);
     if (!waitFor([&] { return childGeometry(parent, child) == centered; }))
         return failure("Projection was not centered at the expected native pixel size");
+
+    const POINT center{centered.center().x(), centered.center().y()};
+    const auto hitChild = [&] {
+        return ChildWindowFromPointEx(parent, center, CWP_SKIPDISABLED | CWP_SKIPINVISIBLE);
+    };
+    if (hitChild() != child)
+        return failure("Projection did not initially receive input");
+    projection.setGeometry(initialArea, true, true);
+    if (!IsWindowVisible(child) || childGeometry(parent, child) != centered
+        || IsWindowEnabled(child) || !IsWindowEnabled(parent) || hitChild() == child)
+        return failure("Picker did not block only the projection input while retaining the video");
+    projection.setHostWindow(nullptr);
+    if (IsWindowVisible(child) || !IsWindowEnabled(child))
+        return failure("Removing the host did not release the projection input block");
+    projection.setHostWindow(&host);
+    if (!IsWindowVisible(child) || IsWindowEnabled(child))
+        return failure("Reattaching the host lost the active input block");
+    projection.setGeometry(initialArea, true);
+    if (!IsWindowEnabled(child) || hitChild() != child)
+        return failure("Closing the picker did not restore projection input");
+
+    EnableWindow(child, FALSE);
+    projection.setGeometry(initialArea, true, true);
+    projection.setGeometry(initialArea, true);
+    if (IsWindowEnabled(child))
+        return failure("Closing a picker enabled a previously disabled projection");
+    EnableWindow(child, TRUE);
 
     projection.setGeometry({}, false);
     if (!waitFor([&] { return !IsWindowVisible(child); })) return failure("Projection stayed visible");
@@ -120,6 +160,7 @@ int main(int argc, char **argv) {
     host.show();
     if (!waitFor([&] { return IsWindowVisible(child); })) return failure("Host restore left projection hidden");
 
+    projection.setGeometry(QRect(10, 10, 80, 80), true, true);
     if (!PostMessageW(child, replaceWindow, 0, 0)) return failure("Could not request a replacement window");
     HWND replacement = nullptr;
     if (!waitFor([&] {
@@ -128,8 +169,20 @@ int main(int argc, char **argv) {
                    && childGeometry(parent, replacement) == resized;
         }))
         return failure("Replacement projection window was not attached");
+    if (IsWindowEnabled(replacement))
+        return failure("Replacement window did not inherit the active input block");
+    projection.setSession(fixturePid, title);
+    if (embeddedCount != 1)
+        return failure("A session reported embedding again after a resize or window replacement");
     projection.setSession(0, {});
-    if (!waitFor([&] { return !IsWindowVisible(replacement); }))
-        return failure("Clearing the projection session left the child visible");
+    if (IsWindowVisible(replacement) || !IsWindowEnabled(replacement))
+        return failure("Clearing the projection session did not hide and release the child");
+
+    if (!PostMessageW(replacement, replaceWindow, 0, 0))
+        return failure("Could not create a fixture for a new session");
+    projection.setGeometry(initialArea, true);
+    projection.setSession(fixturePid, title);
+    if (!waitFor([&] { return embeddedCount == 2; }))
+        return failure("A new projection session did not report successful embedding");
     return 0;
 }

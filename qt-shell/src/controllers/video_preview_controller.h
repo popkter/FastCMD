@@ -183,7 +183,7 @@ private:
     std::unique_ptr<VideoSeekDecoder> m_seekDecoder;
     std::unique_ptr<ScrubCache> m_cache;
     std::unique_ptr<ScrubCacheWarmer> m_warmer;
-    QString m_ffmpeg, m_proxyPath;
+    QString m_ffmpeg, m_proxyPath, m_previewColorFilter;
     QTimer m_timer, m_proxyTimer, m_refineTimer, m_positionTimer, m_warmTimer;
     QElapsedTimer m_clock, m_streamStartup;
     QQueue<QPair<QString, QJsonObject>> m_persistence;

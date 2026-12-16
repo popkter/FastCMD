@@ -1,5 +1,6 @@
 #pragma once
 #include "tool_list_model.h"
+#include "scrcpy_display_controller.h"
 #include <QHash>
 #include <QJsonObject>
 #include <QPointer>
@@ -10,7 +11,6 @@
 
 class RustBridge;
 class AndroidController;
-class ScrcpyDisplayController;
 class ScrcpyWindowHost;
 class QWindow;
 class QTimer;
@@ -18,6 +18,7 @@ class QTimer;
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(ToolListModel* toolsModel READ toolsModel CONSTANT)
+    Q_PROPERTY(QVariantList presetNavigationItems READ presetNavigationItems NOTIFY toolsChanged)
     Q_PROPERTY(bool toolsReady READ toolsReady CONSTANT)
     Q_PROPERTY(QString section READ section NOTIFY sectionChanged)
     Q_PROPERTY(QString sectionTitle READ sectionTitle NOTIFY sectionTitleChanged)
@@ -41,6 +42,7 @@ public:
         ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);
     ~AppController() override;
     ToolListModel *toolsModel() const { return m_model; }
+    QVariantList presetNavigationItems() const;
     bool toolsReady() const { return m_ready; }
     QString section() const { return m_section; }
     QString sectionTitle() const;
@@ -90,7 +92,7 @@ public:
     Q_INVOKABLE void clearConsole() { if (!m_selected.isEmpty()) clearToolConsole(m_selected); }
     Q_INVOKABLE bool copyTextToClipboard(const QString &text) const;
     Q_INVOKABLE void appendConsoleMessage(const QString &text);
-    Q_INVOKABLE void updateScrcpyGeometry(int x, int y, int width, int height, bool visible);
+    Q_INVOKABLE void updateScrcpyGeometry(int x, int y, int width, int height, bool visible, bool inputBlocked = false);
     Q_INVOKABLE bool saveSelected(const QString &title, const QString &description, const QString &kind,
         const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
     Q_INVOKABLE bool createCommand(const QString &title, const QString &description, const QString &kind,
@@ -171,17 +173,18 @@ private:
     QVariantMap finishImport(const QString &text, const QString &replaceId = {});
     void refreshMetadata();
     void refreshCards();
-    void refreshScrcpyWindowSession();
+    bool refreshScrcpyWindowSession();
+    void handleProjectionFailure();
     struct ProjectionRequest {
         QString serial;  // Empty for an explicit stop.
         int displayId = 0;
     };
-    void requestProjection(ProjectionRequest request);
+    void requestProjection(ProjectionRequest request, bool restoring = false);
     void dispatchProjection(ProjectionRequest request);
     void updateRunningIndicators();
     RustBridge *m_bridge;
     QObject *m_android;
-    QObject *m_scrcpy;
+    ScrcpyDisplayController *m_scrcpy;
     ScrcpyWindowHost *m_projection;
     QString m_projectionError;
     ToolListModel *m_model;
@@ -232,7 +235,9 @@ public:
     Q_INVOKABLE QString localPathFromUrl(const QString &url) const { return m_backend->localPathFromUrl(url); }
     Q_INVOKABLE QString chooseParameterFile(const QString &path) const { return m_backend->chooseParameterFile(path); }
     Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const { return m_backend->chooseParameterDirectory(path); }
-    Q_INVOKABLE void updateScrcpyGeometry(int x,int y,int w,int h,bool visible) { m_backend->updateScrcpyGeometry(x,y,w,h,visible); }
+    Q_INVOKABLE void updateScrcpyGeometry(int x,int y,int w,int h,bool visible,bool inputBlocked = false) {
+        m_backend->updateScrcpyGeometry(x,y,w,h,visible,inputBlocked);
+    }
     Q_INVOKABLE void attachWindow(QObject *window);
     Q_INVOKABLE void placeWindow(const QString &layout = QStringLiteral("standard"));
     Q_INVOKABLE QVariantMap prepareCardFlight(const QRectF &source, bool preserve = false,

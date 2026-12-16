@@ -11,3 +11,5 @@ mod windows;
 pub use error::PlatformError;
 pub use geometry::*;
 pub use traits::*;
+#[cfg(target_os = "windows")]
+pub use windows::prepare_interruptible_command;

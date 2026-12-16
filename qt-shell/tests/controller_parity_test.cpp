@@ -10,6 +10,7 @@
 #include "controllers/update_controller.h"
 #include "controllers/video_preview_controller.h"
 #include "platform/single_instance.h"
+#include "platform/window_chrome.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -19,6 +20,7 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
+#include <QKeyEvent>
 #include <QProcess>
 #include <QQuickImageProvider>
 #include <QRegularExpression>
@@ -34,6 +36,16 @@
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
+
+struct AndroidControllerTestAccess {
+    static void discover(AndroidController &controller, const QStringList &serials) {
+        controller.m_devices.clear();
+        for (const auto &serial : serials)
+            controller.m_devices.append(QVariantMap{{"serial", serial}, {"available", true}});
+        controller.reconcileSelection();
+        emit controller.stateChanged();
+    }
+};
 
 struct UpdateControllerTestAccess {
     static void finishCheck(UpdateController &controller, const RustResult &result, bool manual = true) {
@@ -481,6 +493,84 @@ void rememberedParameters() {
     }
     fresh.shutdown();
 }
+void primaryNavigation() {
+    QWindow window;
+    WindowChromeController chrome(&window);
+    const auto alt = [&](QEvent::Type type, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
+                         bool repeat = false) {
+        QKeyEvent event(type, Qt::Key_Alt, modifiers, {}, repeat);
+        QCoreApplication::sendEvent(&window, &event);
+    };
+    alt(QEvent::KeyPress);
+    CHECK(chrome.altHeld());
+    alt(QEvent::KeyRelease, Qt::AltModifier, true);
+    CHECK(chrome.altHeld());
+    alt(QEvent::KeyRelease, Qt::AltModifier);
+    CHECK(!chrome.altHeld());
+    alt(QEvent::KeyPress, Qt::ControlModifier);
+    CHECK(!chrome.altHeld());
+    QWindow popup;
+    popup.setTransientParent(&window);
+    alt(QEvent::KeyPress);
+    QEvent deactivate(QEvent::WindowDeactivate);
+    QCoreApplication::sendEvent(&window, &deactivate);
+    QFocusEvent focusOut(QEvent::FocusOut);
+    QCoreApplication::sendEvent(&window, &focusOut);
+    CHECK(chrome.altHeld());
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Alt, Qt::AltModifier);
+    QCoreApplication::sendEvent(&popup, &release);
+    CHECK(!chrome.altHeld());
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_Alt, Qt::NoModifier);
+    QWindow unrelated;
+    QCoreApplication::sendEvent(&unrelated, &press);
+    CHECK(!chrome.altHeld());
+    QCoreApplication::sendEvent(&popup, &press);
+    CHECK(chrome.altHeld());
+    alt(QEvent::KeyRelease, Qt::AltModifier);
+    CHECK(!chrome.altHeld());
+    alt(QEvent::KeyPress);
+    QHideEvent hide;
+    QCoreApplication::sendEvent(&window, &hide);
+    CHECK(!chrome.altHeld());
+
+    Workspace w;
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    app.navigate("custom");
+    app.setToolSearchQuery("no_such_parity_tool");
+    CHECK(app.toolsModel()->count() == 0);
+
+    const auto items = app.presetNavigationItems();
+    QStringList ids;
+    for (const auto &item : items) {
+        const auto entry = item.toMap();
+        ids << idOf(entry);
+        CHECK(!entry.value("title").toString().isEmpty());
+        CHECK(!entry.value("iconName").toString().isEmpty());
+    }
+    const QStringList expected{"preset.android.recording", "preset.android.scrcpy",
+                               "preset.video_preview", "preset.colors"};
+    CHECK(ids == expected);
+    for (const auto &item : app.presetMenuItems())
+        CHECK(idOf(item.toMap()) != "preset.android.scrcpy");
+
+    QStringList selections;
+    QObject::connect(&app, &AppController::selectedToolChanged, &app,
+                     [&] { selections << selectedId(app); });
+    for (const auto &id : ids) {
+        selections.clear();
+        app.selectTool(id);
+        CHECK(app.section() == "preset");
+        CHECK(selections == QStringList{id});
+        CHECK(app.presetNavigationItems() == items);
+        app.navigate("custom");
+        CHECK(app.toolsModel()->count() == 0);
+    }
+    app.navigate("preset");
+    CHECK(selectedId(app) == ids.last());
+}
 void scripts() {
     Workspace w;
     AndroidController appAndroid(&w.bridge);
@@ -643,6 +733,79 @@ void androidDeviceStartup() {
     CHECK(android.selectedAndroidDevice().value("issueCount").toInt() == 0);
     CHECK(w.call("get_config").toObject()["android"].toObject()["selected_device"].toString() == "previously-connected");
     android.stopAutoRefresh();
+
+    AndroidControllerTestAccess::discover(android, {"first", "other"});
+    android.selectAndroidDevice("first");
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    CHECK(displays.selectDisplay("7"));
+    int switches = 0, losses = 0, requestedDisplay = -1;
+    QObject::connect(&displays, &ScrcpyDisplayController::projectionDeviceLost, [&] { ++losses; });
+    QObject::connect(&displays, &ScrcpyDisplayController::displayRequested,
+        [&](const QString &serial, int displayId) {
+            CHECK(serial == android.selectedSerial());
+            requestedDisplay = displayId;
+            ++switches;
+        });
+    AndroidControllerTestAccess::discover(android, {"first", "other"});
+    CHECK(switches == 0 && losses == 0);
+    displays.beginProjection();
+    displays.projectionEmbedded();
+    CHECK(displays.selectDisplay("007") && switches == 0);
+    int restored = 0;
+    QObject::connect(&displays, &ScrcpyDisplayController::projectionRestored, [&] { ++restored; });
+    CHECK(displays.selectDisplay("2") && displays.selectedDisplayId() == 2 && requestedDisplay == 2);
+    displays.beginProjection();
+    CHECK(displays.restorePreviousSelection());
+    CHECK(!displays.restorePreviousSelection());
+    CHECK(displays.deviceSerial() == "first" && displays.selectedDisplayId() == 7);
+    CHECK(switches == 1 && losses == 0 && restored == 0);
+    displays.projectionEmbedded();
+    CHECK(restored == 1 && !displays.restorePreviousSelection());
+    // Choosing a device in the running projection keeps each device's own display.
+    CHECK(displays.selectAndroidDevice("first"));
+    CHECK(!displays.selectAndroidDevice("missing"));
+    CHECK(switches == 1 && losses == 0 && displays.deviceSerial() == "first");
+    CHECK(displays.selectAndroidDevice("other"));
+    CHECK(switches == 2 && losses == 0 && requestedDisplay == 0);
+    displays.beginProjection();
+    displays.projectionEmbedded();
+    CHECK(displays.selectDisplay("2") && requestedDisplay == 2);
+    displays.beginProjection();
+    displays.projectionEmbedded();
+    CHECK(displays.selectAndroidDevice("first"));
+    CHECK(switches == 4 && losses == 0 && requestedDisplay == 7);
+    displays.beginProjection();
+    CHECK(displays.restorePreviousSelection());
+    CHECK(displays.deviceSerial() == "other" && displays.selectedDisplayId() == 2);
+    CHECK(android.selectedSerial() == "other" && switches == 4 && losses == 0);
+    CHECK(w.call("get_config").toObject()["android"].toObject()["selected_device"].toString() == "other");
+    displays.projectionEmbedded();
+    CHECK(restored == 2 && !displays.restorePreviousSelection());
+    // A global selection outside the projection still stops the old stream.
+    android.selectAndroidDevice("first");
+    CHECK(losses == 1 && switches == 4);
+    displays.projectionStopped();
+    CHECK(!displays.restorePreviousSelection());
+    CHECK(displays.selectAndroidDevice("other") && displays.selectedDisplayId() == 2);
+    CHECK(displays.selectAndroidDevice("first") && displays.selectedDisplayId() == 7);
+    CHECK(switches == 4 && losses == 1); // Selecting a device while idle never starts projection.
+    CHECK(displays.selectDisplay("7") && switches == 5 && requestedDisplay == 7);
+    displays.beginProjection();
+    displays.projectionEmbedded();
+    // An automatic fallback on disconnect must not start mirroring a different device.
+    AndroidControllerTestAccess::discover(android, {"other"});
+    CHECK(switches == 5 && losses == 2);
+    displays.projectionStopped();
+
+    // If the old device disappears during a failed switch, do not restore a stale target.
+    AndroidControllerTestAccess::discover(android, {"first", "other"});
+    displays.beginProjection();
+    displays.projectionEmbedded();
+    CHECK(displays.selectAndroidDevice("first"));
+    displays.beginProjection();
+    AndroidControllerTestAccess::discover(android, {"first"});
+    CHECK(!displays.restorePreviousSelection());
+    CHECK(android.selectedSerial() == "first" && switches == 6 && losses == 3);
 }
 void settingsAndPlugins() {
     Workspace w(QStringLiteral(FASTCMD_TEST_RESOURCES), true);
@@ -1103,13 +1266,62 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     CHECK(!QFileInfo(w.directory.filePath("plugins/ffmpeg/seed")).exists());
     restarted.shutdown();
 }
-void video() {
+QString videoArchive() {
     auto archive = qEnvironmentVariable("FASTCMD_TEST_FFMPEG_ARCHIVE");
     if (archive.isEmpty()) {
         const auto manifest = QJsonDocument::fromJson(readFile(QDir(QStringLiteral(FASTCMD_TEST_RESOURCES)).filePath("vendor/ffmpeg-runtime.json"))).object();
         archive = QDir(QStringLiteral(FASTCMD_TEST_RESOURCES)).filePath("vendor/" + manifest.value("archive").toString());
     }
-    verifyVideo(QStringLiteral(FASTCMD_TEST_RESOURCES), false, archive);
+    return archive;
+}
+void video() {
+    verifyVideo(QStringLiteral(FASTCMD_TEST_RESOURCES), false, videoArchive());
+}
+void videoYcgco() {
+    Workspace w;
+    // Use the source checkout's paired runtime, or the verified archive on CI.
+    if (!w.bridge.invoke("get_media_runtime").ok)
+        w.call("install_plugin", {{"kind", "ffmpeg"}, {"package", w.call("plugin_latest_package", {{"kind", "ffmpeg"}})},
+                                  {"archive", videoArchive()}});
+    const auto ffmpeg = w.call("get_media_runtime").toObject().value("ffmpeg").toString();
+    auto generate = [&](const QStringList &args) {
+        QProcess process;
+        process.start(ffmpeg, QStringList{"-v", "error", "-nostdin"} + args);
+        CHECK_INFO(process.waitForStarted(), process.errorString());
+        CHECK(process.waitForFinished(30000));
+        CHECK_INFO(process.exitCode() == 0, QString::fromUtf8(process.readAllStandardError()));
+    };
+    const auto ordinary = w.directory.filePath("ordinary.mp4");
+    generate({"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "2", "-c:v", "libx264", ordinary});
+    auto recording = qEnvironmentVariable("FASTCMD_TEST_YCGCO_VIDEO");
+    if (recording.isEmpty()) {
+        recording = w.directory.filePath("recording.mp4");
+        // Reproduce the scrcpy AVC tags without changing the encoded pixels.
+        generate({"-i", ordinary, "-c", "copy", "-bsf:v",
+                  "h264_metadata=colour_primaries=2:transfer_characteristics=6:matrix_coefficients=8",
+                  "-metadata", "comment=Recorded by scrcpy 4.0", recording});
+    }
+    CHECK_INFO(QFileInfo(recording).isFile(), recording);
+    PluginController plugins(&w.bridge);
+    VideoPreviewController controller(&w.bridge, &plugins);
+    std::unique_ptr<QQuickImageProvider> provider(controller.createImageProvider());
+    auto verifyFirstFrame = [&](const QString &filter) {
+        WAIT(!controller.busy());
+        CHECK_INFO(controller.loaded() && controller.message().isEmpty(), controller.message());
+        CHECK(w.call("video_probe").toObject().value("preview_color_filter") == filter);
+        CHECK(controller.position() == 0 && controller.frameSource().startsWith("image://video/live/"));
+        const auto id = controller.frameSource().mid(QStringLiteral("image://video/").size());
+        CHECK(!provider->requestImage(id, nullptr, {}).isNull());
+    };
+    controller.addFiles({recording, ordinary});
+    verifyFirstFrame(QStringLiteral("setparams=colorspace=smpte170m"));
+    controller.play();
+    WAIT(controller.position() > 0 || !controller.playing());
+    CHECK_INFO(controller.position() > 0 && controller.message().isEmpty(), controller.message());
+    controller.selectVideo(1);
+    verifyFirstFrame(QStringLiteral(""));
+    controller.shutdown();
+    plugins.shutdown();
 }
 void presetsLauncherUpdate() {
     Workspace w;
@@ -1348,10 +1560,12 @@ int main(int argc, char **argv) {
     bool ran = false;
     for (const auto &[name, test] : QList<QPair<const char *, void(*)()>>{
         {"androidDeviceStartup", androidDeviceStartup},
+        {"primaryNavigation", primaryNavigation},
         {"terminal", terminal}, {"terminalRuntimeRefresh", terminalRuntimeRefresh},
         {"terminalPersistence", terminalPersistence},
         {"scripts", scripts}, {"rememberedParameters", rememberedParameters}, {"settingsAndPlugins", settingsAndPlugins},
-        {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
+        {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"videoYcgco", videoYcgco},
+        {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
         if (argc > 1 && QString::fromLocal8Bit(argv[1]) != QString::fromLatin1(name)) continue;
         ran = true;
         try { test(); std::fprintf(stderr, "PASS %s\n", name); }

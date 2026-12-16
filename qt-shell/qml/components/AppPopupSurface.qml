@@ -13,6 +13,9 @@ Item {
     property int cornerRadius: Theme.radiusMedium
     property bool dialogSurface: false
     property bool resizableShadow: false
+    // A window sized exactly to the surface must stay transparent outside its
+    // rounded outline. Both the DWM backdrop and outer shadow extend beyond it.
+    property bool fillsPopupWindow: false
     // Hosts without an isolated optical texture (e.g. floating cards) need an
     // almost opaque popup so controls below it cannot bleed through.
     property real minimumOpacity: 0.97
@@ -29,13 +32,14 @@ Item {
         drawBackground: false
         // Popup.Item shares the main window; only a separate Popup.Window
         // needs another native backdrop, with its own lifetime.
-        enabledForWindow: !root.usesPageBackground && root.visible && !!root.hostWindow
+        enabledForWindow: !root.fillsPopupWindow && !root.usesPageBackground && root.visible && !!root.hostWindow
             && root.hostWindow.glassBackgroundReady === undefined
     }
 
     Loader {
         anchors.fill: surface
-        active: glassLens.effectsAvailable && (!root.resizableShadow || !_visualPalette.glassMode)
+        active: !root.fillsPopupWindow && glassLens.effectsAvailable
+            && (!root.resizableShadow || !_visualPalette.glassMode)
         sourceComponent: root.resizableShadow ? roundedShadow : surfaceShadow
     }
     Component {

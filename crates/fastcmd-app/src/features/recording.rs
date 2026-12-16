@@ -131,7 +131,13 @@ impl AndroidRecordingService {
             no_audio_playback: true,
             ..Default::default()
         };
-        let video = Command::from(scrcpy_command(&self.runtime, &config, &options)?);
+        let mut video = scrcpy_command(&self.runtime, &config, &options)?;
+        // An off-screen SDL window still gets a taskbar button. --no-window
+        // disables local video playback without disabling the MP4 stream.
+        video.args(["--audio-codec=aac", "--no-window"]);
+        #[cfg(windows)]
+        fastcmd_platform::prepare_interruptible_command(&mut video);
+        let video = Command::from(video);
         let adb = self.runtime.resolve(Executable::Adb, &config)?;
         fs::create_dir_all(&dir)?;
         let (video, log) = match spawn_capture(video, &adb, serial, &dir, Duration::from_secs(3)) {
@@ -312,15 +318,6 @@ fn spawn_capture(
     #[cfg(windows)]
     log.creation_flags(0x0800_0000);
     video
-        .args([
-            "--audio-codec=aac",
-            "--window-title",
-            &format!("FastCmd-recording-{}", Uuid::new_v4()),
-            "--window-x=-32000",
-            "--window-y=-32000",
-            "--window-width=1",
-            "--window-height=1",
-        ])
         .stderr(fs::File::create(dir.join("scrcpy.log"))?)
         .stdout(Stdio::null())
         .kill_on_drop(true);
@@ -336,13 +333,14 @@ async fn supervise(
     terminator: &dyn ProcessTerminator,
     dir: &Path,
 ) -> AppResult<()> {
+    let recording = dir.join("recording.mp4");
     let status = tokio::select! {
-        result=video.wait()=>result.map_err(AppError::from),
-        result=log.wait()=>{
-            let _=finish_video(&mut video,terminator).await;
-            Err(AppError::Invalid(format!("logcat ended during recording: {}",result?)))
+        result = video.wait() => result.map_err(AppError::from),
+        result = log.wait() => {
+            let _ = finish_video(&mut video, terminator, &recording).await;
+            Err(AppError::Invalid(format!("logcat ended during recording: {}", result?)))
         }
-        _=stopped=>finish_video(&mut video,terminator).await,
+        _ = stopped => finish_video(&mut video, terminator, &recording).await,
     };
     // Local stdout redirection avoids a second pull from a disconnected device.
     // Terminate the process tree so shim/wrapper child processes release logcat.txt.
@@ -355,10 +353,7 @@ async fn supervise(
         tracing::debug!(%error, "logcat already stopped");
     }
     let status = status?;
-    let recording_size = fs::metadata(dir.join("recording.mp4"))
-        .map(|meta| meta.len())
-        .unwrap_or(0);
-    if !status.success() || recording_size == 0 {
+    if !status.success() || !has_recording_data(&recording) {
         let detail = read_scrcpy_error_tail(&dir.join("scrcpy.log"));
         let msg = if detail.is_empty() {
             format!("scrcpy capture failed ({status})")
@@ -368,6 +363,10 @@ async fn supervise(
         return Err(AppError::Invalid(msg));
     }
     Ok(())
+}
+
+fn has_recording_data(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
 }
 
 fn read_scrcpy_error_tail(log_path: &Path) -> String {
@@ -420,15 +419,22 @@ fn unique_timestamp_dir(parent: &Path) -> PathBuf {
 async fn finish_video(
     child: &mut Child,
     terminator: &dyn ProcessTerminator,
+    recording: &Path,
 ) -> AppResult<std::process::ExitStatus> {
-    // The window may still be starting when stop is requested. Give scrcpy time
-    // to flush its muxer and reap the process before releasing the Android guard.
-    for _ in 0..8 {
+    // A headless scrcpy can accept an interrupt before the first packet.
+    // Wait for the MP4 header on a quick stop, reserving at least two of
+    // the eight seconds for shutdown even if the encoder never starts.
+    for remaining in (1..=8).rev() {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if let Some(pid) = child.id() {
-            let _ = terminator.request_close(pid);
+        if let Some(pid) = child
+            .id()
+            .filter(|_| remaining <= 2 || has_recording_data(recording))
+        {
+            if let Err(error) = terminator.request_interrupt(pid) {
+                tracing::debug!(%error, "could not interrupt scrcpy recording");
+            }
         }
         if let Ok(status) = timeout(Duration::from_secs(1), child.wait()).await {
             return Ok(status?);

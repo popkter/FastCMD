@@ -52,12 +52,12 @@ impl DesktopBackdropAdapter for Desktop {
     }
 }
 impl ProcessTerminator for Desktop {
-    fn request_close(&self, pid: u32) -> Result<(), PlatformError> {
+    fn request_interrupt(&self, pid: u32) -> Result<(), PlatformError> {
         if let Some(signal) = &self.close_signal {
             std::fs::write(signal, [])?;
             return Ok(());
         }
-        fastcmd_platform::create_platform_integration().request_close(pid)
+        fastcmd_platform::create_platform_integration().request_interrupt(pid)
     }
     fn terminate_tree(&self, pid: u32) -> Result<(), PlatformError> {
         fastcmd_platform::create_platform_integration().terminate_tree(pid)
@@ -446,13 +446,42 @@ async fn recording_holds_android_until_muxer_finishes_then_exports_both_files(
     });
     let app = build(&dir.join("data"), desktop)?;
     #[cfg(windows)]
-    let (adb,scrcpy,log_script,video_script)=(dir.join("adb.cmd"),dir.join("scrcpy.cmd"),
+    let (adb, scrcpy, log_script, video_script) = (
+        dir.join("adb.cmd"),
+        dir.join("scrcpy.cmd"),
         "@echo off\r\necho device log\r\nping -n 20 127.0.0.1 >nul\r\n",
-        "@echo off\r\nif not \"%~4\"==\"--record\" exit /b 1\r\nfor /l %%i in (1,1,20) do (\r\n if exist \"%~dp0finish\" goto done\r\n ping -n 2 127.0.0.1 >nul\r\n)\r\nexit /b 1\r\n:done\r\necho finalized>\"%~5\"\r\n");
+        r#"@echo off
+if not "%~4"=="--record" exit /b 1
+echo %*>"%~dp0video-args.txt"
+if exist "%~dp0finish" exit /b 1
+echo header>"%~5"
+for /l %%i in (1,1,20) do (
+ if exist "%~dp0finish" goto done
+ ping -n 2 127.0.0.1 >nul
+)
+exit /b 1
+:done
+echo finalized>"%~5"
+"#,
+    );
     #[cfg(unix)]
-    let (adb,scrcpy,log_script,video_script)=(dir.join("adb"),dir.join("scrcpy"),
+    let (adb, scrcpy, log_script, video_script) = (
+        dir.join("adb"),
+        dir.join("scrcpy"),
         "#!/bin/sh\necho 'device log'\nexec sleep 8\n",
-        "#!/bin/sh\n[ \"$4\" = '--record' ] || exit 1\nfor n in 1 2 3 4 5 6 7 8 9 10; do\n if [ -f \"$(dirname \"$0\")/finish\" ]; then echo finalized > \"$5\"; exit 0; fi\n sleep 1\ndone\nexit 1\n");
+        r#"#!/bin/sh
+[ "$4" = '--record' ] || exit 1
+dir=$(dirname "$0")
+echo "$*" > "$dir/video-args.txt"
+[ ! -f "$dir/finish" ] || exit 1
+echo header > "$5"
+for n in 1 2 3 4 5 6 7 8 9 10; do
+ if [ -f "$dir/finish" ]; then echo finalized > "$5"; exit 0; fi
+ sleep 1
+done
+exit 1
+"#,
+    );
     for (p, script) in [(&adb, log_script), (&scrcpy, video_script)] {
         std::fs::write(p, script)?;
         #[cfg(unix)]
@@ -494,6 +523,16 @@ async fn recording_holds_android_until_muxer_finishes_then_exports_both_files(
     })
     .await??;
     let staging = tokio::time::timeout(Duration::from_secs(15), app.recording.stop()).await??;
+    let args = std::fs::read_to_string(dir.join("video-args.txt"))?;
+    for flag in [
+        "--no-window",
+        "--no-audio-playback",
+        "--no-control",
+        "--audio-codec=aac",
+    ] {
+        assert!(args.contains(flag), "missing {flag} in {args}");
+    }
+    assert!(!args.contains("--window-"), "{args}");
     assert!(app
         .occupation
         .occupation_reason(&ResourceKind::Plugin(PluginKind::Android))

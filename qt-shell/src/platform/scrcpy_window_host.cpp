@@ -86,6 +86,19 @@ ScrcpyWindowHost::ScrcpyWindowHost(QObject *parent) : QObject(parent) {
     connect(&m_timer, &QTimer::timeout, this, &ScrcpyWindowHost::discoverWindow);
 }
 
+ScrcpyWindowHost::~ScrcpyWindowHost() {
+    restoreChildInput();
+}
+
+void ScrcpyWindowHost::restoreChildInput() {
+#ifdef Q_OS_WIN
+    const HWND child = reinterpret_cast<HWND>(m_child);
+    if (m_disabledByHost && matchesSession(child, m_pid, m_title))
+        EnableWindow(child, TRUE);
+#endif
+    m_disabledByHost = false;
+}
+
 void ScrcpyWindowHost::setHostWindow(QWindow *window) {
     if (m_window == window)
         return;
@@ -107,10 +120,12 @@ void ScrcpyWindowHost::setSession(quint32 pid, const QString &title) {
     if (matchesSession(child, m_pid, m_title))
         ShowWindow(child, SW_HIDE);
 #endif
+    restoreChildInput();
     m_timer.stop();
     m_pid = pid;
     m_title = title;
     m_child = 0;
+    m_embedded = false;
     m_videoSize = {};
     m_outputTail.clear();
 #ifdef Q_OS_WIN
@@ -121,11 +136,12 @@ void ScrcpyWindowHost::setSession(quint32 pid, const QString &title) {
 #endif
 }
 
-void ScrcpyWindowHost::setGeometry(const QRect &rect, bool visible) {
-    if (m_rect == rect && m_visible == visible)
+void ScrcpyWindowHost::setGeometry(const QRect &rect, bool visible, bool inputBlocked) {
+    if (m_rect == rect && m_visible == visible && m_inputBlocked == inputBlocked)
         return;
     m_rect = rect;
     m_visible = visible;
+    m_inputBlocked = inputBlocked;
     synchronize();
 }
 
@@ -158,6 +174,7 @@ void ScrcpyWindowHost::discoverWindow() {
             return;
         }
         // SDL may replace the startup window when the video renderer initializes.
+        m_disabledByHost = false;
         m_child = 0;
         m_wait.restart();
         m_timer.setInterval(discoveryIntervalMs);
@@ -185,6 +202,7 @@ void ScrcpyWindowHost::synchronize() {
         return;
     if (!m_window) {
         ShowWindow(child, SW_HIDE);
+        restoreChildInput();
         return;
     }
     const HWND parent = reinterpret_cast<HWND>(m_window->winId());
@@ -197,14 +215,20 @@ void ScrcpyWindowHost::synchronize() {
     const QRect rect = videoRect(m_rect, m_window->devicePixelRatio(), m_videoSize);
     const bool visible = m_visible && !rect.isEmpty() && m_window->isVisible()
                          && m_window->windowState() != Qt::WindowMinimized;
+    // Keep the live video visible under the picker. Only undo a disable that
+    // we applied to this HWND, never one that scrcpy had set itself.
+    if (visible && m_inputBlocked) {
+        if (IsWindowEnabled(child))
+            m_disabledByHost = !EnableWindow(child, FALSE) && !IsWindowEnabled(child);
+    } else {
+        restoreChildInput();
+    }
     // Compare the child's own visibility bit even while its parent is hidden.
     const bool shown = (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0;
     if (!visible) {
         if (shown)
             ShowWindow(child, SW_HIDE);
-        return;
-    }
-    if (!shown || !hasGeometry(child, parent, rect)) {
+    } else if (!shown || !hasGeometry(child, parent, rect)) {
         SetWindowPos(child, shown ? nullptr : HWND_TOP, rect.x(), rect.y(), rect.width(), rect.height(),
                      (shown ? SWP_NOZORDER : 0) | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (!shown) {
@@ -212,11 +236,16 @@ void ScrcpyWindowHost::synchronize() {
             UpdateWindow(child);
         }
     }
+    if (!m_embedded && GetParent(child) == parent && matchesSession(child, m_pid, m_title)) {
+        m_embedded = true;
+        emit embedded(m_pid, m_title);
+    }
 #endif
 }
 
 void ScrcpyWindowHost::fail(const QString &message) {
     m_timer.stop();
+    restoreChildInput();
     m_child = 0;
     emit embeddingFailed(m_pid, m_title, message);
 }

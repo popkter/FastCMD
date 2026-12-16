@@ -10,6 +10,8 @@ Column {
     id: root
     objectName: "toolDeviceSelector"
     required property var controller
+    // Projection routes explicit choices separately from discovery and refresh.
+    property var selectionController: controller
     required property string toolId
     property bool requiredDevice: false
     property bool explicitTarget: false
@@ -51,15 +53,15 @@ Column {
         const host = devicePopup.parent
         if (!host) return
         const bounds = selector.mapToItem(host, 0, 0, selector.width, selector.height)
-        const targetWidth = root.iconOnly ? 220 : bounds.width < 180 ? 196 : bounds.width
-        devicePopup.width = Math.min(targetWidth, Math.max(0, host.width - 16))
+        devicePopup.anchorWidth = bounds.width
         const desiredX = bounds.x
         devicePopup.x = Math.max(8, Math.min(desiredX, host.width - devicePopup.width - 8))
         const below = bounds.y + bounds.height + 6
         devicePopup.y = below + devicePopup.height <= host.height - 8
             ? below : Math.max(8, bounds.y - devicePopup.height - 6)
     }
-    function openDeviceMenu(keyboard = false, pointer = false) {
+    function openDeviceMenu(keyboard = false) {
+        if (!root.enabled) return
         if (devicePopup.visible) {
             closeDeviceMenu()
             return
@@ -77,10 +79,7 @@ Column {
             return
         }
         positionDeviceMenu()
-        if (pointer)
-            presentation.openFromPointer()
-        else
-            devicePopup.open()
+        devicePopup.open()
         Qt.callLater(positionDeviceMenu)
     }
 
@@ -115,7 +114,10 @@ Column {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
         }
         AppToolTip {
-            requested: fallbackTipHover.hovered && root.compact && !root.popupVisible
+            objectName: "deviceNameToolTip"
+            // Keep the full name above native video even while selection is locked.
+            popupType: Popup.Window
+            requested: root.visible && fallbackTipHover.hovered && root.compact && !root.popupVisible
                 && !root.showHoverTips && !!root.deviceState.label
             delay: 600
             text: root.deviceState.label + (root.deviceState.statusText ? " · " + root.deviceState.statusText : "")
@@ -228,14 +230,14 @@ Column {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             property bool wasOpenOnPress: false
-            onPressed: wasOpenOnPress = root.popupVisible
+            onPressed: wasOpenOnPress = root.popupVisible || devicePopup.dismissedThisEvent
             onClicked: {
                 if (wasOpenOnPress) {
                     wasOpenOnPress = false
                     root.closeDeviceMenu()
                     return
                 }
-                root.openDeviceMenu(false, true)
+                root.openDeviceMenu()
             }
         }
     }
@@ -252,38 +254,30 @@ Column {
         wrapMode: Text.WordWrap
     }
 
-    Popup {
+    PickerPopup {
         id: devicePopup
         objectName: "toolDevicePopup"
+        popupType: Popup.Window
         parent: root.Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
-        width: Math.min(root.compact ? 240 : root.width,
-            parent ? Math.max(0, parent.width - 16) : root.width)
+        // Popup.Window also uses implicitWidth when its content changes after a scan.
+        property real anchorWidth: root.width
+        readonly property real preferredWidth: root.iconOnly ? 220 : anchorWidth < 180 ? 196 : anchorWidth
+        implicitWidth: Math.min(preferredWidth, parent ? Math.max(0, parent.width - 16) : preferredWidth)
+        width: implicitWidth
         padding: 10
-        focus: true
-        transformOrigin: y >= selector.mapToItem(parent, 0, selector.height).y ? Popup.TopLeft : Popup.BottomLeft
-        enter: presentation.enter
-        PopupPresentation {
-            id: presentation
-            popup: devicePopup
-        }
         onOpened: { root.positionDeviceMenu(); contentItem.keyboardIndex = -1; contentItem.forceActiveFocus() }
         onClosed: if (root.keyboardOpened) { selector.forceActiveFocus(); root.keyboardOpened = false }
         Connections {
             target: devicePopup.parent
             function onWidthChanged() { if (devicePopup.opened) root.positionDeviceMenu() }
         }
-        // The trigger handles its own toggle; outside presses still dismiss elsewhere.
-        closePolicy: Popup.CloseOnEscape | (selectorMouse.containsMouse ? Popup.NoAutoClose : Popup.CloseOnPressOutside)
-        background: AppPopupSurface {
-            fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
-            minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined
-                ? 0.97 : Theme.glassMaterial.tooltipOpacity
-            outlineColor: _visualPalette.outlineVariant
-            cornerRadius: Theme.radiusMedium
-        }
+        surface.fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
+        surface.minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined
+            ? 0.97 : Theme.glassMaterial.tooltipOpacity
         onHeightChanged: { if (opened) root.positionDeviceMenu() }
         contentItem: AndroidDevicePicker {
             controller: root.controller
+            selectionController: root.selectionController
             deviceState: root.deviceState
             explicitTarget: root.compact && root.explicitTarget
             showHoverTips: false

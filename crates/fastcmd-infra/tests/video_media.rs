@@ -22,9 +22,32 @@ fn probes_video_stream_with_fractional_rate_display_matrix_and_audio(
     let meta = parse_ffprobe_metadata(json)?;
     assert_eq!((meta.width, meta.height), (1080, 1920));
     assert_eq!(meta.codec_name, "h264");
+    assert_eq!(meta.preview_color_filter, "");
     assert!(meta.has_audio);
     assert!((meta.duration_secs - 12.012).abs() < 1e-6);
     assert!((meta.fps - 30000.0 / 1001.0).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn ycgco_correction_is_limited_to_matching_scrcpy_streams() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut probe = serde_json::json!({
+        "streams": [{"codec_type":"video", "codec_name":"h264", "width":3200, "height":2000,
+                     "color_space":"ycgco", "color_transfer":"smpte170m", "duration":"46.818"}],
+        "format":{"tags":{"comment":"Recorded by scrcpy 4.0"}}
+    });
+    let filter = |json: &serde_json::Value| {
+        parse_ffprobe_metadata(&json.to_string()).map(|meta| meta.preview_color_filter)
+    };
+    assert_eq!(filter(&probe)?, "setparams=colorspace=smpte170m");
+    probe["streams"][0]["color_primaries"] = "bt709".into();
+    assert_eq!(filter(&probe)?, "zscale=matrixin=ycgco:matrix=bt709");
+    probe["streams"][0]["color_primaries"] = "unknown".into();
+    probe["format"]["tags"]["comment"] = "other recording".into();
+    assert_eq!(filter(&probe)?, "zscale=matrixin=ycgco:matrix=bt709");
+    probe["streams"][0]["color_space"] = "bt709".into();
+    assert_eq!(filter(&probe)?, "");
     Ok(())
 }
 
