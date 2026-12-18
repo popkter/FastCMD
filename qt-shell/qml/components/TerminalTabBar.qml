@@ -1422,8 +1422,9 @@ Item {
                                 anchors.topMargin: root.vertical ? root.tabPadding : root.horizontalTabVerticalPadding
                                 anchors.bottomMargin: anchors.topMargin
                                 spacing: root.vertical ? 8 : 6
-                                // Fixed-size leading slot: swapping the icon for the
-                                // numeric keycap never shifts the tab title.
+                                // Fixed-size leading slot: the terminal glyph stays
+                                // put at full opacity; the numeric keycap gets its
+                                // own slot next to the close button instead.
                                 Item {
                                     Layout.preferredWidth: Math.max(root.tabIconSize, 18)
                                     Layout.preferredHeight: Math.max(root.tabIconSize, 18)
@@ -1434,36 +1435,6 @@ Item {
                                         iconSize: root.tabIconSize
                                         color: tab.activeForeground ? root.selectedForeground
                                             : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
-                                        opacity: 1 - badge.opacity
-                                        scale: 1 - 0.18 * badge.opacity
-                                    }
-                                    Rectangle {
-                                        id: badge
-                                        objectName: "terminalTabShortcutBadge_" + tab.tabInfo.tabId
-                                        anchors.centerIn: parent
-                                        width: Math.min(18, Math.max(14, parent.height))
-                                        height: width
-                                        radius: Theme.radiusTiny
-                                        // Inverted keycap on the active tab, primary
-                                        // keycap elsewhere: readable in both light
-                                        // and dark terminals.
-                                        color: tab.activeForeground ? _visualPalette.surface : _visualPalette.primary
-                                        opacity: root.altHintsVisible && tab.shortcutNumber > 0
-                                            && root.renamingTabId !== tab.tabInfo.tabId ? 1 : 0
-                                        scale: 0.82 + 0.18 * opacity
-                                        visible: opacity > 0
-                                        Behavior on opacity {
-                                            enabled: !Theme.reducedMotion
-                                            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-                                        }
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: tab.shortcutNumber
-                                            color: tab.activeForeground
-                                                ? _visualPalette.textPrimary : _visualPalette.primaryForeground
-                                            font.pixelSize: Theme.fontSmall
-                                            font.weight: Font.Bold
-                                        }
                                     }
                                 }
                                 Text {
@@ -1509,6 +1480,49 @@ Item {
                                     Keys.onEscapePressed: function(event) {
                                         root.cancelRename(tab.tabInfo.tabId)
                                         event.accepted = true
+                                    }
+                                }
+                                // Shortcut digit slot: sits between the title and
+                                // the trailing close/status area. The container
+                                // yields its space smoothly while the 18x18 keycap
+                                // itself stays perfectly square while fading.
+                                Item {
+                                    id: shortcutBadgeSlot
+                                    property real badgeReveal: root.altHintsVisible
+                                        && tab.shortcutNumber > 0
+                                        && root.renamingTabId !== tab.tabInfo.tabId ? 1 : 0
+                                    Behavior on badgeReveal {
+                                        enabled: !Theme.reducedMotion
+                                        NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                                    }
+                                    Layout.preferredWidth: 18 * badgeReveal
+                                    Layout.preferredHeight: 18
+                                    Layout.alignment: Qt.AlignVCenter
+                                    Layout.leftMargin: badgeReveal > 0 ? 4 : 0
+                                    Layout.rightMargin: badgeReveal > 0 ? 2 : 0
+                                    visible: badgeReveal > 0
+                                    Rectangle {
+                                        id: badge
+                                        objectName: "terminalTabShortcutBadge_" + tab.tabInfo.tabId
+                                        anchors.centerIn: parent
+                                        width: 18
+                                        height: 18
+                                        radius: Theme.radiusTiny
+                                        // Inverted keycap on the active tab, primary
+                                        // keycap elsewhere: readable in both light
+                                        // and dark terminals.
+                                        color: tab.activeForeground ? _visualPalette.surface : _visualPalette.primary
+                                        opacity: shortcutBadgeSlot.badgeReveal
+                                        scale: 0.84 + 0.16 * shortcutBadgeSlot.badgeReveal
+                                        visible: shortcutBadgeSlot.badgeReveal > 0
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: tab.shortcutNumber
+                                            color: tab.activeForeground
+                                                ? _visualPalette.textPrimary : _visualPalette.primaryForeground
+                                            font.pixelSize: Theme.fontSmall
+                                            font.weight: Font.Bold
+                                        }
                                     }
                                 }
                                 Item {

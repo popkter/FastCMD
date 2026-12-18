@@ -34,6 +34,18 @@ Rectangle {
         }
     }
 
+    // Pointer clicks and Alt+<key> shortcuts share this entry point so both
+    // animate the primaryNavigationIndicator the same way (or snap instantly
+    // when Theme.reducedMotion is set).
+    function requestPageAnimated(pageId) {
+        rail.pointerSelecting = true
+        try {
+            rail.pageRequested(pageId)
+        } finally {
+            rail.pointerSelecting = false
+        }
+    }
+
     // Shortcuts work immediately. Only the in-place keycap hints wait for a
     // long press of Alt.
     Timer {
@@ -100,16 +112,9 @@ Rectangle {
             enabled: rail.shortcutsEnabled && button.visible && button.enabled
                 && button.shortcutText.length > 0
                 && (!rail.pickerOpen || rail.Window.active)
-            onActivated: rail.pageRequested(button.pageId)
+            onActivated: rail.requestPageAnimated(button.pageId)
         }
-        onClicked: {
-            rail.pointerSelecting = true
-            try {
-                rail.pageRequested(pageId)
-            } finally {
-                rail.pointerSelecting = false
-            }
-        }
+        onClicked: rail.requestPageAnimated(pageId)
     }
 
     ColumnLayout {

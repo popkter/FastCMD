@@ -849,6 +849,8 @@ Item {
             const keyCodes = [Qt.Key_T, Qt.Key_Q, Qt.Key_R, Qt.Key_P, Qt.Key_V, Qt.Key_C, Qt.Key_S]
             const buttons = pages.map(id => findChild(rail, id + "NavButton"))
             const update = findChild(rail, "updateNavButton")
+            const marker = findChild(rail, "primaryNavigationIndicator")
+            verify(marker)
             mouseMove(harness, 450, 400)
             waitForRendering(rail)
             compare(Theme.shortcutHintDelay, 240)
@@ -872,7 +874,11 @@ Item {
             const projectionTip = findChild(buttons[3], "navItemHoverTip")
             compare(projectionTip.inOverlay, false)
             verify(!update.visible)
-            // Every mapped page activates through its Alt+<letter> shortcut.
+            // The shared selection background starts settled on the custom entry.
+            compare(marker.currentItem, buttons[1])
+            tryCompare(marker.transform[0], "y", buttons[1].y + buttons[1].selectionInset)
+            // Every mapped page activates through its Alt+<letter> shortcut and
+            // slides the shared background exactly like a pointer click.
             for (let i = 0; i < pages.length; ++i) {
                 const tip = findChild(buttons[i], "navItemHoverTip")
                 compare(buttons[i].shortcutText, "Alt+" + letters[i])
@@ -882,18 +888,36 @@ Item {
                 compare(rail.activePage, pages[i])
                 verify(buttons[i].selected)
                 verify(buttons.every(button => button.shortcutBadgeShown))
+                compare(marker.currentItem, buttons[i])
+                verify(marker.transform[0].y !== buttons[i].y + buttons[i].selectionInset)
+                tryCompare(marker.transform[0], "y", buttons[i].y + buttons[i].selectionInset)
+                verify(buttons[i].selectedForeground)
+            }
+            // Reduced motion snaps the shared background instantly on Alt+<key>.
+            const previousMotionPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = true
+                keyClick(Qt.Key_T, Qt.AltModifier)
+                compare(rail.requests, pages.length + 1)
+                compare(rail.activePage, "terminal")
+                compare(marker.currentItem, buttons[0])
+                compare(marker.transform[0].y, buttons[0].y + buttons[0].selectionInset)
+            } finally {
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = previousMotionPreferences
             }
             // Numeric digits no longer navigate the rail.
             keyClick(Qt.Key_1, Qt.AltModifier)
             keyClick(Qt.Key_8, Qt.AltModifier)
             keyClick(Qt.Key_9, Qt.AltModifier)
-            compare(rail.requests, pages.length)
+            compare(rail.requests, pages.length + 1)
             // The hidden update entry appears with its own Alt+U shortcut.
             rail.updateLabel = "有新版本可用"
             tryCompare(update, "shortcutBadgeShown", true)
             compare(update.shortcutText, "Alt+U")
             keyClick(Qt.Key_U, Qt.AltModifier)
-            compare(rail.requests, 8)
+            compare(rail.requests, 9)
             compare(rail.activePage, "update")
             // Disabling shortcuts hides the in-place keycaps and blocks navigation.
             rail.shortcutsEnabled = false
@@ -901,7 +925,7 @@ Item {
             verify(buttons.every(button => !button.shortcutBadgeShown))
             verify(!update.shortcutBadgeShown)
             keyClick(Qt.Key_P, Qt.AltModifier)
-            compare(rail.requests, 8)
+            compare(rail.requests, 9)
             rail.altHeld = false
             tryCompare(rail, "shortcutHintsVisible", false)
             // Pointer hover on a single item still counts as a visible overlay hint.
@@ -915,7 +939,7 @@ Item {
             rail.shortcutsEnabled = true
             rail.altHeld = true
             keyClick(Qt.Key_P, Qt.AltModifier)
-            compare(rail.requests, 9)
+            compare(rail.requests, 10)
             compare(rail.activePage, "preset.android.scrcpy")
             tryCompare(rail, "shortcutHintsVisible", true)
             compare(rail.hintsVisible, false)

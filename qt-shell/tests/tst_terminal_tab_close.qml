@@ -828,7 +828,14 @@ Item {
             }
             function clickOutside(menu) {
                 const content = menu.contentItem
-                const outside = workspace.mapToItem(content, workspace.width - 50, workspace.height - 50)
+                // On a 1024x768 CI monitor the QWindow clamps the overlay's
+                // width even though workspace.width stays 1200; clamp the click
+                // point to the real overlay bounds so it never lands outside.
+                const overlayWidth = menu.parent ? menu.parent.width : workspace.width
+                const overlayHeight = menu.parent ? menu.parent.height : (workspace.y + workspace.height)
+                const outsideX = Math.min(workspace.width, overlayWidth) - 50
+                const outsideY = Math.min(workspace.height, overlayHeight - workspace.y) - 30
+                const outside = workspace.mapToItem(content, outsideX, outsideY)
                 verify(outside.x > content.width + menu.rightPadding
                        || outside.y > content.height + menu.bottomPadding)
                 mouseClick(content, outside.x, outside.y)
@@ -1639,10 +1646,29 @@ Item {
                 compare(badge.children[0].font.weight, Font.Bold)
             }
             verify(findChild(bar, "terminalTabShortcutBadge_missing") === null)
+            // The leading terminal glyph stays fully visible; the digit keycap
+            // sits between it and the trailing close button with clear padding.
+            const firstTab = findChild(bar, "terminalTab_first")
+            const icon = findChild(firstTab, "terminalTabIcon")
+            const badge = findChild(firstTab, "terminalTabShortcutBadge_first")
+            const close = findChild(firstTab, "terminalTabClose_first")
+            verify(icon && badge && close)
+            compare(icon.visible, true)
+            compare(icon.opacity, 1)
+            tryCompare(badge, "opacity", 1)
+            const iconRect = icon.mapToItem(bar, 0, 0, icon.width, icon.height)
+            const badgeRect = badge.mapToItem(bar, 0, 0, badge.width, badge.height)
+            const closeRect = close.mapToItem(bar, 0, 0, close.width, close.height)
+            verify(badgeRect.x >= iconRect.x + iconRect.width,
+                "badge at " + badgeRect.x + " must sit right of the icon at "
+                + (iconRect.x + iconRect.width))
+            verify(badgeRect.x + badgeRect.width <= closeRect.x,
+                "badge right " + (badgeRect.x + badgeRect.width)
+                + " must stay left of the close button at " + closeRect.x)
             // Releasing Alt hides the keycaps again.
             bar.altHeld = false
             tryCompare(bar, "altHintsVisible", false)
-            tryCompare(findChild(bar, "terminalTabShortcutBadge_first"), "visible", false)
+            tryCompare(badge, "visible", false)
         }
 
         function test_collapsedGroupNumbering() {

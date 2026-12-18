@@ -28,6 +28,10 @@ Item {
     readonly property bool selectionInHoverTip: navTip.inOverlay
     readonly property color glassSelectionTint: Qt.darker(_visualPalette.navigationSelected, _visualPalette.darkMode ? 1 : 1.4)
     readonly property bool labelExpanded: compact && navTip.opened
+    // Progress of the in-place icon -> keycap vector morph (1 while shown),
+    // falling back to the binary badge state for icons without a morph spec.
+    readonly property real shortcutMorphProgress: morphIcon.visible
+        ? morphIcon.progress : (shortcutBadgeShown ? 1 : 0)
     signal clicked()
 
     Accessible.role: Accessible.Button
@@ -90,14 +94,34 @@ Item {
             spacing: root.compact ? 0 : Theme.space12
 
             Item { visible: root.compact; Layout.fillWidth: true }
-            // Fixed-size icon slot: revealing the keycap badge cross-fades in
-            // place and never shifts the surrounding layout.
+            // Fixed-size icon slot: revealing the keycap morphs in place and
+            // never shifts the surrounding layout.
             Item {
                 Layout.preferredWidth: root.compact ? _visualPalette.navigationIconSize : 24
                 Layout.preferredHeight: root.compact ? _visualPalette.navigationIconSize : 32
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                // Primary element for supported compact icons: a vector morph
+                // between the glyph and its Alt-key keycap.
+                NavIconMorph {
+                    id: morphIcon
+                    objectName: "navItemShortcutMorph"
+                    anchors.centerIn: parent
+                    width: root.compact ? _visualPalette.navigationIconSize : 21
+                    height: width
+                    iconName: root.iconName
+                    shortcutKey: root.shortcutBadgeText
+                    morphed: root.shortcutBadgeShown
+                    visible: root.compact && supported
+                    color: root.selectedForeground ? _visualPalette.navigationActiveIcon
+                        : (root.shortcutBadgeShown ? _visualPalette.textPrimary : _visualPalette.navigationIcon)
+                    Behavior on color {
+                        enabled: !Theme.reducedMotion
+                        ColorAnimation { duration: 280; easing.type: Easing.InOutCubic }
+                    }
+                }
                 MaterialIcon {
                     anchors.centerIn: parent
+                    visible: !morphIcon.visible
                     icon: root.iconName
                     iconSize: root.compact ? _visualPalette.navigationIconSize : 21
                     renderType: Text.QtRendering
@@ -114,9 +138,11 @@ Item {
                         NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
                     }
                 }
+                // Fallback keycap for icons without a morph spec.
                 Rectangle {
                     objectName: "navItemShortcutBadge"
                     anchors.centerIn: parent
+                    visible: !morphIcon.visible && opacity > 0
                     width: 20
                     height: 20
                     radius: Theme.radiusTiny
@@ -130,7 +156,6 @@ Item {
                         : _visualPalette.primary
                     opacity: root.shortcutBadgeShown ? 1 : 0
                     scale: root.shortcutBadgeShown ? 1 : 0.82
-                    visible: opacity > 0
                     Behavior on opacity {
                         enabled: !Theme.reducedMotion
                         NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }

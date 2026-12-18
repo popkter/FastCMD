@@ -413,35 +413,34 @@ Item {
                     const nav = createTemporaryObject(navItemComponent, window.page, { selected })
                     verify(nav)
                     const tip = findChild(nav, "navItemHoverTip")
-                    const badge = findChild(nav, "navItemShortcutBadge")
-                    verify(tip && badge)
-                    const label = badge.children[0]
-                    verify(label && label.text !== undefined)
+                    const morph = findChild(nav, "navItemShortcutMorph")
+                    verify(tip && morph)
+                    // The terminal glyph morphs in place instead of swapping in
+                    // the fallback keycap rectangle.
+                    compare(morph.supported, true)
+                    compare(morph.visible, true)
+                    compare(morph.iconName, "terminal")
+                    compare(morph.shortcutKey, "T")
                     compare(nav.shortcutBadgeShown, false)
-                    compare(badge.visible, false)
+                    compare(morph.morphed, false)
+                    compare(morph.progress, 0)
+                    compare(nav.shortcutMorphProgress, 0)
                     compare(nav.labelExpanded, false)
                     nav.showShortcutBadge = true
                     tryCompare(nav, "shortcutBadgeShown", true)
-                    tryCompare(badge, "visible", true)
-                    compare(badge.width, 20)
-                    compare(badge.height, 20)
-                    compare(badge.radius, Theme.radiusTiny)
-                    compare(label.text, "T")
-                    compare(label.font.weight, Font.Bold)
-                    // The in-place keycap never expands the hover tip overlay.
-                    compare(tip.opened, false)
-                    compare(tip.inOverlay, false)
-                    compare(nav.labelExpanded, false)
-                    const mapped = badge.mapToItem(nav, 0, 0, badge.width, badge.height)
+                    tryCompare(nav, "shortcutMorphProgress", 1)
+                    compare(morph.morphed, true)
+                    // The morphing icon stays inside the nav item's bounds.
+                    const mapped = morph.mapToItem(nav, 0, 0, morph.width, morph.height)
                     verify(mapped.x >= 0 && mapped.y >= 0
                         && mapped.x + mapped.width <= nav.width
                         && mapped.y + mapped.height <= nav.height)
-                    compare(badge.color, selected ? Theme.surface : Theme.primaryContainer)
-                    compare(label.color, selected ? Theme.textPrimary : Theme.primaryText)
-                    compare(badge.border.width, Theme.borderWidthThin)
-                    compare(badge.border.color, selected ? Theme.navigationActiveIcon : Theme.primary)
+                    // The in-place morph never expands the hover tip overlay.
+                    compare(tip.opened, false)
+                    compare(tip.inOverlay, false)
+                    compare(nav.labelExpanded, false)
                     nav.showShortcutBadge = false
-                    tryCompare(badge, "visible", false)
+                    tryCompare(nav, "shortcutMorphProgress", 0)
                     compare(nav.labelExpanded, false)
                     nav.visible = false
                 }
