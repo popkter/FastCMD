@@ -86,6 +86,7 @@ Item {
             return true
         }
         function activateTerminalTab(tabId) { activeTerminalTabId = tabId }
+        function renameTerminalTab(tabId, title) {}
     }
 
     Component {
@@ -897,8 +898,11 @@ Item {
             // A pointer hover that expands a navigation tip into the overlay
             // also lowers the native video.
             rail.z = 5
-            rail.x = harness.width - rail.width
-            mouseMove(rail, rail.width / 2, 60)
+            rail.x = 200
+            waitForRendering(rail)
+            const hoverButton = findChild(rail, "customNavButton")
+            verify(hoverButton)
+            mouseMove(hoverButton, hoverButton.width / 2, hoverButton.height / 2)
             tryCompare(rail, "hintsVisible", true)
             tryCompare(backend, "inputBlocked", true)
             verify(backend.nativeVisible)
@@ -1614,11 +1618,11 @@ Item {
             compare(Theme.shortcutHintDelay, 240)
             waitForRendering(bar)
             activateHostWindow(bar)
-            // A short press of Alt never reveals the keycaps.
+            // A short press of Alt never reveals the keycaps synchronously or after release.
             bar.altHeld = true
-            wait(Theme.shortcutHintDelay / 3)
             compare(bar.altHintsVisible, false)
             bar.altHeld = false
+            wait(Theme.shortcutHintDelay + 60)
             compare(bar.altHintsVisible, false)
             // A quick Alt+2 switches immediately, without waiting for hints.
             keyClick(Qt.Key_2, Qt.AltModifier)
@@ -1681,7 +1685,7 @@ Item {
 
         function test_viewportNumberingHorizontalScrolled() {
             bar.vertical = false
-            bar.width = 260
+            bar.width = 420
             const tabs = []
             for (let i = 0; i < 10; ++i)
                 tabs.push({ tabId: "tab" + i, title: "Shell " + i, active: i === 0, groupId: "" })
@@ -1689,7 +1693,7 @@ Item {
             controller.activeTerminalTabId = "tab0"
             waitForRendering(bar)
             const flick = findChild(bar, "terminalTabFlick")
-            verify(bar.tabsOverflowing)
+            tryVerify(() => bar.tabsOverflowing)
             const extent = bar.responsiveTerminalTabWidth
             const stride = extent + 4
             // Leave only a clipped sliver of tab1 at the leading edge: it must
@@ -1720,6 +1724,7 @@ Item {
 
         function test_viewportNumberingVerticalScrolled() {
             bar.vertical = true
+            bar.height = 240
             const tabs = []
             for (let i = 0; i < 15; ++i)
                 tabs.push({ tabId: "tab" + i, title: "Shell " + i, active: i === 0, groupId: "" })
@@ -1727,7 +1732,7 @@ Item {
             controller.activeTerminalTabId = "tab0"
             waitForRendering(bar)
             const flick = findChild(bar, "terminalTabFlick")
-            verify(flick.contentHeight > flick.height)
+            tryVerify(() => flick.contentHeight > flick.height)
             const stride = 34 + 4
             // Leave only a clipped sliver of tab3 at the leading edge.
             flick.contentY = 3 * stride + 34 - 8

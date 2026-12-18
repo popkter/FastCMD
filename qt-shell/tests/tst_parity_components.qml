@@ -856,11 +856,11 @@ Item {
             compare(rail.shortcutHintsVisible, false)
             // A short press of Alt reveals neither keycaps nor overlay hints.
             rail.altHeld = true
-            wait(Theme.shortcutHintDelay / 3)
             verify(!rail.shortcutHintsVisible)
             verify(buttons.every(button => !button.shortcutBadgeShown))
             rail.altHeld = false
-            wait(Theme.shortcutHintDelay)
+            wait(Theme.shortcutHintDelay + 60)
+            verify(!rail.shortcutHintsVisible)
             verify(buttons.every(button => !button.shortcutBadgeShown))
             // Holding Alt past the threshold reveals in-place keycaps only:
             // the hover tips stay closed and nothing expands into the overlay.

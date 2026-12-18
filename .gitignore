@@ -24,3 +24,4 @@ Thumbs.db
 __pycache__/
 resources/vendor/*.zip
 resources/vendor/**/*.nupkg
+change.patch
