@@ -10,7 +10,6 @@ RowLayout {
     id: root
     property var backend: null
     property bool captionAction: false
-    property bool windowedPopup: false
     readonly property bool popupVisible: screenPopup.visible
     property string lastSelectedId: ""
     property string lastSerial: ""
@@ -31,18 +30,21 @@ RowLayout {
     function closeMenu() {
         screenPopup.close()
     }
-    function openMenu() {
-        if (screenPopup.visible) {
-            closeMenu()
-            return
-        }
+    function positionMenu() {
         const host = screenPopup.parent
         if (!host) return
         const point = root.mapToItem(host, 0, root.height)
         screenPopup.x = Math.max(8, Math.min(point.x, host.width - screenPopup.width - 8))
         screenPopup.y = point.y + 6
-        if (windowedPopup) screenPopup.open()
-        else screenPopup.openFromPointer()
+    }
+    function openMenu() {
+        if (screenPopup.visible) {
+            closeMenu()
+            return
+        }
+        if (!screenPopup.parent) return
+        positionMenu()
+        screenPopup.openFromPointer()
     }
     Component.onCompleted: {
         syncSelection()
@@ -101,12 +103,17 @@ RowLayout {
     PickerPopup {
         id: screenPopup
         objectName: "displaySelectorPopup"
-        popupType: root.windowedPopup ? Popup.Window : Popup.Item
         parent: root.Overlay.overlay
         implicitWidth: Math.min(320, parent ? parent.width - 16 : 320)
         width: implicitWidth
         padding: 8
         transformOrigin: Popup.TopLeft
+        onHeightChanged: if (opened) root.positionMenu()
+        Connections {
+            target: screenPopup.parent
+            function onWidthChanged() { if (screenPopup.opened) root.positionMenu() }
+            function onHeightChanged() { if (screenPopup.opened) root.positionMenu() }
+        }
         contentItem: ColumnLayout {
             spacing: 6
             RowLayout {

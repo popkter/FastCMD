@@ -156,16 +156,16 @@ Item {
     }
 
     Component {
-        id: pickerNavigation
+        id: projectionRail
         MainNavigationRail {
-            required property WindowTitleBar titleBar
+            property var titleBar: null
             height: harness.height
             activePage: ""
             presetItems: []
-            pickerOpen: !!titleBar?.devicePopupVisible
             property int requests: 0
             onPageRequested: pageId => {
-                titleBar.closeDevicePopups()
+                if (titleBar)
+                    titleBar.closeDevicePopups()
                 activePage = pageId
                 ++requests
             }
@@ -728,6 +728,9 @@ Item {
                 property bool nativeVisible: false
                 property bool inputBlocked: false
                 property int hides: 0
+                property bool scrcpyBackingActive: false
+                property string scrcpyBackingImageUrl: ""
+                property var scrcpyBackingRect
                 property var selectedTool: ({ id: "preset.android.scrcpy", uses_android_device: true })
                 property var androidDevices: [{ serial: "first" }, { serial: "other" }]
                 property bool androidDeviceRefreshing: false
@@ -760,64 +763,68 @@ Item {
                 terminalTabsVisible: false, presetActionsVisible: data.inTitle,
                 presetToolController: backend, androidBackend: backend
             })
+            // The rail sits outside the harness so it never intercepts picker input.
+            const rail = createTemporaryObject(projectionRail, harness, {
+                x: harness.width, titleBar: title
+            })
             const workspace = createTemporaryObject(projectionWorkspace, harness, {
                 actionsInTitleBar: data.inTitle, controller: backend, androidController: backend,
-                projectionPickerVisible: Qt.binding(() => title.devicePopupVisible)
+                projectionPickerVisible: Qt.binding(() => title.deviceOverlayVisible || rail.hintsVisible)
             })
+            // An open picker owns keyboard focus, so the rail escalates its
+            // Alt shortcuts to the application scope while one is active.
+            rail.pickerOpen = Qt.binding(() => title.deviceOverlayVisible
+                                         || workspace.projectionPickerVisible)
             const host = data.inTitle ? title : workspace
             const selector = findChild(host, data.inTitle ? "titleBarDeviceSelector" : "toolDeviceSelector")
             verify(selector && selector.visible && selector.enabled)
-            function verifyPopupWindow(menu) {
-                verify(menu.contentItem.Window.window !== harness.Window.window)
-                // A native move event can arrive after the popup opens.
-                tryVerify(() => {
-                    const anchor = menu.parent.mapToGlobal(menu.x, menu.y)
-                    const surface = menu.surface.mapToGlobal(0, 0)
-                    return Math.abs(surface.x - anchor.x) <= 1 && Math.abs(surface.y - anchor.y) <= 1
-                })
+            // Pickers are in-app overlay popups inside the main window.
+            function verifyInAppPopup(menu, trigger) {
+                compare(menu.contentItem.Window.window, harness.Window.window)
+                verify(!menu.surface.fillsPopupWindow)
                 compare(menu.height, menu.contentItem.implicitHeight + menu.topPadding + menu.bottomPadding)
                 compare(menu.surface.width, menu.width)
                 compare(menu.surface.height, menu.height)
-                compare(menu.contentItem.Window.window.width, menu.width)
-                compare(menu.contentItem.Window.window.height, menu.height)
+                const origin = trigger.mapToItem(menu.parent, 0, 0)
+                const expectedX = Math.max(8, Math.min(origin.x, menu.parent.width - menu.width - 8))
+                fuzzyCompare(menu.x, expectedX, 1)
+                verify(menu.x >= 8 && menu.x + menu.width <= menu.parent.width - 8)
+                verify(menu.y >= origin.y)
                 verify(backend.nativeVisible && backend.inputBlocked)
             }
             tryCompare(backend, "nativeVisible", true)
             const placeholder = findChild(workspace, "projectionPlaceholder")
             verify(!placeholder.visible)
+            const backing = findChild(workspace, "projectionBackingFrame")
+            verify(!!backing && !backing.visible)
             if (data.inTitle) {
                 const nameTip = findChild(selector, "deviceNameToolTip")
                 mouseMove(selector, 40, 12)
                 tryCompare(nameTip, "opened", true)
                 compare(nameTip.text, backend.selectedAndroidDevice.label)
-                verify(nameTip.contentItem.Window.window !== harness.Window.window)
-                verify(backend.nativeVisible && !backend.inputBlocked && !selector.popupVisible)
+                compare(nameTip.contentItem.Window.window, harness.Window.window)
+                // The in-app tooltip also triggers the overlay handoff.
+                verify(selector.toolTipVisible && selector.overlayVisible)
+                tryCompare(backend, "inputBlocked", true)
+                verify(backend.nativeVisible)
                 mouseMove(workspace, 10, 100)
                 tryCompare(nameTip, "visible", false)
+                tryCompare(selector, "overlayVisible", false)
+                tryCompare(backend, "inputBlocked", false)
             }
-            // Native popup dismissal precedes delivery of the same press to
-            // the trigger. The release can arrive in a later event loop turn.
+            // The same click that dismisses an in-app popup still reaches the
+            // trigger; it must toggle the picker closed without reopening it.
             function dismissFromTrigger(menu, trigger) {
-                const point = trigger.mapToItem(menu.contentItem, trigger.width / 2, trigger.height / 2)
-                mousePress(menu.contentItem, point.x, point.y)
-                verify(!menu.visible)
-                mousePress(trigger)
-                wait(0)
-                mouseRelease(trigger)
-                verify(!menu.visible && !backend.inputBlocked && backend.nativeVisible)
+                mouseClick(trigger)
+                tryCompare(menu, "opened", false)
+                tryCompare(backend, "inputBlocked", false)
+                verify(backend.nativeVisible)
+                // The dismissal flag resets only when control returns to the
+                // event loop; a real pointer's next click always arrives later.
+                tryCompare(menu, "dismissedThisEvent", false)
                 mouseClick(trigger)
                 tryCompare(menu, "opened", true)
             }
-            mouseClick(findChild(host, "displayListButton"))
-            const screens = findChild(host, "displaySelectorPopup")
-            tryCompare(screens, "opened", true)
-            verifyPopupWindow(screens)
-            compare(screens.width, 320)
-            mouseClick(findChild(screens.contentItem, "displayPopupRefresh"))
-            compare(backend.scrcpyDisplays.refreshes, 1)
-            verify(screens.opened && backend.nativeVisible && backend.inputBlocked)
-            dismissFromTrigger(screens, findChild(host, "displayListButton"))
-            // Deliver the outside press to the popup window, as the native mouse grab does.
             function clickOutside(menu) {
                 const content = menu.contentItem
                 const outside = workspace.mapToItem(content, workspace.width - 50, workspace.height - 50)
@@ -828,12 +835,46 @@ Item {
                 wait(0)
                 verify(backend.nativeVisible && !backend.inputBlocked)
             }
+            mouseClick(findChild(host, "displayListButton"))
+            const screens = findChild(host, "displaySelectorPopup")
+            tryCompare(screens, "opened", true)
+            verifyInAppPopup(screens, findChild(host, "displayIdInput").parent)
+            compare(screens.width, 320)
+            mouseClick(findChild(screens.contentItem, "displayPopupRefresh"))
+            compare(backend.scrcpyDisplays.refreshes, 1)
+            verify(screens.opened && backend.nativeVisible && backend.inputBlocked)
+            // The backing frame image tracks the controller handoff while a picker
+            // is open, pinned to the exact native rect reported by the controller.
+            backend.scrcpyBackingRect = Qt.rect(40, 30, 260, 180)
+            backend.scrcpyBackingImageUrl = "image://scrcpy/frame?v=1"
+            verify(!backing.visible)
+            backend.scrcpyBackingActive = true
+            tryCompare(backing, "visible", true)
+            const surface = findChild(workspace, "projectionSurface")
+            verify(!!surface)
+            const mappedOrigin = surface.mapFromItem(null, 40, 30)
+            fuzzyCompare(backing.x, mappedOrigin.x, 0.01)
+            fuzzyCompare(backing.y, mappedOrigin.y, 0.01)
+            compare(backing.width, 260)
+            compare(backing.height, 180)
+            // Moving the reported rect re-pins the image without waiting for a poll.
+            backend.scrcpyBackingRect = Qt.rect(60, 50, 200, 120)
+            const remappedOrigin = surface.mapFromItem(null, 60, 50)
+            fuzzyCompare(backing.x, remappedOrigin.x, 0.01)
+            fuzzyCompare(backing.y, remappedOrigin.y, 0.01)
+            compare(backing.width, 200)
+            compare(backing.height, 120)
+            backend.scrcpyBackingActive = false
+            tryCompare(backing, "visible", false)
+            backend.scrcpyBackingImageUrl = ""
+            backend.scrcpyBackingRect = undefined
+            dismissFromTrigger(screens, findChild(host, "displayListButton"))
             clickOutside(screens)
             compare(backend.scrcpyDisplays.selectedId, "0")
             const devices = findChild(selector, "toolDevicePopup")
             mouseClick(selector)
             tryCompare(devices, "opened", true)
-            verifyPopupWindow(devices)
+            verifyInAppPopup(devices, selector)
             compare(backend.deviceRefreshes, 1)
             mouseClick(findChild(devices.contentItem, "devicePopupRefresh"))
             compare(backend.deviceRefreshes, 2)
@@ -853,9 +894,28 @@ Item {
             tryCompare(screens, "visible", false)
             compare(backend.scrcpyDisplays.selectedId, "2")
             verify(backend.nativeVisible && !backend.inputBlocked)
-            let rail
+            // A pointer hover that expands a navigation tip into the overlay
+            // also lowers the native video.
+            rail.z = 5
+            rail.x = harness.width - rail.width
+            mouseMove(rail, rail.width / 2, 60)
+            tryCompare(rail, "hintsVisible", true)
+            tryCompare(backend, "inputBlocked", true)
+            verify(backend.nativeVisible)
+            mouseMove(harness, 5, 5)
+            tryCompare(rail, "hintsVisible", false)
+            tryCompare(backend, "inputBlocked", false)
+            rail.x = harness.width
+            rail.z = 0
+            // In-place Alt keycaps inside the rail never lower the projection.
+            rail.altHeld = true
+            tryCompare(rail, "shortcutHintsVisible", true)
+            compare(rail.hintsVisible, false)
+            compare(backend.inputBlocked, false)
+            verify(backend.nativeVisible)
+            rail.altHeld = false
+            tryCompare(rail, "shortcutHintsVisible", false)
             if (data.inTitle) {
-                rail = createTemporaryObject(pickerNavigation, harness, {titleBar: title})
                 harness.Window.window.requestActivate()
                 tryCompare(harness.Window.window, "active", true)
                 selector.openDeviceMenu(true)
@@ -863,11 +923,11 @@ Item {
                 keyClick(Qt.Key_Down)
                 compare(devices.contentItem.keyboardIndex, 0)
                 rail.shortcutsEnabled = false
-                keyClick(Qt.Key_2, Qt.AltModifier)
+                keyClick(Qt.Key_Q, Qt.AltModifier)
                 compare(rail.requests, 0)
                 verify(devices.opened && backend.inputBlocked)
                 rail.shortcutsEnabled = true
-                keyClick(Qt.Key_2, Qt.AltModifier)
+                keyClick(Qt.Key_Q, Qt.AltModifier)
                 compare(rail.requests, 1)
                 compare(rail.activePage, "custom")
                 tryCompare(devices, "visible", false)
@@ -875,7 +935,7 @@ Item {
                 verify(backend.nativeVisible && !backend.inputBlocked)
                 mouseClick(findChild(host, "displayListButton"))
                 tryCompare(screens, "opened", true)
-                keyClick(Qt.Key_1, Qt.AltModifier)
+                keyClick(Qt.Key_T, Qt.AltModifier)
                 compare(rail.requests, 2)
                 compare(rail.activePage, "terminal")
                 tryCompare(screens, "visible", false)
@@ -909,7 +969,7 @@ Item {
             tryCompare(screens, "opened", true)
             compare(screens.contentItem.Window.window, harness.Window.window)
             if (data.inTitle) {
-                keyClick(Qt.Key_2, Qt.AltModifier)
+                keyClick(Qt.Key_Q, Qt.AltModifier)
                 compare(rail.requests, 3)
                 tryCompare(screens, "visible", false)
             } else {
@@ -1226,7 +1286,9 @@ Item {
                 mouseClick(findChild(loader.item, "terminalSwitchVerticalButton"))
                 tryCompare(transition, "progress", 1)
                 tryCompare(content, "x", controller.terminalSidebarWidth + 10)
-                verify(terminal.width < fullWidth)
+                // The held viewport width is released one event-loop pass after
+                // the animation reaches its final value, when switching flips.
+                tryVerify(() => terminal.width < fullWidth)
                 controller.activateTerminalTab("extra8")
                 const verticalSwitchX = toHorizontal.mapToItem(title, 0, 0).x
                 mouseClick(toHorizontal)
@@ -1513,6 +1575,256 @@ Item {
             compare(controller.activeTerminalTabId, "second")
             mouseClick(tab, tab.width / 2, tab.height / 2, Qt.MiddleButton)
             compare(controller.closedTabId, "second")
+        }
+
+        function activateHostWindow(item) {
+            const hostWindow = item.Window.window
+            hostWindow.requestActivate()
+            tryCompare(hostWindow, "active", true)
+        }
+
+        function test_altNumberShortcuts_data() {
+            return [{ tag: "horizontal", vertical: false }, { tag: "vertical", vertical: true }]
+        }
+        function test_altNumberShortcuts(data) {
+            bar.vertical = data.vertical
+            controller.terminalTabs = ["one", "two", "three"].map((tabId, index) => ({
+                tabId: tabId, title: tabId, active: index === 0, groupId: ""
+            }))
+            controller.activeTerminalTabId = "one"
+            waitForRendering(bar)
+            activateHostWindow(bar)
+            // Alt+1..3 switch viewport-visible tabs in both layouts.
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "two")
+            keyClick(Qt.Key_3, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "three")
+            keyClick(Qt.Key_1, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "one")
+            // Unmapped digits are silently consumed.
+            keyClick(Qt.Key_9, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "one")
+            // The legacy Ctrl+digit bindings no longer switch tabs.
+            keyClick(Qt.Key_2, Qt.ControlModifier)
+            keyClick(Qt.Key_3, Qt.ControlModifier)
+            compare(controller.activeTerminalTabId, "one")
+        }
+
+        function test_altHintTiming() {
+            compare(Theme.shortcutHintDelay, 240)
+            waitForRendering(bar)
+            activateHostWindow(bar)
+            // A short press of Alt never reveals the keycaps.
+            bar.altHeld = true
+            wait(Theme.shortcutHintDelay / 3)
+            compare(bar.altHintsVisible, false)
+            bar.altHeld = false
+            compare(bar.altHintsVisible, false)
+            // A quick Alt+2 switches immediately, without waiting for hints.
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "second")
+            compare(bar.altHintsVisible, false)
+            // Holding Alt past the threshold reveals the inline keycaps 1..9.
+            bar.altHeld = true
+            tryCompare(bar, "altHintsVisible", true)
+            for (const [tabId, digit] of [["first", "1"], ["second", "2"]]) {
+                const badge = findChild(bar, "terminalTabShortcutBadge_" + tabId)
+                verify(badge)
+                tryCompare(badge, "visible", true)
+                compare(badge.children[0].text, digit)
+                compare(badge.children[0].font.weight, Font.Bold)
+            }
+            verify(findChild(bar, "terminalTabShortcutBadge_missing") === null)
+            // Releasing Alt hides the keycaps again.
+            bar.altHeld = false
+            tryCompare(bar, "altHintsVisible", false)
+            tryCompare(findChild(bar, "terminalTabShortcutBadge_first"), "visible", false)
+        }
+
+        function test_collapsedGroupNumbering() {
+            bar.vertical = true
+            controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: true }]
+            controller.terminalTabs = [
+                { tabId: "first", title: "First", active: true, groupId: "" },
+                { tabId: "g1", title: "G1", groupId: "work" },
+                { tabId: "g2", title: "G2", groupId: "work" },
+                { tabId: "third", title: "Third", groupId: "" }
+            ]
+            waitForRendering(bar)
+            // Scheme A: collapsed group members get no number; the remaining
+            // visible tabs keep continuous numbers.
+            compare(bar.shortcutNumberForTab("first"), 1)
+            compare(bar.shortcutNumberForTab("g1"), 0)
+            compare(bar.shortcutNumberForTab("g2"), 0)
+            compare(bar.shortcutNumberForTab("third"), 2)
+            activateHostWindow(bar)
+            keyClick(Qt.Key_1, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "first")
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "third")
+            // Expanding the group renumbers immediately and continuously.
+            bar.toggleGroup("work")
+            compare(controller.terminalTabGroups[0].collapsed, false)
+            compare(bar.shortcutNumberForTab("first"), 1)
+            compare(bar.shortcutNumberForTab("g1"), 2)
+            compare(bar.shortcutNumberForTab("g2"), 3)
+            compare(bar.shortcutNumberForTab("third"), 4)
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "g1")
+            // Collapsing again restores the compact numbering.
+            bar.toggleGroup("work")
+            compare(controller.terminalTabGroups[0].collapsed, true)
+            compare(bar.shortcutNumberForTab("g1"), 0)
+            compare(bar.shortcutNumberForTab("g2"), 0)
+            compare(bar.shortcutNumberForTab("third"), 2)
+        }
+
+        function test_viewportNumberingHorizontalScrolled() {
+            bar.vertical = false
+            bar.width = 260
+            const tabs = []
+            for (let i = 0; i < 10; ++i)
+                tabs.push({ tabId: "tab" + i, title: "Shell " + i, active: i === 0, groupId: "" })
+            controller.terminalTabs = tabs
+            controller.activeTerminalTabId = "tab0"
+            waitForRendering(bar)
+            const flick = findChild(bar, "terminalTabFlick")
+            verify(bar.tabsOverflowing)
+            const extent = bar.responsiveTerminalTabWidth
+            const stride = extent + 4
+            // Leave only a clipped sliver of tab1 at the leading edge: it must
+            // not steal Alt+1 from the first sufficiently visible tab.
+            flick.contentX = stride + extent - 6
+            waitForRendering(bar)
+            compare(bar.viewportShortcutTabs[0].tabId, "tab2")
+            compare(bar.shortcutNumberForTab("tab0"), 0)
+            compare(bar.shortcutNumberForTab("tab1"), 0)
+            compare(bar.shortcutNumberForTab("tab2"), 1)
+            activateHostWindow(bar)
+            keyClick(Qt.Key_1, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "tab2")
+            // Holding Alt never scrolls the strip.
+            const scrolled = flick.contentX
+            bar.altHeld = true
+            tryCompare(bar, "altHintsVisible", true)
+            compare(findChild(bar, "terminalTabShortcutBadge_tab2").children[0].text, "1")
+            compare(flick.contentX, scrolled)
+            bar.altHeld = false
+            tryCompare(bar, "altHintsVisible", false)
+            // Scrolling further renumbers the viewport continuously.
+            flick.contentX = 3 * stride
+            waitForRendering(bar)
+            compare(bar.viewportShortcutTabs[0].tabId, "tab3")
+            compare(bar.shortcutNumberForTab("tab3"), 1)
+        }
+
+        function test_viewportNumberingVerticalScrolled() {
+            bar.vertical = true
+            const tabs = []
+            for (let i = 0; i < 15; ++i)
+                tabs.push({ tabId: "tab" + i, title: "Shell " + i, active: i === 0, groupId: "" })
+            controller.terminalTabs = tabs
+            controller.activeTerminalTabId = "tab0"
+            waitForRendering(bar)
+            const flick = findChild(bar, "terminalTabFlick")
+            verify(flick.contentHeight > flick.height)
+            const stride = 34 + 4
+            // Leave only a clipped sliver of tab3 at the leading edge.
+            flick.contentY = 3 * stride + 34 - 8
+            waitForRendering(bar)
+            compare(bar.viewportShortcutTabs[0].tabId, "tab4")
+            compare(bar.shortcutNumberForTab("tab3"), 0)
+            compare(bar.shortcutNumberForTab("tab4"), 1)
+            activateHostWindow(bar)
+            keyClick(Qt.Key_1, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "tab4")
+            const scrolled = flick.contentY
+            bar.altHeld = true
+            tryCompare(bar, "altHintsVisible", true)
+            compare(flick.contentY, scrolled)
+            compare(findChild(bar, "terminalTabShortcutBadge_tab4").children[0].text, "1")
+            bar.altHeld = false
+            tryCompare(bar, "altHintsVisible", false)
+        }
+
+        function test_collapsedSidebarAltShortcuts() {
+            bar.visible = false
+            controller.terminalTabs = ["first", "second", "third"].map((tabId, index) => ({
+                tabId: tabId, title: tabId, active: index === 0, groupId: ""
+            }))
+            const consolePage = createTemporaryObject(consoleComponent, harness, { controller: controller })
+            verify(consolePage)
+            waitForRendering(consolePage)
+            const sidebar = findChild(consolePage, "verticalTerminalTabs")
+            verify(sidebar)
+            compare(consolePage.verticalTabs, true)
+            compare(consolePage.hiddenSidebarShortcuts, false)
+            compare(sidebar.shortcutsEnabled, true)
+            // Ctrl+B collapses the vertical sidebar.
+            activateHostWindow(consolePage)
+            keyClick(Qt.Key_B, Qt.ControlModifier)
+            tryCompare(consolePage, "sidebarFraction", 0)
+            tryCompare(consolePage, "hiddenSidebarShortcuts", true)
+            compare(sidebar.shortcutsEnabled, false)
+            // Alt+1..9 now switch the collapsed sidebar's visible tabs.
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "second")
+            keyClick(Qt.Key_3, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "third")
+            keyClick(Qt.Key_1, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "first")
+            // Reopening the sidebar hands the digits back to the strip.
+            keyClick(Qt.Key_B, Qt.ControlModifier)
+            tryCompare(consolePage, "sidebarFraction", 1)
+            tryCompare(consolePage, "hiddenSidebarShortcuts", false)
+            tryCompare(sidebar, "shortcutsEnabled", true)
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "second")
+        }
+
+        function test_altShortcutSuppression() {
+            waitForRendering(bar)
+            activateHostWindow(bar)
+            // Renaming a tab disables the digit shortcuts and hides badges.
+            bar.beginRename("first")
+            compare(bar.shortcutsEnabled, false)
+            bar.altHeld = true
+            wait(Theme.shortcutHintDelay * 2)
+            compare(bar.altHintsVisible, false)
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "first")
+            bar.cancelRename("first")
+            compare(bar.shortcutsEnabled, true)
+            // An open group dialog blocks the shortcuts as well.
+            controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: false }]
+            bar.editGroup("work")
+            const editor = findChild(bar, "terminalGroupEditor")
+            tryCompare(editor, "opened", true)
+            compare(bar.shortcutsEnabled, false)
+            keyClick(Qt.Key_2, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "first")
+            editor.close()
+            tryCompare(editor, "visible", false)
+            tryCompare(bar, "shortcutsEnabled", true)
+            // shortcutsAllowed = false silences the strip completely.
+            bar.shortcutsAllowed = false
+            compare(bar.shortcutsEnabled, false)
+            bar.altHeld = true
+            wait(Theme.shortcutHintDelay * 2)
+            compare(bar.altHintsVisible, false)
+            keyClick(Qt.Key_9, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "first")
+            bar.shortcutsAllowed = true
+            bar.altHeld = false
+            // Overflow: Alt+9 with only two tabs is consumed silently.
+            failOnWarning(/.*/)
+            compare(bar.shortcutsEnabled, true)
+            bar.altHeld = true
+            tryCompare(bar, "altHintsVisible", true)
+            keyClick(Qt.Key_9, Qt.AltModifier)
+            compare(controller.activeTerminalTabId, "first")
+            bar.altHeld = false
+            tryCompare(bar, "altHintsVisible", false)
         }
     }
 }

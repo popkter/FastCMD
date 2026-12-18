@@ -435,6 +435,7 @@ ApplicationWindow {
             createVerticalTab: fromPointer => terminalPage.createTab(fromPointer)
             terminalTabsVisible: window.developerSelected && !window.settingsSelected
             terminalTabsEnabled: !window.applicationOverlayVisible
+            altHeld: !!window.chromeController?.altHeld
             onTerminalFocusRequested: Qt.callLater(terminalPage.focusTerminal)
             onToastRequested: function(message, error) { customTransferToast.showMessage(message, error) }
             scriptActionsVisible: !window.settingsSelected && !window.developerSelected
@@ -565,7 +566,7 @@ ApplicationWindow {
                         videoBackend: window.videoBackend
                         compact: window.compactContentActions
                         overlaysVisible: window.applicationOverlayVisible
-                        projectionPickerVisible: titleBar.devicePopupVisible
+                        projectionPickerVisible: titleBar.deviceOverlayVisible || navigationRail.hintsVisible
                     }
 
                     TerminalPage {
@@ -576,6 +577,8 @@ ApplicationWindow {
                         tabLayoutTransition: terminalTabLayoutTransition
                         parentWindow: window
                         tabsInTitleBar: window.customTitleBar
+                        altHeld: !!window.chromeController?.altHeld
+                        shortcutsEnabled: !window.applicationOverlayVisible
                         createTitleBarTab: fromPointer => titleBar.createHorizontalTab(fromPointer)
                         onCreateScriptRequested: function(command, kind) {
                             window.openCommandEditorForCreate(command, kind)

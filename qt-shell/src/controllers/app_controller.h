@@ -7,13 +7,16 @@
 #include <QRectF>
 #include <QStringList>
 #include <deque>
+#include <memory>
 #include <optional>
 
 class RustBridge;
 class AndroidController;
 class ScrcpyWindowHost;
+class QQuickImageProvider;
 class QWindow;
 class QTimer;
+struct ScrcpyFrameStore;
 
 class AppController : public QObject {
     Q_OBJECT
@@ -36,6 +39,9 @@ class AppController : public QObject {
     Q_PROPERTY(QString customScriptSearchQuery READ customScriptSearchQuery NOTIFY toolSearchQueryChanged)
     Q_PROPERTY(QString presetSearchQuery READ presetSearchQuery NOTIFY toolSearchQueryChanged)
     Q_PROPERTY(QObject* scrcpyDisplays READ scrcpyDisplays CONSTANT)
+    Q_PROPERTY(bool scrcpyBackingActive READ scrcpyBackingActive NOTIFY scrcpyBackingChanged)
+    Q_PROPERTY(QString scrcpyBackingImageUrl READ scrcpyBackingImageUrl NOTIFY scrcpyBackingChanged)
+    Q_PROPERTY(QRectF scrcpyBackingRect READ scrcpyBackingRect NOTIFY scrcpyBackingChanged)
     Q_PROPERTY(QStringList openCardIds READ openCardIds NOTIFY openCardIdsChanged)
 public:
     explicit AppController(RustBridge *bridge, AndroidController *androidController,
@@ -61,6 +67,11 @@ public:
     QString presetSearchQuery() const { return m_queries.value(QStringLiteral("preset")); }
     QObject *scrcpyDisplays() const { return m_scrcpy; }
     QStringList openCardIds() const { return m_cards.values(); }
+    bool scrcpyBackingActive() const;
+    QString scrcpyBackingImageUrl() const;
+    QRectF scrcpyBackingRect() const;
+    // Registered on the QML engine as "scrcpy"; the engine owns and deletes it.
+    QQuickImageProvider *createScrcpyImageProvider() const;
     Q_INVOKABLE QVariantMap parameterValuesFor(const QString &toolId);
     Q_INVOKABLE QVariantMap selectedParameterValues() { return parameterValuesFor(m_selected); }
     Q_INVOKABLE void updateParameterValue(const QString &id, const QVariant &value, bool immediate = false) { setParameterValueFor(m_selected,id,value,immediate); }
@@ -139,6 +150,7 @@ signals:
     void toolSortModeChanged();
     void customToolsChanged();
     void openCardIdsChanged();
+    void scrcpyBackingChanged();
     void pythonDoctorStateChanged();
     void pythonDoctorWarning(const QString &message);
     void pythonDoctorInstallSuggestion(const QString &packages);
@@ -186,6 +198,7 @@ private:
     QObject *m_android;
     ScrcpyDisplayController *m_scrcpy;
     ScrcpyWindowHost *m_projection;
+    std::shared_ptr<ScrcpyFrameStore> m_scrcpyStore;
     QString m_projectionError;
     ToolListModel *m_model;
     QVariantList m_tools;
@@ -213,6 +226,9 @@ class ToolSessionController : public QObject {
     Q_PROPERTY(QString consoleText READ consoleText NOTIFY consoleTextChanged)
     Q_PROPERTY(int usageCount READ usageCount NOTIFY usageCountChanged)
     Q_PROPERTY(QObject* scrcpyDisplays READ scrcpyDisplays CONSTANT)
+    Q_PROPERTY(bool scrcpyBackingActive READ scrcpyBackingActive NOTIFY scrcpyBackingChanged)
+    Q_PROPERTY(QString scrcpyBackingImageUrl READ scrcpyBackingImageUrl NOTIFY scrcpyBackingChanged)
+    Q_PROPERTY(QRectF scrcpyBackingRect READ scrcpyBackingRect NOTIFY scrcpyBackingChanged)
 public:
     explicit ToolSessionController(AppController *backend, const QString &id);
     QString toolId() const { return m_id; }
@@ -222,6 +238,9 @@ public:
     QString consoleText() const { return m_backend->consoleFor(m_id); }
     int usageCount() const { return m_backend->usageFor(m_id); }
     QObject *scrcpyDisplays() const { return m_backend->scrcpyDisplays(); }
+    bool scrcpyBackingActive() const { return m_backend->scrcpyBackingActive(); }
+    QString scrcpyBackingImageUrl() const { return m_backend->scrcpyBackingImageUrl(); }
+    QRectF scrcpyBackingRect() const { return m_backend->scrcpyBackingRect(); }
     Q_INVOKABLE QVariantMap parameterValues() { return m_backend->parameterValuesFor(m_id); }
     Q_INVOKABLE void updateParameterValue(const QString &id, const QVariant &value, bool immediate = false) { m_backend->setParameterValueFor(m_id,id,value,immediate); }
     Q_INVOKABLE bool resetParameterValue(const QString &id) { return m_backend->resetParameterValueFor(m_id,id); }
@@ -256,6 +275,7 @@ signals:
     void consoleTextChanged();
     void usageCountChanged();
     void parameterValuesChanged();
+    void scrcpyBackingChanged();
 private:
     AppController *m_backend;
     QString m_id;

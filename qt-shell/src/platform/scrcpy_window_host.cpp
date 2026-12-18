@@ -1,10 +1,15 @@
 #include "scrcpy_window_host.h"
 
 #include <QRegularExpression>
+#include <QQuickWindow>
 #include <QWindow>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
 
 namespace {
 constexpr int discoveryIntervalMs = 10;
@@ -79,14 +84,89 @@ bool hasGeometry(HWND child, HWND parent, const QRect &expected) {
            && expected == QRect(rect.left - origin.x, rect.top - origin.y,
                                 rect.right - rect.left, rect.bottom - rect.top);
 }
+
+// Capture the child's current frame for the in-app backing surface. PrintWindow
+// with PW_RENDERFULLCONTENT covers most renderers; the flip-model DXGI surfaces
+// of SDL3 leave the buffer untouched, so an all-zero buffer falls back to BitBlt.
+QImage captureChildFrame(HWND child) {
+    RECT rc{};
+    if (!GetWindowRect(child, &rc))
+        return {};
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0)
+        return {};
+    HDC screenDC = GetDC(nullptr);
+    if (!screenDC)
+        return {};
+    HDC memDC = CreateCompatibleDC(screenDC);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h; // Top-down rows, matching QImage's layout.
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    // CreateDIBSection returns a zero-initialized buffer.
+    HBITMAP dib = CreateDIBSection(screenDC, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!memDC || !dib || !bits) {
+        if (dib) DeleteObject(dib);
+        if (memDC) DeleteDC(memDC);
+        ReleaseDC(nullptr, screenDC);
+        return {};
+    }
+    const HGDIOBJ previous = SelectObject(memDC, dib);
+    bool captured = PrintWindow(child, memDC, PW_RENDERFULLCONTENT) == TRUE;
+    if (captured) {
+        const auto *pixels = static_cast<const quint32 *>(bits);
+        bool content = false;
+        for (qsizetype i = 0, count = qsizetype(w) * h; i < count; ++i) {
+            if (pixels[i] != 0) {
+                content = true;
+                break;
+            }
+        }
+        captured = content;
+    }
+    if (!captured)
+        BitBlt(memDC, 0, 0, w, h, screenDC, rc.left, rc.top, SRCCOPY);
+    QImage frame(w, h, QImage::Format_RGB32);
+    for (int y = 0; y < h; ++y) {
+        const auto *source = reinterpret_cast<const quint32 *>(
+            static_cast<uchar *>(bits) + qsizetype(y) * w * 4);
+        auto *target = reinterpret_cast<QRgb *>(frame.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const quint32 bgra = source[x];
+            target[x] = qRgb((bgra >> 16) & 0xff, (bgra >> 8) & 0xff, bgra & 0xff);
+        }
+    }
+    SelectObject(memDC, previous);
+    DeleteObject(dib);
+    DeleteDC(memDC);
+    ReleaseDC(nullptr, screenDC);
+    return frame;
+}
 } // namespace
 #endif
 
 ScrcpyWindowHost::ScrcpyWindowHost(QObject *parent) : QObject(parent) {
     connect(&m_timer, &QTimer::timeout, this, &ScrcpyWindowHost::discoverWindow);
+    m_overlayHideFallback.setSingleShot(true);
+    m_overlayHideFallback.setInterval(50);
+    connect(&m_overlayHideFallback, &QTimer::timeout, this, [this] {
+        runOverlayHide(m_hideGeneration);
+    });
+    m_backingClearFallback.setSingleShot(true);
+    m_backingClearFallback.setInterval(50);
+    connect(&m_backingClearFallback, &QTimer::timeout, this, [this] {
+        runBackingClear(m_backingClearGeneration);
+    });
 }
 
 ScrcpyWindowHost::~ScrcpyWindowHost() {
+    cancelOverlayHide();
+    cancelBackingClear();
     restoreChildInput();
 }
 
@@ -104,6 +184,8 @@ void ScrcpyWindowHost::setHostWindow(QWindow *window) {
         return;
     if (m_window)
         disconnect(m_window, nullptr, this, nullptr);
+    cancelOverlayHide();
+    cancelBackingClear();
     m_window = window;
     if (window) {
         connect(window, &QWindow::visibilityChanged, this, &ScrcpyWindowHost::synchronize);
@@ -115,13 +197,18 @@ void ScrcpyWindowHost::setHostWindow(QWindow *window) {
 void ScrcpyWindowHost::setSession(quint32 pid, const QString &title) {
     if (pid == m_pid && title == m_title)
         return;
+    cancelOverlayHide();
+    cancelBackingClear();
 #ifdef Q_OS_WIN
     const HWND child = reinterpret_cast<HWND>(m_child);
     if (matchesSession(child, m_pid, m_title))
         ShowWindow(child, SW_HIDE);
 #endif
     restoreChildInput();
+    clearBackingFrame();
     m_timer.stop();
+    // A new session must never resurrect the previous session's last frame.
+    m_sessionLastFrame = {};
     m_pid = pid;
     m_title = title;
     m_child = 0;
@@ -136,12 +223,12 @@ void ScrcpyWindowHost::setSession(quint32 pid, const QString &title) {
 #endif
 }
 
-void ScrcpyWindowHost::setGeometry(const QRect &rect, bool visible, bool inputBlocked) {
-    if (m_rect == rect && m_visible == visible && m_inputBlocked == inputBlocked)
+void ScrcpyWindowHost::setGeometry(const QRect &rect, bool visible, bool overlayActive) {
+    if (m_rect == rect && m_visible == visible && m_overlayActive == overlayActive)
         return;
     m_rect = rect;
     m_visible = visible;
-    m_inputBlocked = inputBlocked;
+    m_overlayActive = overlayActive;
     synchronize();
 }
 
@@ -195,14 +282,92 @@ void ScrcpyWindowHost::discoverWindow() {
 #endif
 }
 
+void ScrcpyWindowHost::scheduleOverlayHide() {
+    ++m_hideGeneration;
+    const quint64 generation = m_hideGeneration;
+    auto *quick = qobject_cast<QQuickWindow *>(m_window.data());
+    if (!quick) {
+        // A plain QWindow presents no Qt frame; hide the child right away.
+        runOverlayHide(generation);
+        return;
+    }
+    quick->requestUpdate();
+    disconnect(m_frameSwapConnection);
+    m_frameSwapConnection = connect(quick, &QQuickWindow::frameSwapped, this,
+        [this, generation] { runOverlayHide(generation); }, Qt::QueuedConnection);
+    m_overlayHideFallback.start();
+}
+
+void ScrcpyWindowHost::cancelOverlayHide() {
+    ++m_hideGeneration;
+    disconnect(m_frameSwapConnection);
+    m_frameSwapConnection = {};
+    m_overlayHideFallback.stop();
+}
+
+void ScrcpyWindowHost::runOverlayHide(quint64 generation) {
+    if (generation != m_hideGeneration || !m_overlayActive)
+        return;
+    cancelOverlayHide();
+#ifdef Q_OS_WIN
+    const HWND child = reinterpret_cast<HWND>(m_child);
+    if (matchesSession(child, m_pid, m_title))
+        ShowWindow(child, SW_HIDE);
+#endif
+}
+
+void ScrcpyWindowHost::clearBackingFrame() {
+    if (!m_backingActive)
+        return;
+    m_backingActive = false;
+    m_backingFrame = {};
+    m_backingRect = {};
+    emit backingFrameChanged();
+}
+
+void ScrcpyWindowHost::scheduleBackingClear() {
+    ++m_backingClearGeneration;
+    const quint64 generation = m_backingClearGeneration;
+    auto *quick = qobject_cast<QQuickWindow *>(m_window.data());
+    if (!quick) {
+        // A plain QWindow presents no Qt frame; clear the backing right away.
+        runBackingClear(generation);
+        return;
+    }
+    // The restored child repaints behind the backing image, so keep the frame
+    // for one more swap to avoid a dark flash before SDL presents again.
+    quick->requestUpdate();
+    disconnect(m_backingClearSwapConnection);
+    m_backingClearSwapConnection = connect(quick, &QQuickWindow::frameSwapped, this,
+        [this, generation] { runBackingClear(generation); }, Qt::QueuedConnection);
+    m_backingClearFallback.start();
+}
+
+void ScrcpyWindowHost::cancelBackingClear() {
+    ++m_backingClearGeneration;
+    disconnect(m_backingClearSwapConnection);
+    m_backingClearSwapConnection = {};
+    m_backingClearFallback.stop();
+}
+
+void ScrcpyWindowHost::runBackingClear(quint64 generation) {
+    if (generation != m_backingClearGeneration || !m_backingActive || m_overlayActive)
+        return;
+    cancelBackingClear();
+    clearBackingFrame();
+}
+
 void ScrcpyWindowHost::synchronize() {
 #ifdef Q_OS_WIN
     const HWND child = reinterpret_cast<HWND>(m_child);
     if (!matchesSession(child, m_pid, m_title))
         return;
     if (!m_window) {
+        cancelOverlayHide();
+        cancelBackingClear();
         ShowWindow(child, SW_HIDE);
         restoreChildInput();
+        clearBackingFrame();
         return;
     }
     const HWND parent = reinterpret_cast<HWND>(m_window->winId());
@@ -212,28 +377,82 @@ void ScrcpyWindowHost::synchronize() {
             fail(QStringLiteral("无法将 scrcpy 投屏窗口嵌入工作台。"));
         return;
     }
-    const QRect rect = videoRect(m_rect, m_window->devicePixelRatio(), m_videoSize);
+    const qreal dpr = m_window->devicePixelRatio();
+    const QRect rect = videoRect(m_rect, dpr, m_videoSize);
+    // The backing surface must track the exact native video geometry, in
+    // logical parent coordinates, including resizes that settle while the
+    // overlay keeps the child hidden.
+    const QRectF logicalBackingRect(rect.x() / dpr, rect.y() / dpr,
+                                    rect.width() / dpr, rect.height() / dpr);
+    if (m_backingActive && logicalBackingRect != m_backingRect) {
+        m_backingRect = logicalBackingRect;
+        emit backingFrameChanged();
+    }
     const bool visible = m_visible && !rect.isEmpty() && m_window->isVisible()
                          && m_window->windowState() != Qt::WindowMinimized;
-    // Keep the live video visible under the picker. Only undo a disable that
-    // we applied to this HWND, never one that scrcpy had set itself.
-    if (visible && m_inputBlocked) {
-        if (IsWindowEnabled(child))
-            m_disabledByHost = !EnableWindow(child, FALSE) && !IsWindowEnabled(child);
-    } else {
-        restoreChildInput();
-    }
     // Compare the child's own visibility bit even while its parent is hidden.
     const bool shown = (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0;
-    if (!visible) {
-        if (shown)
-            ShowWindow(child, SW_HIDE);
-    } else if (!shown || !hasGeometry(child, parent, rect)) {
-        SetWindowPos(child, shown ? nullptr : HWND_TOP, rect.x(), rect.y(), rect.width(), rect.height(),
-                     (shown ? SWP_NOZORDER : 0) | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        if (!shown) {
-            InvalidateRect(child, nullptr, FALSE);
-            UpdateWindow(child);
+    if (visible && m_overlayActive) {
+        // In-app pickers render above the child, so lower it behind the Qt
+        // overlay: block input and hand the last frame to the backing surface.
+        // Only undo a disable that we applied, never one scrcpy set itself.
+        if (IsWindowEnabled(child))
+            m_disabledByHost = !EnableWindow(child, FALSE) && !IsWindowEnabled(child);
+        // The overlay reopened before a deferred clear ran; keep the frame.
+        cancelBackingClear();
+        if (!m_backingActive) {
+            if (shown) {
+                m_backingFrame = captureChildFrame(child);
+                if (!m_backingFrame.isNull())
+                    m_sessionLastFrame = m_backingFrame;
+                m_backingRect = logicalBackingRect;
+                ++m_backingRevision;
+                m_backingActive = true;
+                emit backingFrameChanged();
+                scheduleOverlayHide();
+            } else if (!m_sessionLastFrame.isNull()) {
+                // Returning to a hidden child (e.g. switching back to the
+                // scrcpy tab while navigation hints are already open) restores
+                // the cached frame immediately, without a native repaint.
+                m_backingFrame = m_sessionLastFrame;
+                m_backingRect = logicalBackingRect;
+                ++m_backingRevision;
+                m_backingActive = true;
+                emit backingFrameChanged();
+            }
+        }
+        // A child attached or replaced while the overlay is active stays hidden
+        // and disabled; geometry changes only settle once the overlay clears.
+    } else {
+        cancelOverlayHide();
+        restoreChildInput();
+        if (!visible) {
+            cancelBackingClear();
+            if (shown) {
+                // Cache the last frame before the tab switch hides the child so
+                // returning behind an open overlay shows it immediately.
+                const QImage last = captureChildFrame(child);
+                if (!last.isNull())
+                    m_sessionLastFrame = last;
+                ShowWindow(child, SW_HIDE);
+            }
+            clearBackingFrame();
+        } else {
+            if (!shown || !hasGeometry(child, parent, rect)) {
+                SetWindowPos(child, shown ? nullptr : HWND_TOP, rect.x(), rect.y(), rect.width(), rect.height(),
+                             (shown ? SWP_NOZORDER : 0) | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if (!shown) {
+                    InvalidateRect(child, nullptr, FALSE);
+                    UpdateWindow(child);
+                }
+            }
+            if (m_backingActive && qobject_cast<QQuickWindow *>(m_window.data())) {
+                // Keep the backing image behind the child for one more frame
+                // swap so its first presented frame lands before it disappears.
+                scheduleBackingClear();
+            } else {
+                clearBackingFrame();
+            }
         }
     }
     if (!m_embedded && GetParent(child) == parent && matchesSession(child, m_pid, m_title)) {
@@ -244,8 +463,12 @@ void ScrcpyWindowHost::synchronize() {
 }
 
 void ScrcpyWindowHost::fail(const QString &message) {
+    cancelOverlayHide();
+    cancelBackingClear();
     m_timer.stop();
     restoreChildInput();
+    clearBackingFrame();
+    m_sessionLastFrame = {};
     m_child = 0;
     emit embeddingFailed(m_pid, m_title, message);
 }

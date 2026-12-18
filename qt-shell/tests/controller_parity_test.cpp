@@ -512,11 +512,12 @@ void primaryNavigation() {
     QWindow popup;
     popup.setTransientParent(&window);
     alt(QEvent::KeyPress);
+    // Alt+Tab away must never leave the navigation hints stuck.
     QEvent deactivate(QEvent::WindowDeactivate);
     QCoreApplication::sendEvent(&window, &deactivate);
     QFocusEvent focusOut(QEvent::FocusOut);
     QCoreApplication::sendEvent(&window, &focusOut);
-    CHECK(chrome.altHeld());
+    CHECK(!chrome.altHeld());
     QKeyEvent release(QEvent::KeyRelease, Qt::Key_Alt, Qt::AltModifier);
     QCoreApplication::sendEvent(&popup, &release);
     CHECK(!chrome.altHeld());
@@ -1230,6 +1231,10 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
         QCoreApplication::sendPostedEvents(&plugins, QEvent::MetaCall);
         CHECK(controller.loaded() && controller.mediaAvailable() && !controller.mediaInstalling());
     }
+    // Proxy generation probes the reinstalled runtime before encoding, and that
+    // ffprobe child still holds the binary on Windows while the job runs. Wait
+    // for the scrub proxy to finish before simulating the external damage below.
+    CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
     const auto installedProbe = w.call("get_media_runtime").toObject().value("ffprobe").toString();
     CHECK(QFile::remove(installedProbe));
     // An already loaded video must detect external damage on the next failed

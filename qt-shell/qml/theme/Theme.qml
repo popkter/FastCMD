@@ -62,6 +62,8 @@ QtObject {
     readonly property int windowControlGlyphSize: 10
     readonly property int captionActionHeight: 28
     readonly property int tooltipDelay: 1000
+    // Long-press threshold that reveals in-place Alt shortcut keycaps.
+    readonly property int shortcutHintDelay: 240
     readonly property int tooltipMotionDuration: 140
     readonly property color sidebar: ThemeConfig.colorToken("sidebar", chromeBackground)
     readonly property color workspaceBackground: ThemeConfig.colorToken("workspaceBackground", surface)

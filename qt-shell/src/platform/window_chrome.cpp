@@ -72,6 +72,11 @@ WindowChromeController::WindowChromeController(QWindow *window, QObject *parent)
         window->setProperty("chromeController", QVariant::fromValue<QObject *>(this));
         // A transient popup can receive Alt events instead of its parent.
         QCoreApplication::instance()->installEventFilter(this);
+        // Alt+Tab can consume the release. Never leave hints stuck after the
+        // window loses active state or focus.
+        connect(window, &QWindow::activeChanged, this, [this] {
+            if (m_window && !m_window->isActive()) setAltHeld(false);
+        });
 #ifdef Q_OS_WIN
         m_altReleaseCheck.setInterval(25);
         connect(&m_altReleaseCheck, &QTimer::timeout, this, [this] {
@@ -189,7 +194,8 @@ bool WindowChromeController::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     if (watched == m_window) {
-        if (event->type() == QEvent::Hide) setAltHeld(false);
+        if (event->type() == QEvent::Hide || event->type() == QEvent::FocusOut)
+            setAltHeld(false);
         if (event->type() == QEvent::PlatformSurface) {
             const auto *surface = static_cast<QPlatformSurfaceEvent *>(event);
             if (surface->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
@@ -463,6 +469,10 @@ bool WindowChromeController::handleNativeMessage(void *message, qintptr *result)
         resetButtons();
         if (GetCapture() == hwnd) ReleaseCapture();
     }
+    // Alt+Tab away delivers the release to another application. An in-app
+    // overlay popup never deactivates this window, so pickers keep Alt working.
+    if (code == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE)
+        setAltHeld(false);
 #else
     Q_UNUSED(message); Q_UNUSED(result);
 #endif

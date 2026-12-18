@@ -11,7 +11,9 @@ Item {
     required property string label
     required property string iconName
     property string shortcutText: ""
-    property Item shortcutLayer: null
+    property string shortcutBadgeText: ""
+    property bool showShortcutBadge: false
+    readonly property bool shortcutBadgeShown: compact && showShortcutBadge && shortcutBadgeText.length > 0
     property bool selected: false
     property bool compact: false
     property bool dense: false
@@ -47,8 +49,8 @@ Item {
         anchors.fill: parent
         anchors.margins: root.selectionInset
         hovered: root.hovered
-        forceOpen: !!root.shortcutLayer && root.shortcutText.length > 0
-        overlayTarget: root.shortcutLayer
+        // The pill stays a pointer-hover affordance; holding Alt reveals the
+        // in-place keycap badge inside the rail instead of expanding this tip.
         available: root.compact
         activationSource: mouseArea
         controlScale: pressFeedback.scale
@@ -88,15 +90,63 @@ Item {
             spacing: root.compact ? 0 : Theme.space12
 
             Item { visible: root.compact; Layout.fillWidth: true }
-            MaterialIcon {
-                icon: root.iconName
-                iconSize: root.compact ? _visualPalette.navigationIconSize : 21
-                renderType: Text.QtRendering
-                color: root.selectedForeground ? (_visualPalette.navigationActiveIcon)
-                                     : (_visualPalette.navigationIcon)
+            // Fixed-size icon slot: revealing the keycap badge cross-fades in
+            // place and never shifts the surrounding layout.
+            Item {
                 Layout.preferredWidth: root.compact ? _visualPalette.navigationIconSize : 24
                 Layout.preferredHeight: root.compact ? _visualPalette.navigationIconSize : 32
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                MaterialIcon {
+                    anchors.centerIn: parent
+                    icon: root.iconName
+                    iconSize: root.compact ? _visualPalette.navigationIconSize : 21
+                    renderType: Text.QtRendering
+                    color: root.selectedForeground ? (_visualPalette.navigationActiveIcon)
+                                         : (_visualPalette.navigationIcon)
+                    opacity: root.shortcutBadgeShown ? 0 : 1
+                    scale: root.shortcutBadgeShown ? 0.82 : 1
+                    Behavior on opacity {
+                        enabled: !Theme.reducedMotion
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                    }
+                    Behavior on scale {
+                        enabled: !Theme.reducedMotion
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                    }
+                }
+                Rectangle {
+                    objectName: "navItemShortcutBadge"
+                    anchors.centerIn: parent
+                    width: 20
+                    height: 20
+                    radius: Theme.radiusTiny
+                    // Inverted keycap on the selected tint; tonal keycap with a
+                    // primary border everywhere else, readable in light, dark
+                    // and glass themes alike.
+                    color: root.selected ? _visualPalette.surface : _visualPalette.primaryContainer
+                    border.width: Theme.borderWidthThin
+                    border.color: root.selected
+                        ? (root.selectedForeground ? _visualPalette.navigationActiveIcon : _visualPalette.primary)
+                        : _visualPalette.primary
+                    opacity: root.shortcutBadgeShown ? 1 : 0
+                    scale: root.shortcutBadgeShown ? 1 : 0.82
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: !Theme.reducedMotion
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                    }
+                    Behavior on scale {
+                        enabled: !Theme.reducedMotion
+                        NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        text: root.shortcutBadgeText
+                        color: root.selected ? _visualPalette.textPrimary : _visualPalette.primaryText
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Font.Bold
+                    }
+                }
             }
             Text {
                 visible: !root.compact

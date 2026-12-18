@@ -845,76 +845,82 @@ Item {
             tryCompare(hostWindow, "active", true)
             const pages = ["terminal", "custom", "preset.android.recording",
                            "preset.android.scrcpy", "preset.video_preview", "preset.colors", "settings"]
+            const letters = ["T", "Q", "R", "P", "V", "C", "S"]
+            const keyCodes = [Qt.Key_T, Qt.Key_Q, Qt.Key_R, Qt.Key_P, Qt.Key_V, Qt.Key_C, Qt.Key_S]
             const buttons = pages.map(id => findChild(rail, id + "NavButton"))
             const update = findChild(rail, "updateNavButton")
             mouseMove(harness, 450, 400)
             waitForRendering(rail)
+            compare(Theme.shortcutHintDelay, 240)
+            tryCompare(rail, "hintsVisible", false)
+            compare(rail.shortcutHintsVisible, false)
+            // A short press of Alt reveals neither keycaps nor overlay hints.
             rail.altHeld = true
-            wait(Theme.tooltipDelay / 3)
-            verify(buttons.every(button => !button.labelExpanded))
+            wait(Theme.shortcutHintDelay / 3)
+            verify(!rail.shortcutHintsVisible)
+            verify(buttons.every(button => !button.shortcutBadgeShown))
             rail.altHeld = false
-            wait(Theme.tooltipDelay)
-            verify(buttons.every(button => !button.labelExpanded))
+            wait(Theme.shortcutHintDelay)
+            verify(buttons.every(button => !button.shortcutBadgeShown))
+            // Holding Alt past the threshold reveals in-place keycaps only:
+            // the hover tips stay closed and nothing expands into the overlay.
             rail.altHeld = true
-            tryVerify(() => buttons.every(button => button.labelExpanded))
-            const layer = buttons[0].shortcutLayer
-            verify(!!layer && layer.Window.window !== hostWindow)
-            verify(layer.width > rail.width && layer.width <= hostWindow.width)
-            const visibility = createTemporaryObject(signalSpyComponent, harness, {
-                target: layer.Window.window, signalName: "visibleChanged"
-            })
+            tryCompare(rail, "shortcutHintsVisible", true)
+            tryVerify(() => buttons.every(button => button.shortcutBadgeShown))
+            verify(buttons.every(button => !button.labelExpanded))
+            compare(rail.hintsVisible, false)
             const projectionTip = findChild(buttons[3], "navItemHoverTip")
-            const layerChanges = createTemporaryObject(signalSpyComponent, harness, {
-                target: projectionTip, signalName: "hostLayerChanged"
-            })
-            verify(visibility.valid && layerChanges.valid)
-            verify(!update.visible && !update.labelExpanded)
-            keyClick(Qt.Key_8, Qt.AltModifier)
-            compare(rail.requests, 0)
+            compare(projectionTip.inOverlay, false)
+            verify(!update.visible)
+            // Every mapped page activates through its Alt+<letter> shortcut.
             for (let i = 0; i < pages.length; ++i) {
                 const tip = findChild(buttons[i], "navItemHoverTip")
-                compare(tip.text, buttons[i].label + " (Alt+" + (i + 1) + ")")
-                keyClick(Qt.Key_1 + i, Qt.AltModifier)
+                compare(buttons[i].shortcutText, "Alt+" + letters[i])
+                compare(tip.text, buttons[i].label + " (Alt+" + letters[i] + ")")
+                keyClick(keyCodes[i], Qt.AltModifier)
                 compare(rail.requests, i + 1)
                 compare(rail.activePage, pages[i])
                 verify(buttons[i].selected)
-                verify(buttons.every(button => button.labelExpanded && button.shortcutLayer === layer))
+                verify(buttons.every(button => button.shortcutBadgeShown))
             }
-            // A hide/show pair within one frame would evade a final visibility check.
-            compare(visibility.count, 0)
-            compare(layerChanges.count, 0)
-            for (const button of buttons) {
-                const tip = findChild(button, "navItemHoverTip")
-                compare(tip.hostLayer, layer)
-                compare(tip.controlBounds.y, tip.mapToItem(layer, 0, 0).y)
-                compare(tip.horizontalExtra, tip.desiredHorizontalExtra)
-                verify(button.labelExpanded)
-            }
-            rail.updateLabel = "有新版本可用"
-            tryCompare(update, "labelExpanded", true)
-            compare(update.shortcutLayer, layer)
-            compare(update.shortcutText, "Alt+8")
+            // Numeric digits no longer navigate the rail.
+            keyClick(Qt.Key_1, Qt.AltModifier)
             keyClick(Qt.Key_8, Qt.AltModifier)
+            keyClick(Qt.Key_9, Qt.AltModifier)
+            compare(rail.requests, pages.length)
+            // The hidden update entry appears with its own Alt+U shortcut.
+            rail.updateLabel = "有新版本可用"
+            tryCompare(update, "shortcutBadgeShown", true)
+            compare(update.shortcutText, "Alt+U")
+            keyClick(Qt.Key_U, Qt.AltModifier)
             compare(rail.requests, 8)
             compare(rail.activePage, "update")
+            // Disabling shortcuts hides the in-place keycaps and blocks navigation.
             rail.shortcutsEnabled = false
-            verify(buttons.every(button => button.labelExpanded && button.shortcutLayer === layer))
-            verify(update.labelExpanded)
-            keyClick(Qt.Key_4, Qt.AltModifier)
+            compare(rail.shortcutHintsVisible, false)
+            verify(buttons.every(button => !button.shortcutBadgeShown))
+            verify(!update.shortcutBadgeShown)
+            keyClick(Qt.Key_P, Qt.AltModifier)
             compare(rail.requests, 8)
-            compare(visibility.count, 0)
-            compare(layerChanges.count, 0)
             rail.altHeld = false
-            verify(buttons.every(button => !button.labelExpanded))
-            verify(!layer.Window.window.visible)
-            verify(!update.labelExpanded)
+            tryCompare(rail, "shortcutHintsVisible", false)
+            // Pointer hover on a single item still counts as a visible overlay hint.
+            mouseMove(buttons[1], buttons[1].width / 2, buttons[1].height / 2)
+            tryCompare(rail, "hintsVisible", true)
+            tryCompare(buttons[1], "labelExpanded", true)
+            mouseMove(harness, 450, 400)
+            tryCompare(rail, "hintsVisible", false)
+            tryCompare(buttons[1], "labelExpanded", false)
+            // Shortcuts return once re-enabled.
             rail.shortcutsEnabled = true
             rail.altHeld = true
-            keyClick(Qt.Key_4, Qt.AltModifier)
+            keyClick(Qt.Key_P, Qt.AltModifier)
+            compare(rail.requests, 9)
             compare(rail.activePage, "preset.android.scrcpy")
-            verify(!layer.Window.window.visible)
-            tryCompare(layer.Window.window, "visible", true)
+            tryCompare(rail, "shortcutHintsVisible", true)
+            compare(rail.hintsVisible, false)
             rail.altHeld = false
+            tryCompare(rail, "shortcutHintsVisible", false)
         }
 
         function test_primaryNavigationOpensFourFullWidthWorkspaces() {
@@ -3606,32 +3612,25 @@ Item {
             const nameTip = findChild(selector, "deviceNameToolTip")
             mouseMove(selector, 100, 12)
             tryCompare(nameTip, "opened", true)
-            verify(nameTip.contentItem.Window.window !== harness.Window.window)
+            compare(nameTip.contentItem.Window.window, harness.Window.window)
+            compare(selector.toolTipVisible, true)
+            compare(selector.overlayVisible, true)
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", true)
             tryCompare(nameTip, "visible", false)
             const popup = findChild(selector, "toolDevicePopup")
             tryCompare(popup, "width", 210)
             tryCompare(popup, "opened", true)
-            verify(popup.contentItem.Window.window !== harness.Window.window)
+            // The picker renders as an in-app Popup.Item inside the main window.
+            compare(popup.contentItem.Window.window, harness.Window.window)
             compare(popup.surface.cornerRadius, Theme.radiusMedium)
-            verify(popup.surface.fillsPopupWindow)
-            // Only accelerated renderers draw the outer shadow. It must not
-            // leave a strip of partially opaque pixels along the window edge.
-            if (harness.GraphicsInfo.api !== GraphicsInfo.Software) {
-                const snapshot = grabImage(popup.surface)
-                const bottom = snapshot.height - 2
-                verify(snapshot.alpha(Math.floor(snapshot.width / 2), bottom) > 200)
-                compare(snapshot.alpha(1, bottom), 0)
-                compare(snapshot.alpha(snapshot.width - 2, bottom), 0)
-            }
+            verify(!popup.surface.fillsPopupWindow)
             function verifyMenuWidth() {
-                tryCompare(popup.contentItem.Window.window, "width", selector.width)
+                compare(popup.width, selector.width)
                 compare(popup.surface.width, selector.width)
                 compare(popup.contentItem.width, selector.width - popup.leftPadding - popup.rightPadding)
                 const x = selector.mapToItem(popup.parent, 0, 0).x
                 const anchor = Math.max(8, Math.min(x, popup.parent.width - selector.width - 8))
-                // The native window position is rounded at fractional display scales.
                 fuzzyCompare(popup.x, anchor, 1)
             }
             verifyMenuWidth()
@@ -3649,11 +3648,14 @@ Item {
             verifyMenuWidth()
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", false)
-            // The next physical click follows the native popup's dismissal event.
+            // The next physical click follows the popup's dismissal event.
             tryCompare(popup, "dismissedThisEvent", false)
             mouseClick(selector, 100, 12)
             tryCompare(selector, "popupVisible", true)
             selector.closeDeviceMenu()
+            mouseMove(harness, harness.width - 1, harness.height - 1)
+            tryCompare(nameTip, "visible", false)
+            tryCompare(selector, "overlayVisible", false)
         }
         function test_androidDevicePicker() {
             const picker = createTemporaryObject(pickerComponent, harness, {

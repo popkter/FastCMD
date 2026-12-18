@@ -20,6 +20,8 @@ Item {
     property real captionTabOpacity: 1
     property real captionActionOffset: 0
     property bool retainTabItems: false
+    property bool altHeld: false
+    property bool shortcutsAllowed: true
     readonly property real layoutSwitchX: horizontalTrailingActions.x + terminalSwitchVerticalButton.x
     readonly property real displayedLayoutSwitchX: layoutSwitchX + captionActionOffset + trailingMotion.offset
     readonly property Item layoutSwitchButton: terminalSwitchVerticalButton
@@ -52,8 +54,20 @@ Item {
     // Keep both sets of delegates ready while the terminal page is open.
     readonly property var tabs: visible || retainTabItems ? root.controller.terminalTabs : []
     readonly property var groups: visible || retainTabItems ? (root.controller.terminalTabGroups || []) : []
-    readonly property bool shortcutsEnabled: visible && enabled && renamingTabId.length === 0
-        && !groupEditor.visible && !groupConfirmation.visible
+    readonly property bool shortcutsEnabled: visible && enabled && shortcutsAllowed
+        && renamingTabId.length === 0 && !groupEditor.visible && !groupConfirmation.visible
+    // Long-press Alt timing for the inline 1..9 keycap badges. Shortcuts stay
+    // immediate; only the visual hints wait for the 240ms threshold.
+    Timer {
+        id: altHintDelay
+        interval: Theme.shortcutHintDelay
+        running: root.shortcutsEnabled && root.altHeld
+        property bool elapsed: false
+        onTriggered: elapsed = true
+    }
+    onAltHeldChanged: if (!altHeld) altHintDelay.elapsed = false
+    onShortcutsEnabledChanged: if (!shortcutsEnabled) altHintDelay.elapsed = false
+    readonly property bool altHintsVisible: root.shortcutsEnabled && altHintDelay.elapsed
     readonly property var groupsById: {
         var result = {}
         for (var group of root.groups)
@@ -127,6 +141,57 @@ Item {
     property point dragPoint
 
     readonly property var visibleTabs: tabs.filter(info => root.tabIsVisible(info))
+    // Deterministic viewport-visible numbering (Scheme A: tabs inside collapsed
+    // groups are skipped, so the remaining visible tabs get continuous 1..9).
+    // Purely reactive on the strip geometry, so scrolling or group toggles
+    // renumber the badges on the very same frame.
+    readonly property var viewportShortcutTabs: {
+        const spacing = terminalTabs.spacing
+        const viewStart = root.vertical ? terminalTabFlick.contentY : terminalTabFlick.contentX
+        const viewExtent = root.vertical ? terminalTabFlick.height : terminalTabFlick.width
+        const viewEnd = viewStart + viewExtent
+        const tabExtent = root.vertical ? 34 : root.responsiveTerminalTabWidth
+        const primary = []
+        const anyOverlap = []
+        let pos = 0
+        let previousGroup = ""
+        for (const info of root.tabs) {
+            const group = root.groupsById[info.groupId]
+            if (group && info.groupId !== previousGroup)
+                pos += (root.vertical ? 32 : root.groupHeaderWidth(group)) + spacing
+            previousGroup = info.groupId
+            if (group && group.collapsed)
+                continue
+            const itemStart = pos
+            const itemEnd = pos + tabExtent
+            pos += tabExtent + spacing
+            if (viewExtent <= 0) {
+                if (primary.length < 9)
+                    primary.push(info)
+                continue
+            }
+            const overlap = Math.max(0, Math.min(itemEnd, viewEnd) - Math.max(itemStart, viewStart))
+            const leadingClipped = viewStart - itemStart
+            if (overlap > 0 && anyOverlap.length < 9)
+                anyOverlap.push(info)
+            if (primary.length < 9 && tabExtent > 0 && overlap / tabExtent >= 0.5
+                    && leadingClipped <= (root.vertical ? 10 : 14))
+                primary.push(info)
+        }
+        if (primary.length > 0)
+            return primary
+        if (anyOverlap.length > 0)
+            return anyOverlap.slice(0, 9)
+        return root.visibleTabs.slice(0, 9)
+    }
+    function shortcutNumberForTab(tabId) {
+        const numbered = root.viewportShortcutTabs
+        for (let index = 0; index < numbered.length; ++index) {
+            if (numbered[index].tabId === tabId)
+                return index + 1
+        }
+        return 0
+    }
     function tabDisplayTitle(info) {
         if (!info) return "终端"
         if (info.hasCustomTitle === true) return info.title || "终端"
@@ -595,10 +660,18 @@ Item {
             id: numberShortcut
             required property int index
             Shortcut {
-                sequence: "Ctrl+" + (numberShortcut.index + 1)
+                // All nine digits stay enabled while shortcuts are on so
+                // unmapped digits are swallowed silently and never leak an
+                // ESC+digit escape sequence into PowerShell PSReadLine.
+                sequence: "Alt+" + (numberShortcut.index + 1)
                 context: Qt.WindowShortcut
-                enabled: root.shortcutsEnabled && root.visibleTabs.length > numberShortcut.index
-                onActivated: root.activateTab(root.visibleTabs[numberShortcut.index].tabId)
+                autoRepeat: false
+                enabled: root.shortcutsEnabled
+                onActivated: {
+                    const target = root.viewportShortcutTabs[numberShortcut.index]
+                    if (target)
+                        root.activateTab(target.tabId)
+                }
             }
         }
     }
@@ -1263,6 +1336,7 @@ Item {
                         TabPositionMotion { id: tabMotion; key: "tab:" + (tab.tabInfo.tabId || "") }
                         readonly property var tabInfo: entry.tabInfo
                         readonly property bool selected: tabInfo.active === true
+                        readonly property int shortcutNumber: root.shortcutNumberForTab(tabInfo.tabId)
                         readonly property bool multiSelected: root.selectedTabIds.includes(tabInfo.tabId)
                         readonly property bool selectionInHoverTip: selected && tabTip.inOverlay
                         readonly property rect stripRect: Qt.rect(terminalTabs.x + entry.x + tabClip.x + x,
@@ -1348,12 +1422,49 @@ Item {
                                 anchors.topMargin: root.vertical ? root.tabPadding : root.horizontalTabVerticalPadding
                                 anchors.bottomMargin: anchors.topMargin
                                 spacing: root.vertical ? 8 : 6
-                                MaterialIcon {
-                                    objectName: "terminalTabIcon"
-                                    icon: "terminal"
-                                    iconSize: root.tabIconSize
-                                    color: tab.activeForeground ? root.selectedForeground
-                                        : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
+                                // Fixed-size leading slot: swapping the icon for the
+                                // numeric keycap never shifts the tab title.
+                                Item {
+                                    Layout.preferredWidth: Math.max(root.tabIconSize, 18)
+                                    Layout.preferredHeight: Math.max(root.tabIconSize, 18)
+                                    MaterialIcon {
+                                        objectName: "terminalTabIcon"
+                                        anchors.centerIn: parent
+                                        icon: "terminal"
+                                        iconSize: root.tabIconSize
+                                        color: tab.activeForeground ? root.selectedForeground
+                                            : root.vertical ? _visualPalette.terminalMuted : _visualPalette.chromeForeground
+                                        opacity: 1 - badge.opacity
+                                        scale: 1 - 0.18 * badge.opacity
+                                    }
+                                    Rectangle {
+                                        id: badge
+                                        objectName: "terminalTabShortcutBadge_" + tab.tabInfo.tabId
+                                        anchors.centerIn: parent
+                                        width: Math.min(18, Math.max(14, parent.height))
+                                        height: width
+                                        radius: Theme.radiusTiny
+                                        // Inverted keycap on the active tab, primary
+                                        // keycap elsewhere: readable in both light
+                                        // and dark terminals.
+                                        color: tab.activeForeground ? _visualPalette.surface : _visualPalette.primary
+                                        opacity: root.altHintsVisible && tab.shortcutNumber > 0
+                                            && root.renamingTabId !== tab.tabInfo.tabId ? 1 : 0
+                                        scale: 0.82 + 0.18 * opacity
+                                        visible: opacity > 0
+                                        Behavior on opacity {
+                                            enabled: !Theme.reducedMotion
+                                            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                                        }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: tab.shortcutNumber
+                                            color: tab.activeForeground
+                                                ? _visualPalette.textPrimary : _visualPalette.primaryForeground
+                                            font.pixelSize: Theme.fontSmall
+                                            font.weight: Font.Bold
+                                        }
+                                    }
                                 }
                                 Text {
                                     id: tabTitle

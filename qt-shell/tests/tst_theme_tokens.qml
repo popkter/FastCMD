@@ -329,7 +329,8 @@ Item {
                 width: Theme.navigationItemHeight; height: Theme.navigationItemHeight
                 compact: true
                 label: "终端"
-                shortcutText: "Alt+1"
+                shortcutText: "Alt+T"
+                shortcutBadgeText: "T"
                 iconName: "terminal"
             }
         }
@@ -354,7 +355,7 @@ Item {
                     compare(tip.y, Theme.navigationItemInset)
                     compare(tip.width, restingWidth)
                     compare(background.width, restingWidth)
-                    compare(tip.text, "终端 (Alt+1)")
+                    compare(tip.text, "终端 (Alt+T)")
                     compare(tip.pillColor, selected
                             ? Qt.darker(Theme.navigationSelected, dark ? 1 : 1.4) : Qt.rgba(0, 0, 0, 0))
                     compare(tip.textColor, selected ? Theme.navigationActiveIcon : Theme.textPrimary)
@@ -395,6 +396,53 @@ Item {
                     compare(bubble.visible, false)
                     compare(foreground.parent, tip)
                     compare(surface.visible, true)
+                    nav.visible = false
+                }
+                window.close()
+            }
+        }
+
+        function test_navItemShortcutBadge() {
+            failOnWarning(/.*/)
+            for (const dark of [false, true]) {
+                verify(ThemeConfig.applyTheme("glass", dark, loadPreset("glass")))
+                const window = createTemporaryObject(tooltipWindowComponent, harness)
+                verify(window)
+                mouseMove(window.contentItem, window.width - 10, window.height - 10)
+                for (const selected of [false, true]) {
+                    const nav = createTemporaryObject(navItemComponent, window.page, { selected })
+                    verify(nav)
+                    const tip = findChild(nav, "navItemHoverTip")
+                    const badge = findChild(nav, "navItemShortcutBadge")
+                    verify(tip && badge)
+                    const label = badge.children[0]
+                    verify(label && label.text !== undefined)
+                    compare(nav.shortcutBadgeShown, false)
+                    compare(badge.visible, false)
+                    compare(nav.labelExpanded, false)
+                    nav.showShortcutBadge = true
+                    tryCompare(nav, "shortcutBadgeShown", true)
+                    tryCompare(badge, "visible", true)
+                    compare(badge.width, 20)
+                    compare(badge.height, 20)
+                    compare(badge.radius, Theme.radiusTiny)
+                    compare(label.text, "T")
+                    compare(label.font.weight, Font.Bold)
+                    // The in-place keycap never expands the hover tip overlay.
+                    compare(tip.opened, false)
+                    compare(tip.inOverlay, false)
+                    compare(nav.labelExpanded, false)
+                    const mapped = badge.mapToItem(nav, 0, 0, badge.width, badge.height)
+                    verify(mapped.x >= 0 && mapped.y >= 0
+                        && mapped.x + mapped.width <= nav.width
+                        && mapped.y + mapped.height <= nav.height)
+                    compare(badge.color, selected ? Theme.surface : Theme.primaryContainer)
+                    compare(label.color, selected ? Theme.textPrimary : Theme.primaryText)
+                    compare(badge.border.width, Theme.borderWidthThin)
+                    compare(badge.border.color, selected ? Theme.navigationActiveIcon : Theme.primary)
+                    nav.showShortcutBadge = false
+                    tryCompare(badge, "visible", false)
+                    compare(nav.labelExpanded, false)
                     nav.visible = false
                 }
                 window.close()

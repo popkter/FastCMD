@@ -27,7 +27,8 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
   - Constructor: `explicit AppController(RustBridge *bridge, AndroidController *androidController, ScrcpyDisplayController *scrcpyDisplayController, QObject *parent = nullptr);`
   - Public methods needed by `main.cpp` / `SystemTrayController` / `FloatingLauncherController`:
     - `void setMainWindow(QWindow *window);` supplies the native parent for the Windows projection area.
-    - `updateScrcpyGeometry(x, y, width, height, visible, inputBlocked)` keeps rendering beneath windowed projection pickers and temporarily blocks input to the child. Switching pages hides the child after the destination frame and reuses the session on return.
+    - `updateScrcpyGeometry(x, y, width, height, visible, overlayActive)` lowers the embedded scrcpy child behind the main window's in-app overlay while `overlayActive` is true: input to the child is blocked, its last frame is handed off through `scrcpyBackingActive` / `scrcpyBackingImageUrl` (`image://scrcpy/frame?v=<revision>`) together with `scrcpyBackingRect` (the exact logical geometry of the native video surface in parent window coordinates), and the native child is hidden once the backing frame is presented, restoring it when the overlay clears. Switching pages captures the session's last frame before hiding the child after the destination frame and reuses the session on return; returning while the overlay is already open restores the cached frame immediately, and after the overlay clears the backing stays up for one extra frame swap so the restored child never flashes dark.
+    - `QQuickImageProvider *createScrcpyImageProvider() const;` (registered on `QQmlApplicationEngine` as `"scrcpy"`, sharing a thread-safe frame cache `std::shared_ptr` so the engine owns and deletes it safely).
     - `parameterValuesFor(toolId)`, `selectedParameterValues()`, `updateParameterValue(id, value, immediate=false)`, `resetParameterValue(id)`, `resetParameterValues()`: shared working values; text edits flush after 300 ms and before navigation, execution, definition changes and shutdown.
     - `toolParameterValuesChanged(toolId)`: live updates for the selected tool and every open session. `ToolSessionController` exposes `parameterValues()` and the same update/reset invokables scoped to its tool, with `parameterValuesChanged()`.
     - `Q_INVOKABLE void navigate(const QString &section);`
@@ -67,7 +68,7 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 ## 3. `src/platform/` & `floating_launcher_controller` & `main.cpp` (Owned by Codex Session 4)
 - **`src/platform/window_chrome.h`** -> `class WindowChromeController : public QObject`
   - Constructor: `explicit WindowChromeController(QWindow *window, QObject *parent = nullptr);`
-  - The read-only `altHeld` property tracks an Alt press from the main window or its popups until release, including across focus changes. Hiding the main window clears the state. The navigation rail waits for `Theme.tooltipDelay` before showing hints. Shortcuts remain immediate.
+  - The read-only `altHeld` property tracks an Alt press from the main window or its in-app popups until release. Losing active state or focus (including Alt+Tab to another application) and hiding the main window clear the state, so navigation hints never stay stuck. The navigation rail waits for `Theme.shortcutHintDelay` (240ms) before showing in-place keycap hints; pointer hover tips keep `Theme.tooltipDelay`. Shortcuts remain immediate.
   - Exposes `Q_INVOKABLE void captionCommand(int index);`, `signal systemMenuRequested(qreal x, qreal y);`, sets `window->setProperty("chromeController", QVariant::fromValue<QObject*>(this))`.
 - **`src/platform/desktop_backdrop.h`** -> `class SystemBackdropController : public QObject`
   - Constructor: `explicit SystemBackdropController(QObject *parent = nullptr);`
@@ -85,6 +86,7 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 
 ## 4. QML Context Properties Registered in `src/main.cpp`
 - `engine.addImageProvider(QStringLiteral("video"), videoPreviewController->createImageProvider());`
+- `engine.addImageProvider(QStringLiteral("scrcpy"), appController.createScrcpyImageProvider());`
 - `systemBackdropController`
 - `videoPreviewController`
 - `appController`

@@ -190,7 +190,7 @@ if(WIN32 AND BUILD_TESTING)
     if(MSVC)
         target_compile_options(scrcpy_window_host_test PRIVATE /utf-8)
     endif()
-    target_link_libraries(scrcpy_window_host_test PRIVATE Qt6::Core Qt6::Gui user32)
+    target_link_libraries(scrcpy_window_host_test PRIVATE Qt6::Core Qt6::Gui Qt6::Quick user32 gdi32)
     add_test(NAME scrcpy_window_host_test COMMAND scrcpy_window_host_test)
     set_tests_properties(scrcpy_window_host_test PROPERTIES
         TIMEOUT 30 ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>;QT_QPA_PLATFORM=windows;QT_SCALE_FACTOR=1.5")

@@ -16,6 +16,8 @@ Item {
     signal createScriptRequested(string command, string kind)
     property bool tabsInTitleBar: false
     property var createTitleBarTab: null
+    property bool altHeld: false
+    property bool shortcutsEnabled: true
     property TerminalTabLayoutTransition tabLayoutTransition: null
     readonly property bool verticalTabs: controller.terminalTabLayout === "vertical"
     readonly property real tabLayoutProgress: tabLayoutTransition?.progress ?? (verticalTabs ? 1 : 0)
@@ -42,7 +44,8 @@ Item {
         heldTerminalWidth = Math.max(0, terminalContent.width - 2 * Theme.space8)
     Shortcut { sequence: "Ctrl+B"; context: Qt.WindowShortcut; enabled: root.visible && root.verticalTabs; onActivated: { root.controller.toggleTerminalSidebar(); root.focusTerminal() } }
 
-    readonly property bool hiddenSidebarShortcuts: root.visible && root.verticalTabs && root.sidebarFraction <= 0.01
+    readonly property bool hiddenSidebarShortcuts: root.visible && root.shortcutsEnabled
+        && root.verticalTabs && root.sidebarFraction <= 0.01
     Shortcut { sequence: "Ctrl+Shift+T"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts && root.controller.canCreateTerminalTab; onActivated: { root.controller.createTerminalTab(); root.focusTerminal() } }
     Shortcut { sequence: "Ctrl+Shift+W"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.closeTerminalTab(root.controller.activeTerminalTabId); root.focusTerminal() } }
     Shortcut { sequence: "Ctrl+Tab"; context: Qt.WindowShortcut; enabled: root.hiddenSidebarShortcuts; onActivated: { root.controller.activateRelativeTerminalTab(1); root.focusTerminal() } }
@@ -54,10 +57,19 @@ Item {
             id: collapsedNumberShortcut
             required property int index
             Shortcut {
-                sequence: "Ctrl+" + (collapsedNumberShortcut.index + 1)
+                // All nine digits stay enabled while the sidebar is hidden so
+                // unmapped digits are silently consumed and never leak an
+                // ESC+digit escape sequence into PowerShell PSReadLine.
+                sequence: "Alt+" + (collapsedNumberShortcut.index + 1)
                 context: Qt.WindowShortcut
-                enabled: root.hiddenSidebarShortcuts && root.collapsedVisibleTabs.length > collapsedNumberShortcut.index
-                onActivated: { root.controller.activateTerminalTab(root.collapsedVisibleTabs[collapsedNumberShortcut.index].tabId); root.focusTerminal() }
+                enabled: root.hiddenSidebarShortcuts
+                onActivated: {
+                    const target = root.collapsedVisibleTabs[collapsedNumberShortcut.index]
+                    if (target) {
+                        root.controller.activateTerminalTab(target.tabId)
+                        root.focusTerminal()
+                    }
+                }
             }
         }
     }
@@ -175,6 +187,8 @@ Item {
                     visible: !root.tabsInTitleBar && !root.verticalTabs
                     controller: root.controller
                     tabLayoutTransition: root.tabLayoutTransition
+                    altHeld: root.altHeld
+                    shortcutsAllowed: root.shortcutsEnabled
                     onTerminalFocusRequested: root.focusTerminal()
                 }
 
@@ -198,6 +212,11 @@ Item {
                         controller: root.controller
                         tabLayoutTransition: root.tabLayoutTransition
                         retainTabItems: root.visible && !!root.tabLayoutTransition
+                        altHeld: root.altHeld
+                        // Strictly disjoint from hiddenSidebarShortcuts at every
+                        // animation frame: while the sidebar reveal is below
+                        // 1% the DeveloperConsole owns Alt+1..9, never both.
+                        shortcutsAllowed: root.shortcutsEnabled && root.sidebarFraction > 0.01
                         onTerminalFocusRequested: root.focusTerminal()
                         Rectangle {
                             objectName: "terminalSidebarSurface"

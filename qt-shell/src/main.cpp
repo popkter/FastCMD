@@ -157,6 +157,7 @@ int main(int argc, char *argv[]) {
     // remains alive throughout engine destruction.
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("video"), videoPreviewController.createImageProvider());
+    engine.addImageProvider(QStringLiteral("scrcpy"), appController.createScrcpyImageProvider());
     auto *context = engine.rootContext();
     context->setContextProperty(QStringLiteral("systemBackdropController"), &systemBackdropController);
     context->setContextProperty(QStringLiteral("uiMotionPreferences"), &uiMotionPreferences);

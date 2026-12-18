@@ -26,6 +26,9 @@ Column {
     property real labelFontSize: Theme.fontSupporting
     property bool outlined: false
     readonly property bool popupVisible: inlineMode ? inlineExpanded : devicePopup.visible
+    // The in-app name tooltip also renders inside the main window overlay.
+    readonly property bool toolTipVisible: deviceNameToolTip.visible
+    readonly property bool overlayVisible: popupVisible || toolTipVisible
     property int stateRevision: 0
     readonly property var deviceState: {
         const revision = stateRevision
@@ -79,7 +82,10 @@ Column {
             return
         }
         positionDeviceMenu()
-        devicePopup.open()
+        if (keyboard)
+            devicePopup.open()
+        else
+            devicePopup.openFromPointer()
         Qt.callLater(positionDeviceMenu)
     }
 
@@ -114,9 +120,9 @@ Column {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
         }
         AppToolTip {
+            id: deviceNameToolTip
             objectName: "deviceNameToolTip"
-            // Keep the full name above native video even while selection is locked.
-            popupType: Popup.Window
+            // The in-app overlay lowers the native video while the tip is shown.
             requested: root.visible && fallbackTipHover.hovered && root.compact && !root.popupVisible
                 && !root.showHoverTips && !!root.deviceState.label
             delay: 600
@@ -257,9 +263,7 @@ Column {
     PickerPopup {
         id: devicePopup
         objectName: "toolDevicePopup"
-        popupType: Popup.Window
         parent: root.Overlay.overlay || (root.Window.window ? root.Window.window.contentItem : null)
-        // Popup.Window also uses implicitWidth when its content changes after a scan.
         property real anchorWidth: root.width
         readonly property real preferredWidth: root.iconOnly ? 220 : anchorWidth < 180 ? 196 : anchorWidth
         implicitWidth: Math.min(preferredWidth, parent ? Math.max(0, parent.width - 16) : preferredWidth)
@@ -270,6 +274,7 @@ Column {
         Connections {
             target: devicePopup.parent
             function onWidthChanged() { if (devicePopup.opened) root.positionDeviceMenu() }
+            function onHeightChanged() { if (devicePopup.opened) root.positionDeviceMenu() }
         }
         surface.fillColor: _visualPalette.glassMode ? _visualPalette.popupSurface : _visualPalette.surfaceContainerLow
         surface.minimumOpacity: Theme.glassMaterial.tooltipOpacity === undefined

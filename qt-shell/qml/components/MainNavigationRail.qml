@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
 
@@ -18,31 +19,40 @@ Rectangle {
     implicitWidth: Theme.navigationRailWidth
     color: Theme.glassMode ? "transparent" : Theme.sidebar
 
-    // Shortcuts work immediately. Only the visual hints wait for a long press.
+    // Explicit page-to-key mapping; unknown pages simply have no shortcut.
+    function shortcutKeyForPage(pageId) {
+        switch (pageId) {
+        case "terminal": return "T"
+        case "custom": return "Q"
+        case "preset.android.scrcpy": return "P"
+        case "preset.android.recording": return "R"
+        case "preset.video_preview": return "V"
+        case "preset.colors": return "C"
+        case "settings": return "S"
+        case "update": return "U"
+        default: return ""
+        }
+    }
+
+    // Shortcuts work immediately. Only the in-place keycap hints wait for a
+    // long press of Alt.
     Timer {
         id: hintDelay
-        interval: Theme.tooltipDelay
-        running: rail.altHeld
+        interval: Theme.shortcutHintDelay
+        running: rail.visible && rail.shortcutsEnabled && rail.altHeld
         property bool elapsed: false
         onTriggered: elapsed = rail.altHeld
     }
     onAltHeldChanged: if (!altHeld) hintDelay.elapsed = false
+    onShortcutsEnabledChanged: if (!shortcutsEnabled) hintDelay.elapsed = false
+    onVisibleChanged: if (!visible) hintDelay.elapsed = false
+    readonly property bool shortcutHintsVisible: visible && shortcutsEnabled && hintDelay.elapsed
 
-    // Keep the same window above every page, including scrcpy's native child,
-    // so switching pages while Alt is held never moves the hints between windows.
-    Window {
-        id: hintWindow
-        transientParent: rail.Window.window
-        flags: Qt.ToolTip | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
-            | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput | Qt.WindowStaysOnTopHint
-        color: "transparent"
-        x: transientParent?.x ?? 0
-        y: transientParent?.y ?? 0
-        width: Math.min(transientParent?.width ?? 0, rail.width + Theme.navigationMaximumWidth + Theme.space8)
-        height: transientParent?.height ?? 0
-        visible: rail.visible && hintDelay.elapsed
-        readonly property bool ready: visible && contentItem.width > 0 && contentItem.height > 0
-    }
+    // Single-item hover tips render in the overlay. Keep a leak-proof count so
+    // the projection host stays lowered while any pointer-hover hint is
+    // visible. In-place Alt keycaps inside the 40px rail never count here.
+    property int _overlayHintCount: 0
+    readonly property bool hintsVisible: _overlayHintCount > 0
 
     NavigationIndicator {
         id: indicator
@@ -54,9 +64,10 @@ Rectangle {
     component PageButton: NavItem {
         id: button
         required property string pageId
-        required property int shortcutNumber
-        shortcutText: "Alt+" + shortcutNumber
-        shortcutLayer: hintWindow.ready ? hintWindow.contentItem : null
+        readonly property string shortcutKey: rail.shortcutKeyForPage(pageId)
+        shortcutText: shortcutKey.length > 0 ? "Alt+" + shortcutKey : ""
+        shortcutBadgeText: shortcutKey
+        showShortcutBadge: rail.shortcutHintsVisible
         objectName: pageId + "NavButton"
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -64,12 +75,30 @@ Rectangle {
         selected: rail.activePage === pageId
         sharedSelectionBackground: true
         selectedForeground: indicator.covers(button)
+        property bool _countedInOverlay: false
+        function syncOverlayHintCount() {
+            const counted = visible && selectionInHoverTip
+            if (counted === button._countedInOverlay)
+                return
+            button._countedInOverlay = counted
+            rail._overlayHintCount += counted ? 1 : -1
+        }
+        onSelectionInHoverTipChanged: syncOverlayHintCount()
+        onVisibleChanged: syncOverlayHintCount()
+        Component.onDestruction: if (button._countedInOverlay) {
+            button._countedInOverlay = false
+            rail._overlayHintCount -= 1
+        }
         Shortcut {
             sequence: button.shortcutText
-            // A native picker receives keys in its own transient window.
+            // An open in-app popup owns keyboard focus, and window shortcuts
+            // do not match inside popup key delivery. Escalate to the
+            // application scope while a picker is open so Alt+<key> still
+            // reaches the rail, but only while this window is active.
             context: rail.pickerOpen ? Qt.ApplicationShortcut : Qt.WindowShortcut
             autoRepeat: false
             enabled: rail.shortcutsEnabled && button.visible && button.enabled
+                && button.shortcutText.length > 0
                 && (!rail.pickerOpen || rail.Window.active)
             onActivated: rail.pageRequested(button.pageId)
         }
@@ -92,22 +121,18 @@ Rectangle {
         PageButton {
             pageId: "terminal"
             label: "终端"
-            shortcutNumber: 1
             iconName: "terminal"
         }
         PageButton {
             pageId: "custom"
             label: "自定义"
-            shortcutNumber: 2
             iconName: "code"
         }
         Repeater {
             id: presets
             model: rail.presetItems
             delegate: PageButton {
-                required property int index
                 required property var modelData
-                shortcutNumber: 3 + index
                 pageId: modelData.id
                 label: modelData.title
                 iconName: modelData.iconName
@@ -116,12 +141,10 @@ Rectangle {
         PageButton {
             pageId: "settings"
             label: "设置"
-            shortcutNumber: 3 + presets.count
             iconName: "settings"
         }
         PageButton {
             pageId: "update"
-            shortcutNumber: 4 + presets.count
             visible: rail.updateLabel.length > 0
             label: rail.updateLabel
             iconName: "system_update"

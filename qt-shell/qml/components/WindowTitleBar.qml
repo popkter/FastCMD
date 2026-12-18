@@ -18,6 +18,7 @@ Item {
     property var createVerticalTab: null
     property bool terminalTabsVisible: false
     property bool terminalTabsEnabled: true
+    property bool altHeld: !!hostWindow?.chromeController?.altHeld
     signal terminalFocusRequested()
     signal toastRequested(string message, bool error)
     readonly property real maxTerminalBarWidth: Math.max(160, controls.x - root.hostWindow.titleBarHeight - 64)
@@ -43,6 +44,8 @@ Item {
     property bool videoActionsVisible: false
     readonly property Item videoPlaylistButton: videoActions.playlistButton
     readonly property bool devicePopupVisible: titleDevicePicker.popupVisible || presetDisplayPicker.popupVisible
+    // Popups and the in-app device name tooltip all live inside the overlay.
+    readonly property bool deviceOverlayVisible: titleDevicePicker.overlayVisible || presetDisplayPicker.popupVisible
     function closeDevicePopups() {
         titleDevicePicker.closeDeviceMenu()
         presetDisplayPicker.closeMenu()
@@ -296,6 +299,8 @@ Item {
                 retainTabItems: !!root.tabLayoutTransition
                 inTitleBar: true
                 showStripControls: true
+                altHeld: root.altHeld
+                shortcutsAllowed: root.terminalTabsEnabled
                 captionControlsVisible: !terminalTitleBar.isVertical
                 captionLayoutProgress: terminalTitleBar.layoutProgress
                 captionTabOpacity: root.tabLayoutTransition?.horizontalReveal ?? 1
@@ -473,7 +478,6 @@ Item {
             Layout.preferredWidth: 190
             Layout.preferredHeight: Theme.captionActionHeight
             visible: root.presetActionsVisible && !root.recordingSelected
-            windowedPopup: root.presetRunning && !root.recordingSelected
             captionAction: true
             backend: root.presetToolController ? root.presetToolController.scrcpyDisplays : null
         }

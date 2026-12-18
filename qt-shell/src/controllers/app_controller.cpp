@@ -8,6 +8,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
+#include <QQuickImageProvider>
 #include <QRegion>
 #include <QRegularExpression>
 #include <QScreen>
@@ -15,6 +17,8 @@
 #include <QTimer>
 #include <QUuid>
 #include <QWindow>
+#include <memory>
+#include <mutex>
 
 namespace {
 const QString scrcpyToolId = QStringLiteral("preset.android.scrcpy");
@@ -31,10 +35,45 @@ QVariantMap menuItem(const QVariantMap &t) {
         {QStringLiteral("iconName"),t.value(QStringLiteral("presentation")).toMap().value(QStringLiteral("icon"),QStringLiteral("extension"))}};
 }
 }
+
+// Thread-safe handoff store between the ScrcpyWindowHost and the QML engine's
+// image provider, mirroring the video frame store pattern.
+struct ScrcpyFrameStore {
+    void update(const QImage &frame) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        current = frame.copy();
+    }
+    QImage frame() const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return current;
+    }
+private:
+    mutable std::mutex mutex;
+    QImage current;
+};
+
+namespace {
+class ScrcpyImageProvider final : public QQuickImageProvider {
+public:
+    explicit ScrcpyImageProvider(std::shared_ptr<ScrcpyFrameStore> store)
+        : QQuickImageProvider(QQuickImageProvider::Image), m_store(std::move(store)) {}
+    QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override {
+        Q_UNUSED(id);
+        auto image = m_store->frame();
+        if (size) *size = image.size();
+        if (!image.isNull() && requestedSize.isValid() && !requestedSize.isEmpty())
+            image = image.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        return image;
+    }
+private:
+    std::shared_ptr<ScrcpyFrameStore> m_store;
+};
+}
 AppController::AppController(RustBridge *bridge, AndroidController *androidController,
     ScrcpyDisplayController *scrcpyDisplayController, QObject *parent)
     : QObject(parent), m_bridge(bridge), m_android(androidController), m_scrcpy(scrcpyDisplayController),
-      m_projection(new ScrcpyWindowHost(this)), m_model(new ToolListModel(this)) {
+      m_projection(new ScrcpyWindowHost(this)), m_scrcpyStore(std::make_shared<ScrcpyFrameStore>()),
+      m_model(new ToolListModel(this)) {
     m_parameterFlushTimer = new QTimer(this);
     m_parameterFlushTimer->setSingleShot(true);
     m_parameterFlushTimer->setInterval(300);
@@ -46,6 +85,10 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
     });
     connect(m_projection, &ScrcpyWindowHost::embedded, this, [this] {
         if (!m_applyingProjection) m_scrcpy->projectionEmbedded();
+    });
+    connect(m_projection, &ScrcpyWindowHost::backingFrameChanged, this, [this] {
+        m_scrcpyStore->update(m_projection->backingFrame());
+        emit scrcpyBackingChanged();
     });
     connect(m_projection, &ScrcpyWindowHost::embeddingFailed, this,
             [this](quint32 pid, const QString &title, const QString &message) {
@@ -593,8 +636,22 @@ bool AppController::refreshScrcpyWindowSession() {
                              session.value(QStringLiteral("title")).toString());
     return !session.isEmpty();
 }
-void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bool visible, bool inputBlocked) {
-    m_projection->setGeometry(QRect(x, y, width, height), visible, inputBlocked);
+void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bool visible, bool overlayActive) {
+    m_projection->setGeometry(QRect(x, y, width, height), visible, overlayActive);
+}
+bool AppController::scrcpyBackingActive() const {
+    return m_projection->backingActive();
+}
+QString AppController::scrcpyBackingImageUrl() const {
+    if (!m_projection->backingActive())
+        return {};
+    return QStringLiteral("image://scrcpy/frame?v=%1").arg(m_projection->backingRevision());
+}
+QRectF AppController::scrcpyBackingRect() const {
+    return m_projection->backingRect();
+}
+QQuickImageProvider *AppController::createScrcpyImageProvider() const {
+    return new ScrcpyImageProvider(m_scrcpyStore);
 }
 bool AppController::saveCommand(QJsonObject tool,const QString &title,const QString &description,
     const QString &kind,const QString &command,const QString &icon,const QString &mode,bool create) {
@@ -803,6 +860,7 @@ ToolSessionController::ToolSessionController(AppController *backend,const QStrin
     connect(backend,&AppController::toolConsoleChanged,this,[this](const QString &id){ if (id==m_id) emit consoleTextChanged(); });
     connect(backend,&AppController::toolStatusChanged,this,[this](const QString &id){ if (id==m_id) { emit runningChanged(); emit statusTextChanged(); } });
     connect(backend,&AppController::toolUsageChanged,this,[this](const QString &id){ if (id==m_id) emit usageCountChanged(); });
+    connect(backend, &AppController::scrcpyBackingChanged, this, &ToolSessionController::scrcpyBackingChanged);
 }
 void ToolSessionController::attachWindow(QObject *window) { m_window=qobject_cast<QWindow*>(window); }
 void ToolSessionController::placeWindow(const QString &layout) {

@@ -53,7 +53,6 @@ ColumnLayout {
         readonly property bool popupVisible: item ? item.popupVisible : false
         sourceComponent: DisplaySelector {
             backend: root.controller.scrcpyDisplays
-            windowedPopup: root.controller.running
         }
     }
 
@@ -79,7 +78,7 @@ ColumnLayout {
         property int stableGeometryFrames: 0
         property string lastGeometryKey: ""
         readonly property bool pickerOpen: root.projectionPickerVisible
-            || deviceSelector.popupVisible || workspaceDisplayPicker.popupVisible
+            || deviceSelector.overlayVisible || workspaceDisplayPicker.popupVisible
         onPickerOpenChanged: if (visible && geometryReady) syncGeometry()
         readonly property real nativeContentInset: Math.max(2, radius / 2)
         visible: root.scrcpySelected
@@ -102,6 +101,11 @@ ColumnLayout {
             onReleased: function(mouse) { mouse.accepted = true }
             onDoubleClicked: function(mouse) { mouse.accepted = true }
         }
+
+        onXChanged: if (visible && geometryReady) syncGeometry()
+        onYChanged: if (visible && geometryReady) syncGeometry()
+        onWidthChanged: if (visible && geometryReady) syncGeometry()
+        onHeightChanged: if (visible && geometryReady) syncGeometry()
 
         function geometrySnapshot() {
             const inset = nativeContentInset
@@ -129,13 +133,45 @@ ColumnLayout {
                 geometryReady = validGeometry && stableGeometryFrames >= 2
             }
 
-            // The display picker has its own window. Keep rendering underneath,
-            // but consume the click that dismisses a picker before it reaches Android.
+            // In-app pickers render in the shared overlay. While one is open the
+            // native video is lowered behind a backing frame, so consume the
+            // click that dismisses a picker before it reaches Android.
             const canShow = geometryReady && validGeometry && visible
                          && root.parentWindow.visible && !root.overlaysVisible
             root.controller.updateScrcpyGeometry(
                         geometry.x, geometry.y,
                         geometry.width, geometry.height, canShow, pickerOpen)
+        }
+
+        // The controller hands off the last native frame while the overlay is
+        // active, so the lowered projection keeps its picture behind popups.
+        Image {
+            objectName: "projectionBackingFrame"
+            property var backingRect: root.controller.scrcpyBackingRect
+            readonly property bool hasExactBackingGeometry:
+                backingRect !== undefined && backingRect.width > 0 && backingRect.height > 0
+            // scrcpyHost.x/y/width/height are read explicitly so the scene
+            // mapping re-runs on every layout change, not just on rect updates.
+            readonly property point backingOrigin: {
+                const rect = backingRect
+                const host = scrcpyHost
+                const hostGeometry = [host.x, host.y, host.width, host.height]
+                if (rect === undefined || hostGeometry[2] <= 0 || hostGeometry[3] <= 0)
+                    return Qt.point(host.nativeContentInset, host.nativeContentInset)
+                return host.mapFromItem(null, rect.x, rect.y)
+            }
+            x: hasExactBackingGeometry ? backingOrigin.x : scrcpyHost.nativeContentInset
+            y: hasExactBackingGeometry ? backingOrigin.y : scrcpyHost.nativeContentInset
+            width: hasExactBackingGeometry ? backingRect.width
+                : Math.max(0, scrcpyHost.width - scrcpyHost.nativeContentInset * 2)
+            height: hasExactBackingGeometry ? backingRect.height
+                : Math.max(0, scrcpyHost.height - scrcpyHost.nativeContentInset * 2)
+            fillMode: Image.PreserveAspectFit
+            asynchronous: false
+            cache: false
+            smooth: true
+            visible: !!root.controller.scrcpyBackingActive && source.toString().length > 0
+            source: root.controller.scrcpyBackingImageUrl || ""
         }
 
         Column {
@@ -185,7 +221,7 @@ ColumnLayout {
             function onFrameSwapped() {
                 if (!scrcpyHost.hidePending || scrcpyHost.visible) return
                 scrcpyHost.hidePending = false
-                root.controller.updateScrcpyGeometry(0, 0, 0, 0, false)
+                root.controller.updateScrcpyGeometry(0, 0, 0, 0, false, scrcpyHost.pickerOpen)
             }
         }
         onVisibleChanged: {

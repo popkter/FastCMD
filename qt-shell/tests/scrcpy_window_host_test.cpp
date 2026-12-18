@@ -115,6 +115,7 @@ int main(int argc, char **argv) {
     if (!(childStyle & WS_CHILD) || !(childStyle & WS_CLIPSIBLINGS) || (childStyle & WS_POPUP))
         return failure("Projection did not have the expected native child styles");
     const auto scaled = [&](int logical) { return qRound(logical * host.devicePixelRatio()); };
+    const qreal dpr = host.devicePixelRatio();
     const int side = scaled(160);
     const QRect centered(scaled(20) + (scaled(200) - side) / 2, scaled(30), side, side);
     if (!waitFor([&] { return childGeometry(parent, child) == centered; }))
@@ -126,19 +127,39 @@ int main(int argc, char **argv) {
     };
     if (hitChild() != child)
         return failure("Projection did not initially receive input");
+
+    // Overlay handoff: the in-app picker lowers the projection behind a backing frame.
     projection.setGeometry(initialArea, true, true);
-    if (!IsWindowVisible(child) || childGeometry(parent, child) != centered
-        || IsWindowEnabled(child) || !IsWindowEnabled(parent) || hitChild() == child)
-        return failure("Picker did not block only the projection input while retaining the video");
+    if (!waitFor([&] {
+            return !IsWindowVisible(child) && projection.backingActive()
+                   && !projection.backingFrame().isNull();
+        }))
+        return failure("Overlay did not lower the projection behind a backing frame");
+    if (projection.backingRevision() == 0)
+        return failure("Overlay backing frame did not publish a revision");
+    const QRectF logicalCentered(centered.x() / dpr, centered.y() / dpr,
+                                  centered.width() / dpr, centered.height() / dpr);
+    if (projection.backingRect() != logicalCentered)
+        return failure("Overlay backing frame did not track the exact projection geometry");
+    if (childGeometry(parent, child) != centered)
+        return failure("Overlay handoff moved the projection geometry");
+    if (IsWindowEnabled(child) || !IsWindowEnabled(parent) || hitChild() == child)
+        return failure("Overlay did not block only the projection input while handing off");
+
     projection.setHostWindow(nullptr);
-    if (IsWindowVisible(child) || !IsWindowEnabled(child))
-        return failure("Removing the host did not release the projection input block");
+    if (IsWindowVisible(child) || !IsWindowEnabled(child) || projection.backingActive())
+        return failure("Removing the host did not release the projection and clear the backing frame");
     projection.setHostWindow(&host);
-    if (!IsWindowVisible(child) || IsWindowEnabled(child))
-        return failure("Reattaching the host lost the active input block");
+    // Reattaching while the overlay stays active restores the cached session
+    // frame immediately, keeping the native child lowered and disabled.
+    if (IsWindowVisible(child) || IsWindowEnabled(child) || !projection.backingActive()
+        || projection.backingFrame().isNull() || projection.backingRect() != logicalCentered)
+        return failure("Reattaching the host did not restore the overlay handoff");
     projection.setGeometry(initialArea, true);
+    if (!waitFor([&] { return IsWindowVisible(child) && !projection.backingActive(); }))
+        return failure("Closing the overlay did not restore the projection and clear the backing");
     if (!IsWindowEnabled(child) || hitChild() != child)
-        return failure("Closing the picker did not restore projection input");
+        return failure("Closing the overlay did not restore projection input");
 
     EnableWindow(child, FALSE);
     projection.setGeometry(initialArea, true, true);
@@ -147,8 +168,22 @@ int main(int argc, char **argv) {
         return failure("Closing a picker enabled a previously disabled projection");
     EnableWindow(child, TRUE);
 
+    // Leaving the scrcpy tab captures the last frame before the child hides.
     projection.setGeometry({}, false);
     if (!waitFor([&] { return !IsWindowVisible(child); })) return failure("Projection stayed visible");
+    // Returning while the overlay is already active (Alt+num with the
+    // navigation hints open) restores the cached frame immediately behind the
+    // hidden native child, with the exact backing geometry.
+    projection.setGeometry(initialArea, true, true);
+    if (IsWindowVisible(child) || IsWindowEnabled(child))
+        return failure("Returning with the overlay active showed or enabled the projection");
+    if (!projection.backingActive() || projection.backingFrame().isNull())
+        return failure("Returning with the overlay active did not restore the cached frame");
+    if (projection.backingRect() != logicalCentered)
+        return failure("The restored backing frame lost the exact projection geometry");
+    projection.setGeometry(initialArea, true);
+    if (!waitFor([&] { return IsWindowVisible(child) && !projection.backingActive(); }))
+        return failure("Closing the overlay did not restore the projection and clear the backing");
     projection.setGeometry(QRect(10, 10, 80, 80), true);
     const QRect resized(scaled(10), scaled(10), scaled(80), scaled(80));
     if (!waitFor([&] { return IsWindowVisible(child) && childGeometry(parent, child) == resized; }))
@@ -160,17 +195,25 @@ int main(int argc, char **argv) {
     host.show();
     if (!waitFor([&] { return IsWindowVisible(child); })) return failure("Host restore left projection hidden");
 
+    // A replacement window attaching while the overlay is active stays hidden
+    // and disabled, and keeps the previously captured backing frame.
     projection.setGeometry(QRect(10, 10, 80, 80), true, true);
+    if (!waitFor([&] { return !IsWindowVisible(child) && projection.backingActive(); }))
+        return failure("Overlay did not lower the projection before replacement");
     if (!PostMessageW(child, replaceWindow, 0, 0)) return failure("Could not request a replacement window");
     HWND replacement = nullptr;
     if (!waitFor([&] {
             replacement = FindWindowExW(parent, nullptr, fixtureClass, wideTitle.c_str());
-            return replacement && replacement != child && IsWindowVisible(replacement)
-                   && childGeometry(parent, replacement) == resized;
+            return replacement && replacement != child && !IsWindowVisible(replacement)
+                   && !IsWindowEnabled(replacement) && projection.backingActive();
         }))
-        return failure("Replacement projection window was not attached");
-    if (IsWindowEnabled(replacement))
-        return failure("Replacement window did not inherit the active input block");
+        return failure("Replacement projection window was not attached under the overlay");
+    projection.setGeometry(QRect(10, 10, 80, 80), true);
+    if (!waitFor([&] {
+            return IsWindowVisible(replacement) && IsWindowEnabled(replacement)
+                   && !projection.backingActive() && childGeometry(parent, replacement) == resized;
+        }))
+        return failure("Clearing the overlay did not restore the replacement projection");
     projection.setSession(fixturePid, title);
     if (embeddedCount != 1)
         return failure("A session reported embedding again after a resize or window replacement");
@@ -180,9 +223,25 @@ int main(int argc, char **argv) {
 
     if (!PostMessageW(replacement, replaceWindow, 0, 0))
         return failure("Could not create a fixture for a new session");
-    projection.setGeometry(initialArea, true);
+    // The cleared session must not resurrect the previous session's last
+    // frame: the new window attaches hidden under a still-open overlay with
+    // no cached frame available.
+    projection.setGeometry(initialArea, true, true);
     projection.setSession(fixturePid, title);
     if (!waitFor([&] { return embeddedCount == 2; }))
         return failure("A new projection session did not report successful embedding");
+    HWND fresh = nullptr;
+    if (!waitFor([&] {
+            fresh = FindWindowExW(parent, nullptr, fixtureClass, wideTitle.c_str());
+            return fresh && fresh != replacement;
+        }))
+        return failure("The new projection session did not attach its window");
+    if (IsWindowVisible(fresh) || IsWindowEnabled(fresh))
+        return failure("A new session window did not stay lowered behind the overlay");
+    if (projection.backingActive() || !projection.backingFrame().isNull())
+        return failure("A new session resurrected the previous session's last frame");
+    projection.setGeometry(initialArea, true);
+    if (!waitFor([&] { return IsWindowVisible(fresh) && IsWindowEnabled(fresh); }))
+        return failure("Closing the overlay did not restore the new session projection");
     return 0;
 }
