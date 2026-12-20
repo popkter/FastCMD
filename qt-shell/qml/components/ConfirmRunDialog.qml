@@ -12,11 +12,17 @@ AppDialog {
     required property var controller
     required property var parentWindow
     property var pendingValues: ({})
+    property var confirmCallback: null
     compactLayout: true
     width: Math.min(Theme.compactDialogWidth, parentWindow.width - 24)
     height: Math.min(body.implicitHeight + topPadding + bottomPadding, parentWindow.height - 24)
     closePolicy: Popup.CloseOnEscape
-    function openForRun(values) { pendingValues = Object.assign({}, values); open() }
+    function openForRun(values, callback) {
+        pendingValues = Object.assign({}, values)
+        confirmCallback = callback || null
+        open()
+    }
+    onClosed: confirmCallback = null
     contentItem: ColumnLayout {
         id: body
         spacing: Theme.space12
@@ -38,8 +44,12 @@ AppDialog {
                 onClicked: {
                     if (root.closing)
                         return
+                    const callback = root.confirmCallback
                     root.close()
-                    root.controller.runSelected(root.pendingValues)
+                    if (typeof callback === "function")
+                        callback()
+                    else
+                        root.controller.runSelected(root.pendingValues)
                 }
             }
         }

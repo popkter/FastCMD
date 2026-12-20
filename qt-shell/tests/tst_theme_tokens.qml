@@ -329,8 +329,8 @@ Item {
                 width: Theme.navigationItemHeight; height: Theme.navigationItemHeight
                 compact: true
                 label: "终端"
-                shortcutText: "Alt+T"
-                shortcutBadgeText: "T"
+                shortcutText: "Ctrl+1"
+                shortcutBadgeText: "1"
                 iconName: "terminal"
             }
         }
@@ -355,7 +355,7 @@ Item {
                     compare(tip.y, Theme.navigationItemInset)
                     compare(tip.width, restingWidth)
                     compare(background.width, restingWidth)
-                    compare(tip.text, "终端 (Alt+T)")
+                    compare(tip.text, "终端 (Ctrl+1)")
                     compare(tip.pillColor, selected
                             ? Qt.darker(Theme.navigationSelected, dark ? 1 : 1.4) : Qt.rgba(0, 0, 0, 0))
                     compare(tip.textColor, selected ? Theme.navigationActiveIcon : Theme.textPrimary)
@@ -420,7 +420,7 @@ Item {
                     compare(morph.supported, true)
                     compare(morph.visible, true)
                     compare(morph.iconName, "terminal")
-                    compare(morph.shortcutKey, "T")
+                    compare(morph.shortcutKey, "1")
                     compare(nav.shortcutBadgeShown, false)
                     compare(morph.morphed, false)
                     compare(morph.progress, 0)

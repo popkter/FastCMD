@@ -123,8 +123,17 @@ void ScrcpyDisplayController::refreshDisplays() {
                     auto label = QString::number(id) + QStringLiteral(" · ") +
                         object.value(QStringLiteral("name")).toString(id == 0 ? QStringLiteral("主屏幕") : QStringLiteral("屏幕"));
                     const auto size = object.value(QStringLiteral("resolution")).toArray();
-                    if (size.size() == 2) label += QStringLiteral(" · %1×%2").arg(size.at(0).toInt()).arg(size.at(1).toInt());
-                    QVariantMap row{{QStringLiteral("id"), QString::number(id)}, {QStringLiteral("label"), label}};
+                    QVariantMap row{{QStringLiteral("id"), QString::number(id)}};
+                    if (size.size() == 2) {
+                        const int w = size.at(0).toInt();
+                        const int h = size.at(1).toInt();
+                        label += QStringLiteral(" · %1×%2").arg(w).arg(h);
+                        if (w > 0 && h > 0) {
+                            row.insert(QStringLiteral("width"), w);
+                            row.insert(QStringLiteral("height"), h);
+                        }
+                    }
+                    row.insert(QStringLiteral("label"), label);
                     if (id == 0) m_displays[0] = row; else m_displays.append(row);
                 }
                 std::sort(m_displays.begin(), m_displays.end(), [](const QVariant &a, const QVariant &b) {
@@ -135,5 +144,19 @@ void ScrcpyDisplayController::refreshDisplays() {
         });
 }
 void ScrcpyDisplayController::shutdown() { m_closed = true; ++m_generation; m_loading = false; emit changed(); }
+
+QSize ScrcpyDisplayController::selectedDisplayResolution() const {
+    const QString targetId = selectedId();
+    for (const auto &item : m_displays) {
+        const auto map = item.toMap();
+        if (map.value(QStringLiteral("id")).toString() == targetId) {
+            const int w = map.value(QStringLiteral("width")).toInt();
+            const int h = map.value(QStringLiteral("height")).toInt();
+            if (w > 0 && h > 0)
+                return QSize(w, h);
+        }
+    }
+    return {};
+}
 
 

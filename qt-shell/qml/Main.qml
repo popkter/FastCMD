@@ -60,18 +60,36 @@ ApplicationWindow {
         function onThemeStyleChanged() { window.refreshTheme() }
         function onDarkThemeChanged() { window.refreshTheme() }
         function onThemeStylesChanged() { window.refreshTheme() }
+        function onNavMergedChanged() {
+            if (!settingsController.navMerged && window.workspaceSelected) {
+                window.restorePageFromWorkspace()
+            } else if (settingsController.navMerged
+                       && (window.developerSelected
+                           || (!window.settingsSelected && !window.paletteHoldingPreset && appController.section === "custom")
+                           || window.scrcpyPageActive)) {
+                window.openWorkspacePage()
+            }
+        }
     }
 
 
     Binding { target: LauncherStyle; property: "style"; value: settingsController.floatingLauncherStyle }
 
     property var parameterValues: ({})
+    property bool workspaceSelected: settingsController.navMerged
     property bool developerSelected: false
+    // The palette borrows the controller's custom selection while the preset stays on screen.
+    property string paletteReturnPresetId: ""
+    readonly property bool paletteHoldingPreset: paletteReturnPresetId.length > 0
+    // Keep the view pinned across the synchronous section/selection signals from selectTool().
+    readonly property string pinnedPresetId: paletteHoldingPreset ? paletteReturnPresetId : commandPaletteDialog.restoreId
     readonly property var videoBackend: typeof videoPreviewController !== "undefined" ? videoPreviewController : null
     property var pendingDroppedVideos: []
-    readonly property bool videoSelected: !settingsSelected && !developerSelected
-        && appController.section === "preset" && !!appController.selectedTool.executor
-        && appController.selectedTool.executor.command === "video_preview"
+    readonly property bool videoSelected: pinnedPresetId
+        ? pinnedPresetId === "preset.video_preview"
+        : !settingsSelected && !developerSelected && !workspaceSelected
+            && appController.section === "preset" && !!appController.selectedTool.executor
+            && appController.selectedTool.executor.command === "video_preview"
     onVideoSelectedChanged: if (!videoSelected && videoBackend) videoBackend.pause()
     ApplicationVideoDropArea {
         parent: Overlay.overlay
@@ -103,7 +121,11 @@ ApplicationWindow {
     readonly property bool compactHeight: height < 620
     readonly property bool scrcpySelected:
         appController.selectedTool.workspace === "scrcpy"
-    readonly property bool applicationOverlayVisible:
+    readonly property bool scrcpyPageActive: pinnedPresetId
+        ? pinnedPresetId === "preset.android.scrcpy"
+        : !settingsSelected && !developerSelected && !workspaceSelected
+            && appController.section === "preset" && scrcpySelected
+    readonly property bool modalDialogVisible:
         titleBar.systemMenuVisible || executionCapacityDialog.visible
         || customScriptImportDialog.visible
         || powershellPluginDialog.visible
@@ -114,41 +136,158 @@ ApplicationWindow {
         || (confirmRunDialogLoader.item && confirmRunDialogLoader.item.visible)
         || (pythonDoctorDialogLoader.item && pythonDoctorDialogLoader.item.visible)
         || (userGuideDialogLoader.item && userGuideDialogLoader.item.visible)
+    readonly property bool applicationOverlayVisible:
+        modalDialogVisible || commandPaletteDialog.visible
 
     Shortcut {
         sequence: "Ctrl+F"
         context: Qt.WindowShortcut
         autoRepeat: false
         enabled: !window.applicationOverlayVisible
-            && !window.developerSelected && !window.settingsSelected
+            && !window.workspaceSelected && !window.developerSelected && !window.settingsSelected
             && appController.section === "custom"
         onActivated: customScriptsPage.focusSearch()
     }
+    function openWorkspacePage() {
+        window.paletteReturnPresetId = ""
+        if (!developerConsoleController.pluginInstalled) {
+            window.terminalOpenPending = true
+            window.requestTerminalEnable()
+        } else {
+            developerConsoleController.ensureStarted()
+        }
+        window.workspaceSelected = true
+        window.developerSelected = false
+        window.settingsSelected = false
+    }
+
     function openTerminalPage() {
+        window.paletteReturnPresetId = ""
         if (!developerConsoleController.pluginInstalled) {
             window.terminalOpenPending = true
             window.requestTerminalEnable()
             return
         }
+        window.workspaceSelected = false
         window.developerSelected = true
         window.settingsSelected = false
         developerConsoleController.ensureStarted()
     }
 
     function openCustomScriptsPage() {
+        window.paletteReturnPresetId = ""
         appController.navigate("custom")
+        window.workspaceSelected = false
         window.developerSelected = false
         window.settingsSelected = false
     }
 
     function openPresetTool(toolId) {
-        const alreadyOpen = presetFunctionsPage.visible
-            && appController.selectedTool.id === toolId
+        window.paletteReturnPresetId = ""
         appController.selectTool(toolId)
+        window.workspaceSelected = false
         window.developerSelected = false
         window.settingsSelected = false
-        if (!alreadyOpen)
-            presetFunctionsPage.forceActiveFocus()
+    }
+
+    function executePaletteScript(tool, values, renderedCommand) {
+        if (!tool || !tool.id)
+            return
+        const command = String(renderedCommand || "")
+        const canWriteToPty = commandPaletteDialog.canRunInTerminal(tool, command)
+        if (canWriteToPty) {
+            let cmd = command.trim()
+            if (tool.uses_android_device && !tool.android_explicit_target) {
+                const serial = androidController.availableDeviceForTool(tool.id)
+                if (serial.length > 0) {
+                    cmd = commandPaletteDialog.withAndroidSerial(cmd, serial)
+                } else if (tool.requires_android_device) {
+                    // The device may have disconnected while awaiting confirmation.
+                    customTransferToast.showMessage("请先连接并选择目标 Android 设备", true)
+                    return
+                }
+            }
+            developerConsoleController.ensureStarted()
+            developerConsoleController.writeInput(cmd + "\r")
+            customTransferToast.showMessage("已在终端运行“" + (tool.title || tool.id) + "”", false)
+            return
+        }
+        const started = appController.runTool(tool.id, values || ({}))
+        if (started) {
+            customTransferToast.showMessage("已开始运行“" + (tool.title || tool.id) + "”", false)
+        } else {
+            const status = appController.statusFor(tool.id)
+            const reason = status && status !== "就绪" && status !== "运行中" ? status : "请检查设备或脚本配置"
+            customTransferToast.showMessage("运行失败：" + reason, true)
+        }
+    }
+
+    function toggleCommandPalette() {
+        if (commandPaletteDialog.openState) {
+            commandPaletteDialog.close()
+        } else {
+            if (!window.settingsSelected && !window.workspaceSelected && !window.developerSelected
+                    && appController.section === "preset" && appController.selectedTool.id)
+                window.paletteReturnPresetId = String(appController.selectedTool.id)
+            commandPaletteDialog.openPalette(false)
+        }
+    }
+
+    function restorePageFromWorkspace() {
+        const target = fusionWorkspace.activeFocusTarget()
+        const paletteToolId = commandPaletteDialog.openState ? commandPaletteDialog.currentToolId() : ""
+        if (commandPaletteDialog.openState)
+            commandPaletteDialog.close()
+        if (target === "custom") {
+            window.openCustomScriptsPage()
+            if (paletteToolId.length > 0)
+                appController.selectTool(paletteToolId)
+        } else if (target === "scrcpy") {
+            window.openPresetTool("preset.android.scrcpy")
+        } else if (developerConsoleController.pluginInstalled) {
+            window.openTerminalPage()
+        } else {
+            window.openCustomScriptsPage()
+        }
+    }
+
+    function mergeNavigationToWorkspace() {
+        const wasMergedTarget = window.developerSelected
+            || (!window.settingsSelected && !window.paletteHoldingPreset && appController.section === "custom")
+            || window.scrcpyPageActive
+        settingsController.saveNavMerged(true)
+        if (wasMergedTarget && !window.workspaceSelected) {
+            window.openWorkspacePage()
+        }
+        customTransferToast.showMessage("已合并为联调工作台", false)
+    }
+
+    function unmergeNavigationFromWorkspace() {
+        const wasWorkspace = window.workspaceSelected
+        settingsController.saveNavMerged(false)
+        if (wasWorkspace && window.workspaceSelected) {
+            window.restorePageFromWorkspace()
+        } else if (commandPaletteDialog.openState) {
+            commandPaletteDialog.close()
+        }
+        customTransferToast.showMessage("已拆分为独立页面", false)
+    }
+
+    // Workspace action shortcuts (navigation uses Ctrl+digit on the rail)
+    Shortcut {
+        sequence: "Ctrl+K"
+        // The modal popup owns key delivery while its search field has focus.
+        context: commandPaletteDialog.openState ? Qt.ApplicationShortcut : Qt.WindowShortcut
+        autoRepeat: false
+        enabled: !window.modalDialogVisible && (!commandPaletteDialog.openState || window.active)
+        onActivated: window.toggleCommandPalette()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+R"
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: !window.applicationOverlayVisible && window.workspaceSelected
+        onActivated: fusionWorkspace.toggleOrientation()
     }
 
     Shortcut {
@@ -156,14 +295,16 @@ ApplicationWindow {
         context: Qt.WindowShortcut
         autoRepeat: false
         enabled: !window.applicationOverlayVisible
-            && window.developerSelected && !window.settingsSelected
+            && (window.developerSelected || window.workspaceSelected) && !window.settingsSelected
             && developerConsoleController.canCreateTerminalTab
         onActivated: developerConsoleController.createTerminalTab()
     }
 
     function openSettingsDialog() {
+        window.paletteReturnPresetId = ""
         settingsSelected = true
         developerSelected = false
+        workspaceSelected = false
     }
 
     Connections {
@@ -216,8 +357,8 @@ ApplicationWindow {
         }
     }
 
-    function openConfirmRunDialog(values) {
-        openPreparedDialog(confirmRunDialogLoader, function(dialog) { dialog.openForRun(values) })
+    function openConfirmRunDialog(values, callback) {
+        openPreparedDialog(confirmRunDialogLoader, function(dialog) { dialog.openForRun(values, callback) })
     }
 
     function openUserGuideDialog() {
@@ -283,10 +424,6 @@ ApplicationWindow {
         }
         terminalEnablePending = true
         developerConsoleController.requestTerminalAccess()
-    }
-    onApplicationOverlayVisibleChanged: {
-        if (applicationOverlayVisible)
-            hideScrcpyWindow()
     }
     onVisibleChanged: {
         if (!visible && videoBackend) videoBackend.pause()
@@ -421,7 +558,7 @@ ApplicationWindow {
         TerminalTabLayoutTransition {
             id: terminalTabLayoutTransition
             controller: developerConsoleController
-            active: window.developerSelected && !window.settingsSelected && window.visible
+            active: (window.developerSelected || window.workspaceSelected) && !window.settingsSelected
         }
 
         WindowTitleBar {
@@ -432,24 +569,41 @@ ApplicationWindow {
             selectedScript: appController.selectedTool
             terminalController: developerConsoleController
             tabLayoutTransition: terminalTabLayoutTransition
-            createVerticalTab: fromPointer => terminalPage.createTab(fromPointer)
-            terminalTabsVisible: window.developerSelected && !window.settingsSelected
+            createVerticalTab: fromPointer => fusionWorkspace.createTab(fromPointer)
+            terminalTabsVisible: !window.settingsSelected
+                && (window.developerSelected || (window.workspaceSelected && fusionWorkspace.isPortrait))
             terminalTabsEnabled: !window.applicationOverlayVisible
+            workspaceCastActionsVisible: window.workspaceSelected && !window.settingsSelected
+            workspaceCastRunning: fusionWorkspace.scrcpyRunning
+            workspaceOrientationLocked: fusionWorkspace.orientationLocked
+            workspaceSplitX: window.workspaceSelected && fusionWorkspace.isPortrait ? fusionWorkspace.terminalStageOffsetX : 0
+            workspaceCastBarWidth: window.workspaceSelected && fusionWorkspace.isPortrait ? fusionWorkspace.castPaneWidth : 0
             altHeld: !!window.chromeController?.altHeld
-            onTerminalFocusRequested: Qt.callLater(terminalPage.focusTerminal)
+            onTerminalFocusRequested: Qt.callLater(fusionWorkspace.focusTerminal)
+            onWorkspaceToggleOrientationRequested: {
+                fusionWorkspace.lastFocusedPane = "scrcpy"
+                fusionWorkspace.toggleOrientation()
+            }
+            onWorkspaceToggleOrientationLockRequested: {
+                fusionWorkspace.lastFocusedPane = "scrcpy"
+                fusionWorkspace.toggleOrientationLock()
+            }
+            onWorkspaceToggleCastRequested: fusionWorkspace.toggleCast()
             onToastRequested: function(message, error) { customTransferToast.showMessage(message, error) }
-            scriptActionsVisible: !window.settingsSelected && !window.developerSelected
-                && appController.section === "custom"
+            scriptActionsVisible: !window.settingsSelected && !window.developerSelected && !window.workspaceSelected
+                && !window.pinnedPresetId && appController.section === "custom"
             scriptActionsEnabled: !window.applicationOverlayVisible
             scriptSelected: !!appController.selectedTool.id
             scriptEditable: !!appController.selectedTool.editable
             scriptRunning: appController.running
-            presetActionsVisible: !window.settingsSelected && !window.developerSelected
-                && appController.section === "preset"
-                && (window.scrcpySelected || recordingSelected)
+            presetActionsVisible: window.pinnedPresetId
+                ? window.scrcpyPageActive || recordingSelected
+                : !window.settingsSelected && !window.developerSelected && !window.workspaceSelected
+                    && appController.section === "preset" && (window.scrcpySelected || recordingSelected)
             presetActionsEnabled: !window.applicationOverlayVisible
-            recordingSelected: !!appController.selectedTool.executor
-                && appController.selectedTool.executor.command === "recording"
+            recordingSelected: window.pinnedPresetId
+                ? window.pinnedPresetId === "preset.android.recording"
+                : !!appController.selectedTool.executor && appController.selectedTool.executor.command === "recording"
             presetToolController: appController
             recordingController: presetController
             videoController: window.videoBackend
@@ -485,19 +639,25 @@ ApplicationWindow {
                 Layout.maximumWidth: window.titleBarHeight
                 Layout.fillHeight: true
                 z: 2
+                navMerged: settingsController.navMerged
                 activePage: window.settingsSelected ? "settings"
+                    : window.workspaceSelected ? "workspace"
                     : window.developerSelected ? "terminal"
+                    : window.pinnedPresetId ? window.pinnedPresetId
                     : appController.section === "custom" ? "custom"
                     : appController.selectedTool.id || ""
                 presetItems: appController.presetNavigationItems
                 updateLabel: window.updateNavLabel
-                altHeld: !!window.chromeController?.altHeld
+                ctrlHeld: !!window.chromeController?.ctrlHeld
                 shortcutsEnabled: !window.applicationOverlayVisible
                 pickerOpen: titleBar.devicePopupVisible
+                onMergeRequested: window.mergeNavigationToWorkspace()
+                onUnmergeRequested: window.unmergeNavigationFromWorkspace()
                 onPageRequested: pageId => {
                     if (titleBar.devicePopupVisible)
                         titleBar.closeDevicePopups()
                     switch (pageId) {
+                    case "workspace": window.openWorkspacePage(); break
                     case "terminal": window.openTerminalPage(); break
                     case "custom": window.openCustomScriptsPage(); break
                     case "settings": window.openSettingsDialog(); break
@@ -520,7 +680,8 @@ ApplicationWindow {
                     id: workspacePages
                     anchors.fill: parent
                     currentIndex: window.settingsSelected ? 3
-                        : window.developerSelected ? 2
+                        : (window.workspaceSelected || window.developerSelected || window.scrcpyPageActive) ? 2
+                        : window.pinnedPresetId ? 1
                         : (appController.section === "custom" ? 0 : 1)
 
                     CustomScriptsPage {
@@ -552,37 +713,54 @@ ApplicationWindow {
                         }
                     }
 
-                    PresetFunctionsPage {
-                        id: presetFunctionsPage
-                        actionsInTitleBar: window.customTitleBar
-                        videoPlaylistAnchor: titleBar.videoPlaylistButton
+                    PresetWorkspace {
+                        id: presetWorkspacePage
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        controller: appController
-                        parentWindow: window
-                        parameterValues: window.parameterValues
-                        presetUtilities: presetController
+                        toolController: appController
+                        pinnedPresetId: window.pinnedPresetId
+                        utilities: presetController
                         androidBackend: androidController
                         videoBackend: window.videoBackend
+                        videoPlaylistAnchor: titleBar.videoPlaylistButton
+                        shortcutsEnabled: !window.applicationOverlayVisible
                         compact: window.compactContentActions
-                        overlaysVisible: window.applicationOverlayVisible
-                        projectionPickerVisible: titleBar.deviceOverlayVisible || navigationRail.hintsVisible
+                        actionsInTitleBar: window.customTitleBar
                     }
 
-                    TerminalPage {
-                        id: terminalPage
+                    FusionWorkspace {
+                        id: fusionWorkspace
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        controller: developerConsoleController
-                        tabLayoutTransition: terminalTabLayoutTransition
+                        appBackend: appController
+                        androidBackend: androidController
+                        terminalBackend: developerConsoleController
+                        settingsBackend: settingsController
                         parentWindow: window
+                        parameterValues: window.parameterValues
+                        tabLayoutTransition: terminalTabLayoutTransition
                         tabsInTitleBar: window.customTitleBar
+                        actionsInTitleBar: window.customTitleBar
                         altHeld: !!window.chromeController?.altHeld
                         shortcutsEnabled: !window.applicationOverlayVisible
+                        overlaysVisible: false
+                        paletteOpen: commandPaletteDialog.openState
+                        projectionPickerVisible: titleBar.deviceOverlayVisible
+                            || navigationRail.hintsVisible
+                            || customTransferToast.visible
+                            || window.applicationOverlayVisible
                         createTitleBarTab: fromPointer => titleBar.createHorizontalTab(fromPointer)
+                        mode: window.workspaceSelected ? "workspace"
+                            : window.developerSelected ? "terminal"
+                            : window.scrcpyPageActive ? "scrcpy"
+                            : ""
                         onCreateScriptRequested: function(command, kind) {
                             window.openCommandEditorForCreate(command, kind)
                         }
+                        onToastRequested: function(message, error) {
+                            customTransferToast.showMessage(message, error)
+                        }
+                        onOpenCommandPaletteRequested: window.toggleCommandPalette()
                     }
 
                     SettingsPage {
@@ -612,6 +790,45 @@ ApplicationWindow {
                 }
             }
 
+        }
+    }
+
+    CommandPaletteOverlay {
+        id: commandPaletteDialog
+        property string restoreId: ""
+        controller: appController
+        parameterValues: window.parameterValues
+        androidBackend: androidController
+        terminalPluginInstalled: developerConsoleController.pluginInstalled
+        secondaryDialogOpen: window.modalDialogVisible
+        onImportRequested: window.importCustomScriptFromClipboard()
+        onCreateRequested: window.openCommandEditorForCreate()
+        onEditRequested: window.openCommandEditorForEdit()
+        onShareRequested: customScriptsPage.shareSelectedTool()
+        onDeleteRequested: window.openDeleteCommandDialog()
+        onToastRequested: function(message, error) { customTransferToast.showMessage(message, error) }
+        onConfirmRunRequested: function(tool, values, renderedCommand) {
+            window.openConfirmRunDialog(values, function() {
+                commandPaletteDialog.close()
+                window.executePaletteScript(tool, values, renderedCommand)
+                if (window.workspaceSelected || window.developerSelected)
+                    Qt.callLater(function() { fusionWorkspace.focusTerminal() })
+            })
+        }
+        onExecuteRequested: function(tool, values, renderedCommand) {
+            window.executePaletteScript(tool, values, renderedCommand)
+            if (window.workspaceSelected || window.developerSelected)
+                Qt.callLater(function() { fusionWorkspace.focusTerminal() })
+        }
+        onDismissed: {
+            if (window.paletteHoldingPreset) {
+                restoreId = window.paletteReturnPresetId
+                window.paletteReturnPresetId = ""
+                appController.selectTool(restoreId)
+                restoreId = ""
+            }
+            if ((window.workspaceSelected || window.developerSelected) && !window.modalDialogVisible)
+                Qt.callLater(function() { fusionWorkspace.focusTerminal() })
         }
     }
 

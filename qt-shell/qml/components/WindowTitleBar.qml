@@ -12,16 +12,26 @@ Item {
     property var androidBackend: null
     property var selectedScript: ({})
     readonly property bool deviceSelectorVisible: (scriptActionsVisible || presetActionsVisible) && androidBackend !== null
-    readonly property bool compactScriptActions: androidBackend !== null && hostWindow.width < 1100
     property var terminalController: null
     property TerminalTabLayoutTransition tabLayoutTransition: null
     property var createVerticalTab: null
     property bool terminalTabsVisible: false
     property bool terminalTabsEnabled: true
+    property bool workspaceCastActionsVisible: false
+    property bool workspaceCastRunning: false
+    property bool workspaceOrientationLocked: false
+    property real workspaceSplitX: 0
+    property real workspaceCastBarWidth: 0
     property bool altHeld: !!hostWindow?.chromeController?.altHeld
     signal terminalFocusRequested()
     signal toastRequested(string message, bool error)
-    readonly property real maxTerminalBarWidth: Math.max(160, controls.x - root.hostWindow.titleBarHeight - 64)
+    signal workspaceToggleOrientationRequested()
+    signal workspaceToggleOrientationLockRequested()
+    signal workspaceToggleCastRequested()
+    readonly property real terminalBarLeft: root.workspaceSplitX > 0
+        ? (root.hostWindow.titleBarHeight + root.workspaceSplitX)
+        : root.hostWindow.titleBarHeight
+    readonly property real maxTerminalBarWidth: Math.max(120, controls.x - terminalBarLeft - 16)
     function createHorizontalTab(pointer) {
         if (terminalTabsLoader.item)
             terminalTabsLoader.item.createTab(pointer)
@@ -44,11 +54,14 @@ Item {
     property bool videoActionsVisible: false
     readonly property Item videoPlaylistButton: videoActions.playlistButton
     readonly property bool devicePopupVisible: titleDevicePicker.popupVisible || presetDisplayPicker.popupVisible
+        || workspaceDevicePicker.popupVisible
     // Popups and the in-app device name tooltip all live inside the overlay.
     readonly property bool deviceOverlayVisible: titleDevicePicker.overlayVisible || presetDisplayPicker.popupVisible
+        || workspaceDevicePicker.overlayVisible
     function closeDevicePopups() {
         titleDevicePicker.closeDeviceMenu()
         presetDisplayPicker.closeMenu()
+        workspaceDevicePicker.closeDeviceMenu()
     }
     readonly property bool presetRunning: recordingSelected
         ? !!(recordingController && recordingController.recording)
@@ -97,7 +110,9 @@ Item {
     Binding {
         target: root.hostWindow
         property: "titleBarDeviceRect"
-        value: titleDevicePicker.visible
+        value: root.workspaceCastActionsVisible
+            ? Qt.rect(workspaceCastActions.x, workspaceCastActions.y, workspaceCastActions.width, workspaceCastActions.height)
+            : titleDevicePicker.visible
             ? Qt.rect(titleDevicePicker.x, titleDevicePicker.y, titleDevicePicker.width, titleDevicePicker.height)
             : Qt.rect(0, 0, 0, 0)
     }
@@ -143,11 +158,103 @@ Item {
         opacity: root.active ? 1 : 0.6
     }
 
+    // Workspace cast controls aligned directly above the cast pane
+    RowLayout {
+        id: workspaceCastActions
+        objectName: "titleBarWorkspaceCastActions"
+        x: root.contentLeftInset
+        width: root.workspaceCastBarWidth > 0
+            ? Math.min(root.workspaceCastBarWidth, Math.max(0, controls.x - x - Theme.space12))
+            : Math.min(implicitWidth, Math.max(0, controls.x - x - 48))
+        anchors.verticalCenter: parent.verticalCenter
+        height: Theme.captionActionHeight
+        spacing: Theme.space4
+        visible: root.workspaceCastActionsVisible
+        enabled: root.presetActionsEnabled
+        clip: true
+
+        ChromeAction {
+            objectName: "titleBarWorkspaceCastToggle"
+            horizontalPadding: Theme.space4
+            text: root.workspaceCastRunning ? "结束投屏" : "开始投屏"
+            iconName: root.workspaceCastRunning ? "stop" : "cast_connected"
+            foregroundColor: root.workspaceCastRunning ? _visualPalette.errorColor : _visualPalette.success
+            enabled: root.workspaceCastRunning || !root.androidBackend || workspaceDevicePicker.deviceState.available
+            onClicked: root.workspaceToggleCastRequested()
+        }
+
+        DeviceSelector {
+            id: workspaceDevicePicker
+            objectName: "titleBarWorkspaceDeviceSelector"
+            visible: root.androidBackend !== null
+            controlHeight: Theme.captionActionHeight
+            Layout.preferredHeight: Theme.captionActionHeight
+            Layout.fillWidth: true
+            Layout.minimumWidth: 120
+            Layout.preferredWidth: root.workspaceCastBarWidth > 0
+                ? Math.max(120, Math.min(180, workspaceCastActions.width - 172))
+                : 180
+            Layout.maximumWidth: 210
+            compact: true
+            captionAction: true
+            controller: root.androidBackend
+            toolId: "preset.android.scrcpy"
+            requiredDevice: true
+            explicitTarget: false
+            enabled: root.presetActionsEnabled
+            selectionController: root.workspaceCastRunning && root.presetToolController
+                ? root.presetToolController.scrcpyDisplays : root.androidBackend
+        }
+
+        Item {
+            visible: root.workspaceCastBarWidth > 0
+            Layout.fillWidth: true
+        }
+
+        ChromeAction {
+            id: wsRotateAction
+            objectName: "titleBarWorkspaceRotate"
+            Layout.preferredWidth: Theme.captionActionHeight
+            compact: true
+            showHoverTips: false
+            text: root.workspaceOrientationLocked ? "方向已锁定" : "切换横竖屏"
+            iconName: "screen_rotation"
+            foregroundColor: root.workspaceOrientationLocked ? _visualPalette.textSecondary : _visualPalette.chromeForeground
+            onClicked: root.workspaceToggleOrientationRequested()
+
+            AppToolTip {
+                requested: wsRotateAction.hovered
+                delay: Theme.tooltipDelay
+                text: root.workspaceOrientationLocked ? "方向已锁定" : "切换横竖屏 (Ctrl+Shift+R)"
+            }
+        }
+
+        ChromeAction {
+            id: wsLockAction
+            objectName: "titleBarWorkspaceLock"
+            Layout.preferredWidth: Theme.captionActionHeight
+            compact: true
+            showHoverTips: false
+            text: root.workspaceOrientationLocked ? "解除方向锁定" : "锁定方向"
+            iconName: root.workspaceOrientationLocked ? "lock" : "lock_open"
+            foregroundColor: root.workspaceOrientationLocked
+                ? Theme.terminalGroupColor("amber", _visualPalette.darkMode)
+                : _visualPalette.chromeForeground
+            onClicked: root.workspaceToggleOrientationLockRequested()
+
+            AppToolTip {
+                requested: wsLockAction.hovered
+                delay: Theme.tooltipDelay
+                text: root.workspaceOrientationLocked ? "已锁定方向（点击解锁）" : "锁定方向"
+            }
+        }
+    }
+
     Item {
         id: terminalTitleBar
         objectName: "titleBarTerminalActions"
         anchors.left: parent.left
-        anchors.leftMargin: root.hostWindow.titleBarHeight
+        anchors.leftMargin: root.terminalBarLeft
         anchors.verticalCenter: parent.verticalCenter
         height: Theme.captionActionHeight
         width: isVertical && !layoutMoving ? terminalActionButtons.implicitWidth : root.maxTerminalBarWidth
@@ -362,7 +469,7 @@ Item {
         }
         ChromeAction {
             objectName: "titleBarCreateScript"
-            text: root.compactScriptActions ? "新建" : "新建脚本"
+            text: "新建"
             Accessible.name: "新建脚本"
             iconName: "add"
             onClicked: root.createRequested()
@@ -384,7 +491,7 @@ Item {
         }
         ChromeAction {
             objectName: "titleBarEditScript"
-            text: root.compactScriptActions ? "编辑" : "编辑脚本"
+            text: "编辑"
             Accessible.name: "编辑脚本"
             iconName: "edit"
             enabled: root.scriptSelected && root.scriptEditable && !root.scriptRunning
@@ -392,7 +499,7 @@ Item {
         }
         ChromeAction {
             objectName: "titleBarDeleteScript"
-            text: root.compactScriptActions ? "删除" : "删除脚本"
+            text: "删除"
             Accessible.name: "删除脚本"
             iconName: "delete_outline"
             enabled: root.scriptSelected && !root.scriptRunning
@@ -401,9 +508,7 @@ Item {
         }
         ChromeAction {
             objectName: "titleBarRunScript"
-            text: root.scriptRunning
-                ? (root.compactScriptActions ? "停止" : "停止运行")
-                : (root.compactScriptActions ? "运行" : "运行脚本")
+            text: root.scriptRunning ? "停止" : "运行"
             Accessible.name: root.scriptRunning ? "停止运行" : "运行脚本"
             iconName: root.scriptRunning ? "stop" : "play_arrow"
             enabled: root.scriptSelected

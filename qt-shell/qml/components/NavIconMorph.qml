@@ -2,7 +2,7 @@ import QtQuick
 import "../theme"
 import "nav_icon_morph_data.js" as MorphData
 
-// Vector morph between a Material Symbols glyph and its Alt-key keycap.
+// Vector morph between a Material Symbols glyph and its Ctrl+digit keycap.
 // All solids wind CW and all holes wind CCW, so a single nonzero-winding
 // ctx.fill() cuts every hole cleanly — no "evenodd" fill rule required.
 Item {

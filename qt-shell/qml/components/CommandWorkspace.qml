@@ -17,6 +17,15 @@ ColumnLayout {
     property bool actionsInTitleBar: false
     property bool overlaysVisible: false
     property bool projectionPickerVisible: false
+    readonly property bool projectionRunning: root.scrcpySelected
+        && root.controller && root.controller.scrcpyRunning !== undefined
+        ? !!root.controller.scrcpyRunning
+        : !!root.controller.running
+    readonly property string projectionStatusText: root.scrcpySelected
+        && root.controller && root.controller.selectedTool
+        && root.controller.selectedTool.workspace !== "scrcpy"
+        ? ""
+        : (root.controller.statusText || "")
     readonly property int parameterCount:
         (root.controller.selectedTool.parameters || []).length
     readonly property bool hasParameters: parameterCount > 0
@@ -38,7 +47,7 @@ ColumnLayout {
         visible: !!root.controller.selectedTool.uses_android_device
             && !(root.scrcpySelected && root.actionsInTitleBar)
         controller: root.androidController
-        selectionController: root.scrcpySelected && root.controller.running
+        selectionController: root.scrcpySelected && root.projectionRunning
             ? root.controller.scrcpyDisplays : root.androidController
         toolId: root.controller.selectedTool.id || ""
         requiredDevice: !!root.controller.selectedTool.requires_android_device
@@ -80,14 +89,19 @@ ColumnLayout {
         readonly property bool pickerOpen: root.projectionPickerVisible
             || deviceSelector.overlayVisible || workspaceDisplayPicker.popupVisible
         onPickerOpenChanged: if (visible && geometryReady) syncGeometry()
-        readonly property real nativeContentInset: Math.max(2, radius / 2)
+        readonly property real nativeContentInset: 0
         visible: root.scrcpySelected
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 180
         radius: Theme.radiusMedium
-        color: _visualPalette.glassMode ? "transparent" : _visualPalette.consoleBackground
-        GlassSurface { anchors.fill: parent; cornerRadius: parent.radius; tintColor: _visualPalette.consoleBackground; z: -0.5 }
+        color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
+        GlassSurface {
+            anchors.fill: parent
+            cornerRadius: parent.radius
+            visible: _visualPalette.glassMode
+            z: -0.5
+        }
         clip: true
 
         MouseArea {
@@ -182,28 +196,31 @@ ColumnLayout {
             spacing: Theme.space12
             MaterialIcon {
                 anchors.horizontalCenter: parent.horizontalCenter
-                icon: root.controller.running ? "cast_connected" : "cast"
+                icon: root.projectionRunning ? "cast_connected" : "cast"
                 iconSize: 54
-                color: _visualPalette.consoleMuted
+                color: _visualPalette.textSecondary
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(implicitWidth, Math.max(0, scrcpyHost.width - Theme.space32))
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
                 text: parent.phase === "restoring" ? "切换失败，正在恢复原投屏…"
                       : parent.phase === "switching" ? "正在切换投屏…"
-                      : root.controller.running
+                      : root.projectionRunning
                       ? "正在连接设备并准备投屏…"
                       : "点击“开始投屏”，设备画面将在此处显示"
-                color: _visualPalette.consoleText
+                color: _visualPalette.textPrimary
                 font.pixelSize: Theme.fontBody
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: root.controller.statusText || ""
+                text: root.projectionStatusText
                 visible: text.trim().length > 0 && text !== "就绪" && text !== "运行中"
-                width: Math.min(implicitWidth, Math.max(0, scrcpyHost.width - 2 * scrcpyHost.nativeContentInset))
+                width: Math.min(implicitWidth, Math.max(0, scrcpyHost.width - Theme.space32))
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
-                color: _visualPalette.consoleMuted
+                color: _visualPalette.textSecondary
                 font.pixelSize: Theme.fontCaption
             }
         }
@@ -236,16 +253,23 @@ ColumnLayout {
         Layout.alignment: Qt.AlignRight
         Layout.preferredWidth: 168
         Layout.preferredHeight: 40
-        enabled: root.controller.running
+        enabled: root.projectionRunning
                  || deviceSelector.deviceState.available
-        text: root.controller.running ? "结束投屏" : "开始投屏"
-        iconName: root.controller.running ? "stop" : "cast_connected"
-        dangerStyle: root.controller.running
+        text: root.projectionRunning ? "结束投屏" : "开始投屏"
+        iconName: root.projectionRunning ? "stop" : "cast_connected"
+        dangerStyle: root.projectionRunning
         onClicked: {
-            if (root.controller.running)
-                root.controller.stopExecution()
-            else
-                root.controller.runSelected({})
+            if (root.projectionRunning) {
+                if (typeof root.controller.stopTool === "function")
+                    root.controller.stopTool("preset.android.scrcpy")
+                else if (typeof root.controller.stopExecution === "function")
+                    root.controller.stopExecution()
+            } else {
+                if (typeof root.controller.runTool === "function")
+                    root.controller.runTool("preset.android.scrcpy", ({}))
+                else if (typeof root.controller.runSelected === "function")
+                    root.controller.runSelected({})
+            }
         }
     }
 

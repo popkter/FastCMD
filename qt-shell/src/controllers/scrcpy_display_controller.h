@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QVariant>
 #include <QHash>
+#include <QSize>
 
 class RustBridge;
 class AndroidController;
@@ -24,6 +25,7 @@ public:
     bool deviceAvailable() const { return !m_serial.isEmpty(); }
     QString deviceSerial() const { return m_serial; }
     QString projectionState() const { return m_projectionState; }
+    QSize selectedDisplayResolution() const;
     void beginProjection();
     void projectionEmbedded();
     void projectionStopped();

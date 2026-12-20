@@ -2,10 +2,12 @@
 #include "plugin_controller.h"
 #include "../rust_bridge.h"
 #include <QClipboard>
+#include <cmath>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -33,6 +35,25 @@ bool SettingsController::terminalEnabled() const { return field(QStringLiteral("
 bool SettingsController::floatingLauncherEnabled() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("enabled")).toBool(true); }
 QString SettingsController::floatingLauncherStyle() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("style")).toString(QStringLiteral("default")); }
 bool SettingsController::userGuideSeen() const { return field(QStringLiteral("appearance"),QStringLiteral("user_guide_seen")).toBool(); }
+namespace {
+double normalizeWorkspaceRatio(double ratio) {
+    return std::isfinite(ratio) && ratio >= 0.0 && ratio <= 1.0 ? ratio : 0.0;
+}
+}
+bool SettingsController::navMerged() const { return field(QStringLiteral("workspace"),QStringLiteral("nav_merged")).toBool(true); }
+double SettingsController::workspacePortraitRatio() const {
+    return normalizeWorkspaceRatio(field(QStringLiteral("workspace"),QStringLiteral("portrait_ratio")).toDouble(0.0));
+}
+double SettingsController::workspaceLandscapeRatio() const {
+    return normalizeWorkspaceRatio(field(QStringLiteral("workspace"),QStringLiteral("landscape_ratio")).toDouble(0.0));
+}
+bool SettingsController::workspaceOrientationLocked() const {
+    return field(QStringLiteral("workspace"),QStringLiteral("orientation_locked")).toBool(false);
+}
+QString SettingsController::workspaceOrientation() const {
+    const auto value=field(QStringLiteral("workspace"),QStringLiteral("orientation")).toString(QStringLiteral("portrait"));
+    return value==QStringLiteral("landscape")?value:QStringLiteral("portrait");
+}
 bool SettingsController::themeSupportsDarkMode(const QString &style) const {
     if (style == QStringLiteral("mario") || style == QStringLiteral("winxp"))
         return false;
@@ -50,7 +71,10 @@ void SettingsController::setStatus(const QString &status) {
 }
 void SettingsController::applyConfig(const QJsonObject &config) {
     const auto oldMode=themeMode(),oldStyle=themeStyle(),oldLauncherStyle=floatingLauncherStyle();
+    const auto oldOrientation=workspaceOrientation();
     const bool oldDark=darkTheme(),oldTerminal=terminalEnabled(),oldLauncher=floatingLauncherEnabled(),oldGuide=userGuideSeen();
+    const bool oldNavMerged=navMerged(),oldOrientationLocked=workspaceOrientationLocked();
+    const double oldPortraitRatio=workspacePortraitRatio(),oldLandscapeRatio=workspaceLandscapeRatio();
     const int oldConcurrency=customScriptConcurrency();
     m_config=config;
     if (oldMode!=themeMode() || oldStyle!=themeStyle()) emit themeChanged();
@@ -61,6 +85,11 @@ void SettingsController::applyConfig(const QJsonObject &config) {
     if (oldLauncherStyle!=floatingLauncherStyle()) emit floatingLauncherStyleChanged();
     if (oldGuide!=userGuideSeen()) emit userGuideSeenChanged();
     if (oldConcurrency!=customScriptConcurrency()) emit customScriptConcurrencyChanged();
+    if (oldNavMerged!=navMerged()) emit navMergedChanged();
+    if (oldPortraitRatio!=workspacePortraitRatio()) emit workspacePortraitRatioChanged();
+    if (oldLandscapeRatio!=workspaceLandscapeRatio()) emit workspaceLandscapeRatioChanged();
+    if (oldOrientationLocked!=workspaceOrientationLocked()) emit workspaceOrientationLockedChanged();
+    if (oldOrientation!=workspaceOrientation()) emit workspaceOrientationChanged();
 }
 bool SettingsController::saveFields(const QString &section,const QJsonObject &fields) {
     const auto latest=m_bridge->invoke(QStringLiteral("get_config"));
@@ -83,6 +112,20 @@ bool SettingsController::saveThemeStyle(const QString &style) {
     return saveFields(QStringLiteral("appearance"),{{QStringLiteral("theme_style"),style}});
 }
 bool SettingsController::saveTerminalEnabled(bool enabled) { return saveFields(QStringLiteral("terminal"),{{QStringLiteral("enabled"),enabled}}); }
+bool SettingsController::saveNavMerged(bool merged) { return saveFields(QStringLiteral("workspace"),{{QStringLiteral("nav_merged"),merged}}); }
+bool SettingsController::saveWorkspacePortraitRatio(double ratio) {
+    return saveFields(QStringLiteral("workspace"),{{QStringLiteral("portrait_ratio"),normalizeWorkspaceRatio(ratio)}});
+}
+bool SettingsController::saveWorkspaceLandscapeRatio(double ratio) {
+    return saveFields(QStringLiteral("workspace"),{{QStringLiteral("landscape_ratio"),normalizeWorkspaceRatio(ratio)}});
+}
+bool SettingsController::saveWorkspaceOrientationLocked(bool locked) {
+    return saveFields(QStringLiteral("workspace"),{{QStringLiteral("orientation_locked"),locked}});
+}
+bool SettingsController::saveWorkspaceOrientation(const QString &orientation) {
+    if (orientation!=QStringLiteral("portrait") && orientation!=QStringLiteral("landscape")) return false;
+    return saveFields(QStringLiteral("workspace"),{{QStringLiteral("orientation"),orientation}});
+}
 bool SettingsController::saveFloatingLauncherStyle(const QString &style) {
     if (style==QStringLiteral("off")) return saveFloatingLauncherEnabled(false);
     if (style!=QStringLiteral("default") && style!=QStringLiteral("decade") && style!=QStringLiteral("zio")) return false;

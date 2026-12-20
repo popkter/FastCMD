@@ -512,7 +512,7 @@ void primaryNavigation() {
     QWindow popup;
     popup.setTransientParent(&window);
     alt(QEvent::KeyPress);
-    // Alt+Tab away must never leave the navigation hints stuck.
+    // Alt+Tab away must never leave the terminal tab hints stuck.
     QEvent deactivate(QEvent::WindowDeactivate);
     QCoreApplication::sendEvent(&window, &deactivate);
     QFocusEvent focusOut(QEvent::FocusOut);
@@ -533,6 +533,38 @@ void primaryNavigation() {
     QHideEvent hide;
     QCoreApplication::sendEvent(&window, &hide);
     CHECK(!chrome.altHeld());
+
+    const auto ctrl = [&](QWindow &receiver, QEvent::Type type,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier, bool repeat = false) {
+        QKeyEvent event(type, Qt::Key_Control, modifiers, {}, repeat);
+        QCoreApplication::sendEvent(&receiver, &event);
+    };
+    ctrl(window, QEvent::KeyPress, Qt::NoModifier, true);
+    CHECK(!chrome.ctrlHeld());
+    ctrl(window, QEvent::KeyPress);
+    CHECK(chrome.ctrlHeld() && !chrome.altHeld());
+    ctrl(window, QEvent::KeyRelease, Qt::ControlModifier, true);
+    CHECK(chrome.ctrlHeld());
+    ctrl(window, QEvent::KeyRelease, Qt::ControlModifier);
+    CHECK(!chrome.ctrlHeld());
+    ctrl(window, QEvent::KeyPress, Qt::AltModifier);
+    CHECK(!chrome.ctrlHeld());
+    ctrl(unrelated, QEvent::KeyPress);
+    CHECK(!chrome.ctrlHeld());
+    ctrl(popup, QEvent::KeyPress);
+    CHECK(chrome.ctrlHeld());
+    ctrl(window, QEvent::KeyRelease, Qt::ControlModifier);
+    CHECK(!chrome.ctrlHeld());
+    ctrl(window, QEvent::KeyPress);
+    ctrl(popup, QEvent::KeyRelease, Qt::ControlModifier);
+    CHECK(!chrome.ctrlHeld());
+    QEvent *resetEvents[] = {&focusOut, &deactivate, &hide};
+    for (QEvent *reset : resetEvents) {
+        ctrl(window, QEvent::KeyPress);
+        CHECK(chrome.ctrlHeld());
+        QCoreApplication::sendEvent(&window, reset);
+        CHECK(!chrome.ctrlHeld());
+    }
 
     Workspace w;
     AndroidController android(&w.bridge);
@@ -738,6 +770,20 @@ void androidDeviceStartup() {
     AndroidControllerTestAccess::discover(android, {"first", "other"});
     android.selectAndroidDevice("first");
     ScrcpyDisplayController displays(&w.bridge, &android);
+    {
+        const QJsonObject tool{
+            {"id", "draft"}, {"title", "ADB target"}, {"section", "custom"}, {"origin", "custom"},
+            {"executor", QJsonObject{{"kind", "batch"}, {"command", "adb -s ${target} shell echo ${name}"}}},
+            {"parameters", QJsonArray{QJsonObject{{"id", "target"}, {"label", "Device"}, {"kind", "android_device"}}}}
+        };
+        const auto id = w.call("create_custom_tool", {{"tool", tool}}).toObject()["id"].toString();
+        AppController app(&w.bridge, &android, &displays);
+        CHECK(app.toolData(id).value("uses_android_device").toBool());
+        CHECK(app.toolData(id).value("parameters").toList().size() == 1);
+        CHECK(app.renderToolCommand(id, {{"name", "hello"}}) == "adb -s first shell echo hello");
+        android.selectDeviceForTool(id, "other");
+        CHECK(app.renderToolCommand(id, {{"target", "stale"}, {"name", "world"}}) == "adb -s other shell echo world");
+    }
     CHECK(displays.selectDisplay("7"));
     int switches = 0, losses = 0, requestedDisplay = -1;
     QObject::connect(&displays, &ScrcpyDisplayController::projectionDeviceLost, [&] { ++losses; });
@@ -840,7 +886,11 @@ void settingsAndPlugins() {
     CHECK(settings.saveThemeStyle("glass"));
     CHECK(settings.saveCustomScriptConcurrency(3));
     CHECK(settings.saveTerminalEnabled(false));
+    CHECK(settings.saveNavMerged(false));
+    CHECK(settings.saveWorkspaceOrientation("landscape"));
     SettingsController reloaded(&w.bridge, &plugins);
+    CHECK(!reloaded.navMerged() && reloaded.workspaceOrientation() == "landscape");
+    CHECK(!w.call("get_config").toObject()["workspace"].toObject().contains("recent_command_ids"));
     CHECK(reloaded.themeStyle() == "glass" && reloaded.themeMode() == "system");
     CHECK(reloaded.customScriptConcurrency() == 3 && !reloaded.terminalEnabled());
     // Exercise the controller's path-based backup operations without a modal dialog.

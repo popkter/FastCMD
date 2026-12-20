@@ -22,6 +22,9 @@ namespace {
 bool altKeyDown() {
     return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 }
+bool ctrlKeyDown() {
+    return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+}
 constexpr int hits[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
 constexpr Qt::WindowType hints[] = {
     Qt::WindowMinimizeButtonHint, Qt::WindowMaximizeButtonHint, Qt::WindowCloseButtonHint
@@ -70,17 +73,18 @@ WindowChromeController::WindowChromeController(QWindow *window, QObject *parent)
     m_card = window->property("nativeCardFrame").toBool();
     if (!m_card) {
         window->setProperty("chromeController", QVariant::fromValue<QObject *>(this));
-        // A transient popup can receive Alt events instead of its parent.
+        // A transient popup can receive modifier events instead of its parent.
         QCoreApplication::instance()->installEventFilter(this);
         // Alt+Tab can consume the release. Never leave hints stuck after the
         // window loses active state or focus.
         connect(window, &QWindow::activeChanged, this, [this] {
-            if (m_window && !m_window->isActive()) setAltHeld(false);
+            if (m_window && !m_window->isActive()) clearHeldModifiers();
         });
 #ifdef Q_OS_WIN
-        m_altReleaseCheck.setInterval(25);
-        connect(&m_altReleaseCheck, &QTimer::timeout, this, [this] {
-            if (!altKeyDown()) setAltHeld(false);
+        m_releaseCheck.setInterval(25);
+        connect(&m_releaseCheck, &QTimer::timeout, this, [this] {
+            if (m_altHeld && !altKeyDown()) setAltHeld(false);
+            if (m_ctrlHeld && !ctrlKeyDown()) setCtrlHeld(false);
         });
 #endif
     } else {
@@ -164,38 +168,57 @@ void WindowChromeController::synchronize() {
 void WindowChromeController::setAltHeld(bool held) {
     if (held == m_altHeld) return;
     m_altHeld = held;
-#ifdef Q_OS_WIN
-    // A different application may receive the release. Only follow a physical
-    // Alt press that began in this window or one of its popups.
-    if (held && altKeyDown())
-        m_altReleaseCheck.start();
-    else
-        m_altReleaseCheck.stop();
-#endif
+    updateReleaseCheck();
     emit altHeldChanged();
+}
+
+void WindowChromeController::setCtrlHeld(bool held) {
+    if (held == m_ctrlHeld) return;
+    m_ctrlHeld = held;
+    updateReleaseCheck();
+    emit ctrlHeldChanged();
+}
+
+void WindowChromeController::clearHeldModifiers() {
+    setAltHeld(false);
+    setCtrlHeld(false);
+}
+
+void WindowChromeController::updateReleaseCheck() {
+#ifdef Q_OS_WIN
+    // Only poll physical presses that began in this window or one of its popups.
+    if ((m_altHeld && altKeyDown()) || (m_ctrlHeld && ctrlKeyDown()))
+        m_releaseCheck.start();
+    else
+        m_releaseCheck.stop();
+#endif
 }
 
 bool WindowChromeController::eventFilter(QObject *watched, QEvent *event) {
     if (!m_card && m_window &&
         (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
         const auto *key = static_cast<QKeyEvent *>(event);
-        if (key->key() == Qt::Key_Alt && !key->isAutoRepeat()) {
+        const bool alt = key->key() == Qt::Key_Alt;
+        const bool ctrl = key->key() == Qt::Key_Control;
+        if ((alt || ctrl) && !key->isAutoRepeat()) {
             const auto *receiver = qobject_cast<QWindow *>(watched);
             if (event->type() == QEvent::KeyRelease) {
 #ifdef Q_OS_WIN
-                // Losing focus can synthesize a release while Alt is still down.
-                if (m_altReleaseCheck.isActive() && altKeyDown()) return false;
+                // Losing focus can synthesize a release while the key is still down.
+                if (m_releaseCheck.isActive() && (alt ? altKeyDown() : ctrlKeyDown())) return false;
 #endif
-                setAltHeld(false);
-            } else if (receiver && (receiver == m_window || m_window->isAncestorOf(receiver)) &&
-                       !key->modifiers().testFlag(Qt::ControlModifier)) {
-                setAltHeld(true);
+                if (alt) setAltHeld(false);
+                if (ctrl) setCtrlHeld(false);
+            } else if (receiver && (receiver == m_window || m_window->isAncestorOf(receiver))) {
+                if (alt && !key->modifiers().testFlag(Qt::ControlModifier)) setAltHeld(true);
+                if (ctrl && !key->modifiers().testFlag(Qt::AltModifier)) setCtrlHeld(true);
             }
         }
     }
     if (watched == m_window) {
-        if (event->type() == QEvent::Hide || event->type() == QEvent::FocusOut)
-            setAltHeld(false);
+        if (event->type() == QEvent::Hide || event->type() == QEvent::FocusOut ||
+            event->type() == QEvent::WindowDeactivate)
+            clearHeldModifiers();
         if (event->type() == QEvent::PlatformSurface) {
             const auto *surface = static_cast<QPlatformSurfaceEvent *>(event);
             if (surface->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
@@ -470,9 +493,9 @@ bool WindowChromeController::handleNativeMessage(void *message, qintptr *result)
         if (GetCapture() == hwnd) ReleaseCapture();
     }
     // Alt+Tab away delivers the release to another application. An in-app
-    // overlay popup never deactivates this window, so pickers keep Alt working.
+    // overlay popup never deactivates this window, so pickers keep shortcuts working.
     if (code == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE)
-        setAltHeld(false);
+        clearHeldModifiers();
 #else
     Q_UNUSED(message); Q_UNUSED(result);
 #endif

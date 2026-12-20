@@ -20,6 +20,7 @@ public:
     void setHostWindow(QWindow *window);
     void setSession(quint32 pid, const QString &title);
     void setGeometry(const QRect &rect, bool visible, bool overlayActive = false);
+    void setFallbackVideoSize(const QSize &size);
     void observeOutput(const QString &text);
     bool isEmbedded() const { return m_embedded; }
     // While the overlay is active the last captured frame backs the QML surface.
@@ -29,11 +30,13 @@ public:
     // coordinates, matching the captured backing frame exactly.
     QRectF backingRect() const { return m_backingRect; }
     quint64 backingRevision() const { return m_backingRevision; }
+    QSize videoSize() const { return !m_videoSize.isEmpty() ? m_videoSize : m_fallbackVideoSize; }
 
 signals:
     void embedded(quint32 pid, const QString &title);
     void embeddingFailed(quint32 pid, const QString &title, const QString &message);
     void backingFrameChanged();
+    void videoSizeChanged(const QSize &size);
 
 private:
     void synchronize();
@@ -71,6 +74,9 @@ private:
     QString m_title;
     quintptr m_child = 0;
     QSize m_videoSize;
+    QSize m_fallbackVideoSize;
+    QSize m_regionSize;
+    int m_regionRadius = 0;
     QString m_outputTail;
     QTimer m_timer;
     QElapsedTimer m_wait;

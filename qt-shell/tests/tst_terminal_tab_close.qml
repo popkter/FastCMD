@@ -718,12 +718,8 @@ Item {
                 tryCompare(loader, "visible", false)
             }
         }
-        function test_runningProjectionPickers_data() {
-            return [{ tag: "title", inTitle: true }, { tag: "workspace", inTitle: false }]
-        }
-        function test_runningProjectionPickers(data) {
-            harness.bar.visible = false
-            const backend = createTemporaryQmlObject(`import QtQml; QtObject {
+        function createProjectionBackend() {
+            return createTemporaryQmlObject(`import QtQml; QtObject {
                 signal stateChanged()
                 property bool running: true
                 property bool nativeVisible: false
@@ -760,6 +756,78 @@ Item {
                     function setEnabled(enabled) {}
                 }
             }`, harness)
+        }
+        function test_workspaceTitleBarDeviceSelectorAndNoStatusDot() {
+            harness.bar.visible = false
+            const backend = createProjectionBackend()
+            const title = createTemporaryObject(titleBarComponent, harness, {
+                terminalTabsVisible: false, workspaceCastActionsVisible: true,
+                presetToolController: backend, androidBackend: backend
+            })
+            const actions = findChild(title, "titleBarWorkspaceCastActions")
+            const toggle = findChild(actions, "titleBarWorkspaceCastToggle")
+            const picker = findChild(actions, "titleBarWorkspaceDeviceSelector")
+            const rotate = findChild(actions, "titleBarWorkspaceRotate")
+            const lock = findChild(actions, "titleBarWorkspaceLock")
+            verify(!findChild(actions, "titleBarWorkspaceRatioBadge"))
+            verify(picker && picker.visible && picker.enabled)
+            compare(actions.children[0], toggle)
+            compare(actions.children[1], picker)
+            compare(picker.controller, backend)
+            compare(picker.selectionController, backend)
+            verify(toggle.enabled)
+            const connected = backend.selectedAndroidDevice
+            backend.selectedAndroidDevice = { available: false, label: "未连接设备" }
+            verify(!toggle.enabled)
+            title.workspaceCastRunning = true
+            verify(toggle.enabled)
+            compare(picker.selectionController, backend.scrcpyDisplays)
+            backend.selectedAndroidDevice = connected
+
+            for (const width of [300, 420, 0]) {
+                title.workspaceCastBarWidth = width
+                verify(waitForPolish(harness.Window.window))
+                compare(picker.iconOnly, false)
+                verify(picker.width >= 120, "Device selector too narrow at width " + width)
+                compare(picker.controlHeight, actions.height)
+                compare(actions.width, width || actions.implicitWidth)
+                compare(titleHost.titleBarDeviceRect, Qt.rect(actions.x, actions.y, actions.width, actions.height))
+                let rightEdge = 0
+                for (const control of [toggle, picker, rotate, lock]) {
+                    verify(control && control.visible && control.width > 0)
+                    verify(control.x >= rightEdge, control.objectName + " overlaps at width " + width)
+                    rightEdge = control.x + control.width
+                    verify(rightEdge <= actions.width, control.objectName + " overflows at width " + width)
+                }
+            }
+            const controls = findChild(title, "captionControls")
+            verify(titleHost.titleBarDeviceRect.x + titleHost.titleBarDeviceRect.width <= controls.x - 48)
+
+            mouseMove(picker, 40, 12)
+            tryCompare(picker, "toolTipVisible", true)
+            verify(title.deviceOverlayVisible && !title.devicePopupVisible)
+            const popup = findChild(picker, "toolDevicePopup")
+            mouseClick(picker)
+            tryCompare(popup, "opened", true)
+            verify(title.devicePopupVisible && title.deviceOverlayVisible)
+            mouseMove(harness, 5, 5)
+            title.closeDevicePopups()
+            tryCompare(title, "devicePopupVisible", false)
+            tryCompare(title, "deviceOverlayVisible", false)
+
+            tryCompare(popup, "dismissedThisEvent", false)
+            mouseClick(picker)
+            tryCompare(popup, "opened", true)
+            mouseClick(findChild(popup.contentItem, "androidDeviceChoicesList").itemAtIndex(1))
+            tryCompare(popup, "visible", false)
+            compare(backend.scrcpyDisplays.deviceSerial, "other")
+        }
+        function test_runningProjectionPickers_data() {
+            return [{ tag: "title", inTitle: true }, { tag: "workspace", inTitle: false }]
+        }
+        function test_runningProjectionPickers(data) {
+            harness.bar.visible = false
+            const backend = createProjectionBackend()
             const title = createTemporaryObject(titleBarComponent, harness, {
                 terminalTabsVisible: false, presetActionsVisible: data.inTitle,
                 presetToolController: backend, androidBackend: backend
@@ -918,13 +986,13 @@ Item {
             tryCompare(backend, "inputBlocked", false)
             rail.x = harness.width
             rail.z = 0
-            // In-place Alt keycaps inside the rail never lower the projection.
-            rail.altHeld = true
+            // In-place Ctrl+digit keycaps inside the rail never lower the projection.
+            rail.ctrlHeld = true
             tryCompare(rail, "shortcutHintsVisible", true)
             compare(rail.hintsVisible, false)
             compare(backend.inputBlocked, false)
             verify(backend.nativeVisible)
-            rail.altHeld = false
+            rail.ctrlHeld = false
             tryCompare(rail, "shortcutHintsVisible", false)
             if (data.inTitle) {
                 harness.Window.window.requestActivate()
@@ -934,11 +1002,11 @@ Item {
                 keyClick(Qt.Key_Down)
                 compare(devices.contentItem.keyboardIndex, 0)
                 rail.shortcutsEnabled = false
-                keyClick(Qt.Key_Q, Qt.AltModifier)
+                keyClick(Qt.Key_2, Qt.ControlModifier)
                 compare(rail.requests, 0)
                 verify(devices.opened && backend.inputBlocked)
                 rail.shortcutsEnabled = true
-                keyClick(Qt.Key_Q, Qt.AltModifier)
+                keyClick(Qt.Key_2, Qt.ControlModifier)
                 compare(rail.requests, 1)
                 compare(rail.activePage, "custom")
                 tryCompare(devices, "visible", false)
@@ -946,7 +1014,7 @@ Item {
                 verify(backend.nativeVisible && !backend.inputBlocked)
                 mouseClick(findChild(host, "displayListButton"))
                 tryCompare(screens, "opened", true)
-                keyClick(Qt.Key_T, Qt.AltModifier)
+                keyClick(Qt.Key_1, Qt.ControlModifier)
                 compare(rail.requests, 2)
                 compare(rail.activePage, "terminal")
                 tryCompare(screens, "visible", false)
@@ -980,7 +1048,7 @@ Item {
             tryCompare(screens, "opened", true)
             compare(screens.contentItem.Window.window, harness.Window.window)
             if (data.inTitle) {
-                keyClick(Qt.Key_Q, Qt.AltModifier)
+                keyClick(Qt.Key_2, Qt.ControlModifier)
                 compare(rail.requests, 3)
                 tryCompare(screens, "visible", false)
             } else {

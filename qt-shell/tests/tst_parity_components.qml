@@ -190,6 +190,7 @@ Item {
         function refreshAndroidDevices() { ++refreshCalls }
         function managePlugins() { ++pluginManagementCalls }
         function selectAndroidDevice(serial) { selectedSerial = serial }
+        function availableDeviceForTool(toolId) { return selectedSerial }
         function refreshProcesses(serial) { processSerial = serial }
     }
 
@@ -443,6 +444,16 @@ Item {
         }
     }
     Component {
+        id: presetWorkspaceComponent
+        PresetWorkspace {
+            width: 850; height: 570
+            toolController: tabbedViewsBackend
+            utilities: tabbedViewsBackend
+            androidBackend: tabbedViewsBackend
+            actionsInTitleBar: true
+        }
+    }
+    Component {
         id: presetNavigationComponent
         Item {
             width: 900; height: 570
@@ -667,6 +678,34 @@ Item {
             tryCompare(dialog, "visible", false)
         }
 
+        function test_runConfirmationCallbackIsScopedToOneOpening() {
+            const dialog = createTemporaryObject(runConfirmationComponent, harness, {
+                controller: backend, parentWindow: harness.Window.window
+            })
+            let confirmed = 0
+            dialog.openForRun({}, function() { ++confirmed })
+            tryCompare(dialog, "opened", true)
+            click(byText(dialog.contentItem, "取消"))
+            tryCompare(dialog, "visible", false)
+            compare(confirmed, 0)
+            compare(dialog.confirmCallback, null)
+
+            dialog.openForRun({}, function() { ++confirmed })
+            tryCompare(dialog, "opened", true)
+            click(byText(dialog.contentItem, "继续运行"))
+            tryCompare(dialog, "visible", false)
+            compare(confirmed, 1)
+            compare(backend.runCalls, 0)
+            compare(dialog.confirmCallback, null)
+
+            dialog.openForRun({})
+            tryCompare(dialog, "opened", true)
+            click(byText(dialog.contentItem, "继续运行"))
+            tryCompare(dialog, "visible", false)
+            compare(confirmed, 1)
+            compare(backend.runCalls, 1)
+        }
+
         function test_primaryButtonPressPreservesHitArea() {
             const button = createTemporaryObject(primaryButtonComponent, harness)
             verify(button)
@@ -804,7 +843,7 @@ Item {
 
             mouseClick(second, 32, second.height / 2)
             compare(backend.selectedTool.id, "custom.second")
-            verify(findChild(second, "scriptRowActions_custom.second").visible)
+            verify(!findChild(second, "scriptRowActions_custom.second"))
             verify(marker._visualRect.y < second.selectionRect.y)
             tryCompare(marker, "_visualRect", second.selectionRect)
 
@@ -837,7 +876,18 @@ Item {
             guide.close()
         }
 
-        function test_navigationAltShortcutsAndHints() {
+        function checkNavShortcut(button, digit) {
+            const text = "Ctrl+" + digit
+            compare(button.shortcutKey, String(digit))
+            compare(button.shortcutText, text)
+            compare(findChild(button, "navItemHoverTip").text, button.label + " (" + text + ")")
+            const morph = findChild(button, "navItemShortcutMorph")
+            verify(morph.supported)
+            compare(morph.shortcutKey, String(digit))
+            compare(morph.iconName, button.iconName)
+        }
+
+        function test_navigationCtrlShortcutsAndHints() {
             const rail = createTemporaryObject(shortcutRailComponent, harness)
             // Closing a native tool card can leave the shortcut host inactive.
             const hostWindow = harness.Window.window
@@ -845,9 +895,11 @@ Item {
             tryCompare(hostWindow, "active", true)
             const pages = ["terminal", "custom", "preset.android.recording",
                            "preset.android.scrcpy", "preset.video_preview", "preset.colors", "settings"]
-            const letters = ["T", "Q", "R", "P", "V", "C", "S"]
-            const keyCodes = [Qt.Key_T, Qt.Key_Q, Qt.Key_R, Qt.Key_P, Qt.Key_V, Qt.Key_C, Qt.Key_S]
             const buttons = pages.map(id => findChild(rail, id + "NavButton"))
+            const workspace = findChild(rail, "workspaceNavButton")
+            const toggle = findChild(rail, "workspaceModeToggleNavButton")
+            const merge = createTemporaryObject(signalSpyComponent, harness, {target: rail, signalName: "mergeRequested"})
+            const unmerge = createTemporaryObject(signalSpyComponent, harness, {target: rail, signalName: "unmergeRequested"})
             const update = findChild(rail, "updateNavButton")
             const marker = findChild(rail, "primaryNavigationIndicator")
             verify(marker)
@@ -856,17 +908,17 @@ Item {
             compare(Theme.shortcutHintDelay, 240)
             tryCompare(rail, "hintsVisible", false)
             compare(rail.shortcutHintsVisible, false)
-            // A short press of Alt reveals neither keycaps nor overlay hints.
-            rail.altHeld = true
+            // A short press of Ctrl reveals neither keycaps nor overlay hints.
+            rail.ctrlHeld = true
             verify(!rail.shortcutHintsVisible)
             verify(buttons.every(button => !button.shortcutBadgeShown))
-            rail.altHeld = false
+            rail.ctrlHeld = false
             wait(Theme.shortcutHintDelay + 60)
             verify(!rail.shortcutHintsVisible)
             verify(buttons.every(button => !button.shortcutBadgeShown))
-            // Holding Alt past the threshold reveals in-place keycaps only:
+            // Holding Ctrl past the threshold reveals in-place keycaps only:
             // the hover tips stay closed and nothing expands into the overlay.
-            rail.altHeld = true
+            rail.ctrlHeld = true
             tryCompare(rail, "shortcutHintsVisible", true)
             tryVerify(() => buttons.every(button => button.shortcutBadgeShown))
             verify(buttons.every(button => !button.labelExpanded))
@@ -877,13 +929,11 @@ Item {
             // The shared selection background starts settled on the custom entry.
             compare(marker.currentItem, buttons[1])
             tryCompare(marker.transform[0], "y", buttons[1].y + buttons[1].selectionInset)
-            // Every mapped page activates through its Alt+<letter> shortcut and
+            // Every mapped page activates through its Ctrl+digit shortcut and
             // slides the shared background exactly like a pointer click.
             for (let i = 0; i < pages.length; ++i) {
-                const tip = findChild(buttons[i], "navItemHoverTip")
-                compare(buttons[i].shortcutText, "Alt+" + letters[i])
-                compare(tip.text, buttons[i].label + " (Alt+" + letters[i] + ")")
-                keyClick(keyCodes[i], Qt.AltModifier)
+                checkNavShortcut(buttons[i], i + 1)
+                keyClick(Qt.Key_1 + i, Qt.ControlModifier)
                 compare(rail.requests, i + 1)
                 compare(rail.activePage, pages[i])
                 verify(buttons[i].selected)
@@ -893,12 +943,12 @@ Item {
                 tryCompare(marker.transform[0], "y", buttons[i].y + buttons[i].selectionInset)
                 verify(buttons[i].selectedForeground)
             }
-            // Reduced motion snaps the shared background instantly on Alt+<key>.
+            // Reduced motion snaps the shared background instantly on Ctrl+digit.
             const previousMotionPreferences = Theme.motionPreferences
             try {
                 Theme.motionPreferences = testMotionPreferences
                 testMotionPreferences.reducedMotion = true
-                keyClick(Qt.Key_T, Qt.AltModifier)
+                keyClick(Qt.Key_1, Qt.ControlModifier)
                 compare(rail.requests, pages.length + 1)
                 compare(rail.activePage, "terminal")
                 compare(marker.currentItem, buttons[0])
@@ -907,16 +957,18 @@ Item {
                 testMotionPreferences.reducedMotion = false
                 Theme.motionPreferences = previousMotionPreferences
             }
-            // Numeric digits no longer navigate the rail.
-            keyClick(Qt.Key_1, Qt.AltModifier)
-            keyClick(Qt.Key_8, Qt.AltModifier)
-            keyClick(Qt.Key_9, Qt.AltModifier)
+            // The update shortcut is inactive while hidden.
+            keyClick(Qt.Key_9, Qt.ControlModifier)
             compare(rail.requests, pages.length + 1)
-            // The hidden update entry appears with its own Alt+U shortcut.
             rail.updateLabel = "有新版本可用"
             tryCompare(update, "shortcutBadgeShown", true)
-            compare(update.shortcutText, "Alt+U")
-            keyClick(Qt.Key_U, Qt.AltModifier)
+            checkNavShortcut(update, 9)
+            for (const key of [Qt.Key_T, Qt.Key_Q, Qt.Key_R, Qt.Key_P, Qt.Key_V, Qt.Key_C,
+                               Qt.Key_S, Qt.Key_M, Qt.Key_U, Qt.Key_1, Qt.Key_8, Qt.Key_9])
+                keyClick(key, Qt.AltModifier)
+            compare(rail.requests, pages.length + 1)
+            compare(merge.count, 0)
+            keyClick(Qt.Key_9, Qt.ControlModifier)
             compare(rail.requests, 9)
             compare(rail.activePage, "update")
             // Disabling shortcuts hides the in-place keycaps and blocks navigation.
@@ -924,9 +976,9 @@ Item {
             compare(rail.shortcutHintsVisible, false)
             verify(buttons.every(button => !button.shortcutBadgeShown))
             verify(!update.shortcutBadgeShown)
-            keyClick(Qt.Key_P, Qt.AltModifier)
+            keyClick(Qt.Key_4, Qt.ControlModifier)
             compare(rail.requests, 9)
-            rail.altHeld = false
+            rail.ctrlHeld = false
             tryCompare(rail, "shortcutHintsVisible", false)
             // Pointer hover on a single item still counts as a visible overlay hint.
             mouseMove(buttons[1], buttons[1].width / 2, buttons[1].height / 2)
@@ -937,14 +989,94 @@ Item {
             tryCompare(buttons[1], "labelExpanded", false)
             // Shortcuts return once re-enabled.
             rail.shortcutsEnabled = true
-            rail.altHeld = true
-            keyClick(Qt.Key_P, Qt.AltModifier)
+            rail.ctrlHeld = true
+            keyClick(Qt.Key_4, Qt.ControlModifier)
             compare(rail.requests, 10)
             compare(rail.activePage, "preset.android.scrcpy")
             tryCompare(rail, "shortcutHintsVisible", true)
             compare(rail.hintsVisible, false)
-            rail.altHeld = false
+            checkNavShortcut(toggle, 8)
+            compare(toggle.iconName, "view_quilt")
+            keyClick(Qt.Key_8, Qt.ControlModifier)
+            compare(merge.count, 1)
+            rail.navMerged = true
+            compare(toggle.iconName, "call_split")
+            checkNavShortcut(toggle, 6)
+            checkNavShortcut(update, 7)
+            verify(workspace.cornerBadgeText === undefined)
+            verify(!workspace.children.some(child => child.children.some(label => label.text === "3合1")))
+            for (const hidden of [buttons[0], buttons[1], buttons[3]])
+                compare(hidden.shortcutText, "")
+            const merged = [workspace, buttons[2], buttons[4], buttons[5], buttons[6]]
+            for (let i = 0; i < merged.length; ++i) {
+                checkNavShortcut(merged[i], i + 1)
+                verify(merged[i].shortcutBadgeShown)
+                keyClick(Qt.Key_1 + i, Qt.ControlModifier)
+                compare(rail.activePage, merged[i].pageId)
+            }
+            keyClick(Qt.Key_7, Qt.ControlModifier)
+            compare(rail.activePage, "update")
+            keyClick(Qt.Key_W, Qt.AltModifier)
+            keyClick(Qt.Key_8, Qt.ControlModifier)
+            keyClick(Qt.Key_9, Qt.ControlModifier)
+            compare(rail.requests, 10 + merged.length + 1)
+            compare(merge.count, 1)
+            compare(unmerge.count, 0)
+            keyClick(Qt.Key_6, Qt.ControlModifier)
+            compare(unmerge.count, 1)
+            rail.navMerged = false
+            checkNavShortcut(toggle, 8)
+            checkNavShortcut(update, 9)
+            rail.ctrlHeld = false
             tryCompare(rail, "shortcutHintsVisible", false)
+        }
+
+        function test_navigationShortcutsFollowPresetOrderAndLimit() {
+            const rail = createTemporaryObject(shortcutRailComponent, harness)
+            const presets = tabbedViewsBackend.presetNavigationItems
+            const toggle = findChild(rail, "workspaceModeToggleNavButton")
+            const update = findChild(rail, "updateNavButton")
+            rail.updateLabel = "有新版本可用"
+            rail.presetItems = [presets[3], presets[1], presets[0]]
+            checkNavShortcut(findChild(rail, "preset.colorsNavButton"), 3)
+            checkNavShortcut(toggle, 7)
+            checkNavShortcut(update, 8)
+            rail.navMerged = true
+            checkNavShortcut(findChild(rail, "preset.colorsNavButton"), 2)
+            checkNavShortcut(findChild(rail, "preset.android.recordingNavButton"), 3)
+            checkNavShortcut(toggle, 5)
+            checkNavShortcut(update, 6)
+            rail.navMerged = false
+            rail.presetItems = presets.concat([
+                {id: "extra1", title: "Extra 1", iconName: "code"},
+                {id: "extra2", title: "Extra 2", iconName: "code"}
+            ])
+            checkNavShortcut(findChild(rail, "settingsNavButton"), 9)
+            compare(toggle.shortcutKey, "")
+            compare(update.shortcutText, "")
+            compare(rail.shortcutKeyForPage("unknown"), "")
+        }
+
+        function test_pinnedPresetSurvivesPaletteSelection() {
+            const page = createTemporaryObject(presetWorkspaceComponent, harness)
+            verify(page)
+            const recording = findChild(page, "recordingSurface").parent
+            const stack = recording.parent
+            for (const preset of tabbedViewsBackend.presetNavigationItems) {
+                if (preset.command === "scrcpy")
+                    continue
+                tabbedViewsBackend.selectTool(preset.id)
+                const activeView = stack.children[stack.currentIndex]
+                verify(activeView.visible)
+                page.pinnedPresetId = preset.id
+                tabbedViewsBackend.selectedTool = {id: "custom.modern", executor: {command: "echo hello"}}
+                compare(page.workspaceCommand, preset.command)
+                verify(activeView.visible)
+                compare(recording.toolId, preset.id)
+                page.pinnedPresetId = ""
+                compare(page.workspaceCommand, "echo hello")
+                compare(recording.toolId, "custom.modern")
+            }
         }
 
         function test_primaryNavigationOpensFourFullWidthWorkspaces() {
@@ -3707,6 +3839,560 @@ Item {
             compare(collapseButton.showHoverTips, false)
             click(collapseButton)
             verify(!picker.showProcesses)
+        }
+        Component {
+            id: fusionWorkspaceFixtureComponent
+            Item {
+                id: fixture
+                width: 960
+                height: 600
+                property alias workspace: ws
+                property alias mockSettings: settingsMock
+                property alias mockApp: appMock
+
+                QtObject {
+                    id: settingsMock
+                    property string workspaceOrientation: "portrait"
+                    property bool workspaceOrientationLocked: false
+                    property real workspacePortraitRatio: 0.0
+                    property real workspaceLandscapeRatio: 0.0
+                    property int portraitSaveCalls: 0
+                    property int landscapeSaveCalls: 0
+                    function saveWorkspaceOrientation(o) { workspaceOrientation = o; return true }
+                    function saveWorkspaceOrientationLocked(l) { workspaceOrientationLocked = l; return true }
+                    function saveWorkspacePortraitRatio(r) { workspacePortraitRatio = r; portraitSaveCalls++; return true }
+                    function saveWorkspaceLandscapeRatio(r) { workspaceLandscapeRatio = r; landscapeSaveCalls++; return true }
+                }
+                QtObject {
+                    id: appMock
+                    property bool running: false
+                    property bool scrcpyRunning: false
+                    property size scrcpyVideoSize: Qt.size(1080, 1920)
+                    property string statusText: "就绪"
+                    property var selectedTool: ({ id: "tool.ps", title: "PS Script", workspace: "command", parameters: [] })
+                    property var scrcpyDisplays: QtObject {
+                        property string projectionState: "idle"
+                        signal projectionRestored()
+                    }
+                    property bool scrcpyBackingActive: false
+                    property string scrcpyBackingImageUrl: ""
+                    property rect scrcpyBackingRect: Qt.rect(0, 0, 0, 0)
+                    property var recentTools: []
+                    property var lastScrcpyGeometry: ({})
+                    function updateScrcpyGeometry(x, y, width, height, visible, overlayActive) {
+                        lastScrcpyGeometry = { visible, overlayActive }
+                    }
+                    function parameterValuesFor(id) {
+                        return id === "tool.ps" ? ({ n: "42" }) : ({})
+                    }
+                    function renderToolCommand(id, values) {
+                        return id === "tool.ps" ? ("echo " + (values.n || "")) : "adb devices"
+                    }
+                    function runTool() { return true }
+                    function stopTool() {}
+                    function updateParameterValue() {}
+                    function resetParameterValues() { return true }
+                }
+                QtObject {
+                    id: terminalMock
+                    property bool pluginInstalled: true
+                    property bool running: false
+                    property string terminalTabLayout: "horizontal"
+                    property real terminalSidebarWidth: 216
+                    property bool terminalSidebarCollapsed: false
+                    property bool canCreateTerminalTab: true
+                    property string activeTerminalTabId: ""
+                    property string activeTerminalDirectory: ""
+                    property string terminalName: "PowerShell 7"
+                    property bool powerShellHistoryListViewEnabled: false
+                    property var terminalTabs: []
+                    property var terminalTabGroups: []
+                    signal terminalData(string tabId, string chunk)
+                    signal terminalSnapshotData(string tabId, string snapshot)
+                    signal terminalResetRequested(string tabId)
+                    signal terminalSessionRemoved(string tabId)
+                    signal terminalGroupCreatedByDrop(string groupId)
+                    function createTerminalTab() {}
+                    function setTerminalTabLayout(l) { terminalTabLayout = l }
+                    function toggleTerminalSidebar() {}
+                    function setTerminalSidebarWidth(w) { terminalSidebarWidth = w }
+                    function configureTerminalSyntaxColors() {}
+                    function terminalDetached() {}
+                    function terminalReady() {}
+                    function clear() {}
+                    function interrupt() {}
+                    function restart() {}
+                    function stop() {}
+                    function openDirectoryInExplorer() { return true }
+                }
+                FusionWorkspace {
+                    id: ws
+                    anchors.fill: parent
+                    appBackend: appMock
+                    androidBackend: backend
+                    terminalBackend: terminalMock
+                    settingsBackend: settingsMock
+                    parentWindow: fixture.Window.window
+                    parameterValues: ({})
+                    mode: "workspace"
+                }
+            }
+        }
+        function test_fusionProjectionStaysVisibleBehindOverlay() {
+            const fixture = createTemporaryObject(fusionWorkspaceFixtureComponent, harness)
+            verify(fixture)
+            const ws = fixture.workspace
+            const app = fixture.mockApp
+            app.scrcpyRunning = true
+            app.scrcpyDisplays.projectionState = "live"
+            ws.overlaysVisible = false
+            tryVerify(() => app.lastScrcpyGeometry.visible === true)
+            compare(app.lastScrcpyGeometry.overlayActive, false)
+
+            ws.projectionPickerVisible = true
+            tryVerify(() => app.lastScrcpyGeometry.overlayActive === true)
+            compare(app.lastScrcpyGeometry.visible, true)
+
+            ws.projectionPickerVisible = false
+            tryVerify(() => app.lastScrcpyGeometry.overlayActive === false)
+            compare(app.lastScrcpyGeometry.visible, true)
+        }
+        function test_fusionSplitterInteractionAndStyle() {
+            const fixture = createTemporaryObject(fusionWorkspaceFixtureComponent, harness)
+            verify(fixture)
+            waitForRendering(fixture)
+            const ws = fixture.workspace
+            const castPane = findChild(ws, "fusionCastPane")
+            const splitter = findChild(ws, "fusionSplitter")
+            const grip = findChild(ws, "fusionSplitterGrip")
+            const handle = findChild(ws, "fusionSplitterHandle")
+            verify(castPane && splitter && grip && handle)
+
+            // Grip color must follow theme outline (never broken black from invalid NumberAnimation)
+            compare(grip.color, Theme.outline)
+            compare(handle.cursorShape, Qt.SplitHCursor)
+
+            const initialWidth = castPane.width
+            // Single click without drag must NOT trigger dragging or overwrite auto-ratio
+            mouseClick(handle, handle.width / 2, handle.height / 2, Qt.LeftButton)
+            compare(ws.dragging, false)
+            compare(fixture.mockSettings.portraitSaveCalls, 0)
+            compare(fixture.mockSettings.workspacePortraitRatio, 0.0)
+
+            // Right click must NOT trigger dragging
+            mousePress(handle, handle.width / 2, handle.height / 2, Qt.RightButton)
+            mouseMove(handle, handle.width / 2 + 60, handle.height / 2)
+            compare(ws.dragging, false)
+            mouseRelease(handle, handle.width / 2 + 60, handle.height / 2, Qt.RightButton)
+            compare(fixture.mockSettings.portraitSaveCalls, 0)
+
+            // Left-drag smoothly moves by delta without jump and persists ratio on release
+            mousePress(handle, handle.width / 2, handle.height / 2, Qt.LeftButton)
+            mouseMove(handle, handle.width / 2 + 80, handle.height / 2)
+            compare(ws.dragging, true)
+            fuzzyCompare(castPane.width, initialWidth + 80, 2)
+            mouseRelease(handle, handle.width / 2 + 80, handle.height / 2, Qt.LeftButton)
+            compare(ws.dragging, false)
+            compare(fixture.mockSettings.portraitSaveCalls, 1)
+            verify(fixture.mockSettings.workspacePortraitRatio > 0.0)
+            fuzzyCompare(castPane.width, initialWidth + 80, 2)
+
+            // Drag past the left limit and keep the full device selector usable after release.
+            mousePress(handle, handle.width / 2, handle.height / 2, Qt.LeftButton)
+            mouseMove(ws, 10, ws.height / 2)
+            compare(ws.dragging, true)
+            compare(castPane.width, 300)
+            mouseRelease(ws, 10, ws.height / 2, Qt.LeftButton)
+            compare(ws.dragging, false)
+            compare(castPane.width, 300)
+
+            // Double-click cleanly resets split ratio to 0.0
+            const savesBeforeReset = fixture.mockSettings.portraitSaveCalls
+            mouseDoubleClickSequence(handle, handle.width / 2, handle.height / 2, Qt.LeftButton)
+            compare(ws.dragging, false)
+            compare(fixture.mockSettings.portraitSaveCalls, savesBeforeReset + 1)
+            compare(fixture.mockSettings.workspacePortraitRatio, 0.0)
+        }
+        Component {
+            id: commandPaletteFixtureComponent
+            Item {
+                id: paletteHost
+                width: 960
+                height: 700
+                property alias dialog: paletteDialog
+                property alias mockCtrl: paletteCtrl
+                property var paramValues: ({ n: "42" })
+                property int importCalls: 0
+                property int createCalls: 0
+                property int editCalls: 0
+                property int shareCalls: 0
+                property int deleteCalls: 0
+                property string lastExecutedCmd: ""
+
+                QtObject {
+                    id: paletteCtrl
+                    property var toolsModel: drawerTools
+                    property string section: "custom"
+                    property string customScriptSearchQuery: ""
+                    property string toolSortMode: "added_time"
+                    property string toolSortModeLabel: "按添加时间"
+                    property var openCardIds: []
+                    property bool running: false
+                    readonly property var _toolsMap: ({
+                        "custom.modern": {
+                            id: "custom.modern",
+                            title: "Modern fixture",
+                            description: "PowerShell 参数脚本",
+                            editable: true,
+                            executor: { kind: "powershell", command: "echo ${n}" },
+                            parameters: [{ id: "n", label: "数值", kind: "text", default: "10", required: true }]
+                        },
+                        "custom.second": {
+                            id: "custom.second",
+                            title: "Second fixture",
+                            description: "无参数 Python 脚本",
+                            editable: true,
+                            executor: { kind: "python", command: "print(1)" },
+                            parameters: []
+                        }
+                    })
+                    property var selectedTool: _toolsMap[drawerTools.selectedToolId] || ({})
+                    function navigate(s) { section = s }
+                    function isCustomScript(id) { return !!_toolsMap[id] }
+                    function runningFor(id) { return false }
+                    function setToolSearchQuery(q) { customScriptSearchQuery = q }
+                    function selectTool(id) {
+                        drawerTools.select(id)
+                        selectedTool = _toolsMap[id] || ({})
+                    }
+                    function renderToolCommand(id, values) {
+                        return id === "custom.modern" ? ("echo " + (values.n || "")) : "print(1)"
+                    }
+                    function updateParameterValue() {}
+                    function resetParameterValues() { return true }
+                }
+
+                CommandPaletteOverlay {
+                    id: paletteDialog
+                    controller: paletteCtrl
+                    parameterValues: paletteHost.paramValues
+                    onImportRequested: paletteHost.importCalls++
+                    onCreateRequested: paletteHost.createCalls++
+                    onEditRequested: paletteHost.editCalls++
+                    onShareRequested: paletteHost.shareCalls++
+                    onDeleteRequested: paletteHost.deleteCalls++
+                    onExecuteRequested: function(tool, values, renderedCommand) {
+                        paletteHost.lastExecutedCmd = renderedCommand
+                    }
+                }
+            }
+        }
+        function openCommandPalette() {
+            failOnWarning(/.*/)
+            const hostWindow = harness.Window.window
+            hostWindow.requestActivate()
+            tryCompare(hostWindow, "active", true)
+            const fixture = createTemporaryObject(commandPaletteFixtureComponent, harness)
+            verify(fixture)
+            fixture.forceActiveFocus()
+            const dialog = fixture.dialog
+            dialog.openPalette(false)
+            const search = findChild(dialog.contentItem, "scriptListSearch")
+            verify(search.activeFocus)
+            tryCompare(dialog, "opened", true)
+            verify(search.activeFocus)
+            return fixture
+        }
+
+        function test_commandPaletteTerminalEligibility() {
+            const dialog = openCommandPalette().dialog
+            const run = findChild(dialog.contentItem, "paletteRunScriptButton")
+            verify(dialog.canRunSelectedInTerminal)
+            compare(run.text, "在终端运行")
+            dialog.terminalPluginInstalled = false
+            compare(dialog.canRunSelectedInTerminal, false)
+            compare(run.text, "运行")
+            dialog.terminalPluginInstalled = true
+            dialog.selectScript("custom.second")
+            compare(dialog.selectedTool.executor.kind, "python")
+            compare(dialog.canRunSelectedInTerminal, false)
+            compare(run.text, "运行")
+
+            for (const kind of ["powershell", "process", "batch", "bash", "internal", "url", "unknown"]) {
+                const tool = {executor: {kind}}
+                compare(dialog.canRunInTerminal(tool, "echo ok"), ["powershell", "process", "batch"].includes(kind))
+                for (const command of ["  ", "echo a\necho b", "echo a\r", "\necho b"])
+                    compare(dialog.canRunInTerminal(tool, command), false)
+            }
+        }
+
+        function test_commandPaletteAdbTargeting() {
+            const dialog = openCommandPalette().dialog
+            compare(dialog.withAndroidSerial("ADB.exe shell id", "emulator-5554"), 'adb -s "emulator-5554" shell id')
+            compare(dialog.withAndroidSerial("adb shell id", 'a"$b`c'), 'adb -s "a`"`$b``c" shell id')
+            for (const cmd of ["adb shell id | findstr uid", "adb devices; adb shell id", "adb devices && adb shell id",
+                               "adb -s other shell id", "adb -d shell id", "adb -e shell id", "run.ps1"]) {
+                const wrapped = dialog.withAndroidSerial(cmd, "device'1")
+                verify(wrapped.startsWith("& { $__fc_s=$env:ANDROID_SERIAL; $env:ANDROID_SERIAL='device''1'; try { " + cmd))
+                verify(wrapped.includes("finally { if ($null -eq $__fc_s) { Remove-Item Env:ANDROID_SERIAL"))
+                verify(wrapped.includes("else { $env:ANDROID_SERIAL=$__fc_s }"))
+            }
+        }
+
+        function test_commandPaletteRequiresDeviceBeforeConfirmation() {
+            const fixture = openCommandPalette()
+            const dialog = fixture.dialog
+            dialog.androidBackend = backend
+            dialog.controller.selectedTool = Object.assign({}, dialog.selectedTool, {
+                uses_android_device: true, requires_android_device: true, presentation: {confirm_before_run: true}
+            })
+            const toast = createTemporaryObject(signalSpyComponent, harness, {target: dialog, signalName: "toastRequested"})
+            const confirm = createTemporaryObject(signalSpyComponent, harness, {target: dialog, signalName: "confirmRunRequested"})
+            dialog.runSelectedScript()
+            compare(toast.count, 1)
+            compare(Array.from(toast.signalArguments[0]), ["请先连接并选择目标 Android 设备", true])
+            compare(confirm.count, 0)
+            verify(dialog.openState)
+            compare(fixture.lastExecutedCmd, "")
+            backend.selectedSerial = "fixture-1"
+            dialog.runSelectedScript()
+            compare(confirm.count, 1)
+        }
+
+        function test_commandPaletteConfirmationPreservesInputs() {
+            const fixture = openCommandPalette()
+            const dialog = fixture.dialog
+            dialog.controller.selectedTool = Object.assign({}, dialog.selectedTool, {presentation: {confirm_before_run: true}})
+            const confirm = createTemporaryObject(signalSpyComponent, harness, {target: dialog, signalName: "confirmRunRequested"})
+            click(findChild(dialog.contentItem, "paletteRunScriptButton"))
+            compare(confirm.count, 1)
+            verify(dialog.openState)
+            compare(fixture.lastExecutedCmd, "")
+            fixture.paramValues.n = "changed"
+            const args = confirm.signalArguments[0]
+            compare(args[0].id, "custom.modern")
+            compare(args[1].n, "42")
+            compare(args[2], "echo 42")
+        }
+
+        function test_commandPaletteRestoresSearchAfterSecondaryDialog() {
+            const dialog = openCommandPalette().dialog
+            const search = findChild(dialog.contentItem, "scriptListSearch")
+            const field = findChild(dialog.contentItem, "customParameterInput_n").item
+            click(field)
+            verify(field.activeFocus && !search.activeFocus)
+            dialog.secondaryDialogOpen = true
+            dialog.secondaryDialogOpen = false
+            tryCompare(search, "activeFocus", true)
+        }
+
+        function test_commandPaletteEscape_data() {
+            return [
+                {tag: "search"}, {tag: "row"}, {tag: "detail"}, {tag: "header"},
+                {tag: "headerButton"}, {tag: "parameter"}, {tag: "secondaryDialog"}, {tag: "reorder"}
+            ]
+        }
+        function test_commandPaletteEscape(data) {
+            const dialog = openCommandPalette().dialog
+            const content = dialog.contentItem
+            if (data.tag === "row") {
+                const list = findChild(content, "paletteScriptList").collectionView
+                click(list.findRow("custom.second"))
+                compare(dialog.selectedToolId, "custom.second")
+                verify(list.activeFocus)
+            } else if (data.tag === "reorder") {
+                dialog.controller.toolSortMode = "custom"
+                const list = findChild(content, "paletteScriptList").collectionView
+                const grip = findChild(list, "scriptReorderGrip")
+                mousePress(grip, 12, 12)
+                mouseMove(grip, 12, 48)
+                verify(list.reordering)
+                keyClick(Qt.Key_Escape)
+                verify(!list.reordering && dialog.opened)
+                mouseRelease(grip, 12, 48)
+            } else if (data.tag === "detail") {
+                mouseClick(content, content.width - 12, content.height / 2)
+            } else if (data.tag === "header") {
+                mouseClick(content, 16, 24)
+            } else if (data.tag === "headerButton") {
+                click(findChild(content, "paletteShareScriptButton"))
+            } else if (data.tag === "parameter") {
+                const field = findChild(content, "customParameterInput_n").item
+                click(field)
+                verify(field.activeFocus)
+            } else if (data.tag === "secondaryDialog") {
+                dialog.secondaryDialogOpen = true
+                keyClick(Qt.Key_Escape)
+                verify(dialog.opened && !dialog.closing)
+                dialog.secondaryDialogOpen = false
+            }
+            verify(dialog.activeFocus)
+            keyClick(Qt.Key_Escape)
+            tryCompare(dialog, "visible", false)
+        }
+
+        function test_commandPaletteNestedEscape_data() {
+            return [{tag: "sort"}, {tag: "choice"}, {tag: "device"}]
+        }
+        function test_commandPaletteNestedEscape(data) {
+            const dialog = openCommandPalette().dialog
+            const content = dialog.contentItem
+            if (data.tag === "sort") {
+                const list = findChild(content, "paletteScriptList")
+                click(findChild(list, "scriptListSort"))
+                tryCompare(list, "menuOpen", true)
+                keyClick(Qt.Key_Escape)
+                tryCompare(list, "menuOpen", false)
+            } else {
+                dialog.androidBackend = backend
+                dialog.controller.selectedTool = Object.assign({}, dialog.selectedTool, {
+                    uses_android_device: true,
+                    parameters: [{id: "mode", label: "Mode", kind: "choice", options: ["a", "b"], default: "a"}]
+                })
+                waitForRendering(content)
+                let popup
+                if (data.tag === "choice") {
+                    const combo = findChild(content, "customParameterInput_mode").item
+                    click(combo)
+                    popup = combo.popup
+                } else {
+                    const selector = findChild(content, "toolDeviceSelector")
+                    click(selector)
+                    popup = findChild(selector, "toolDevicePopup")
+                }
+                tryCompare(popup, "opened", true)
+                keyClick(Qt.Key_Escape)
+                tryCompare(popup, "visible", false)
+            }
+            verify(dialog.opened && !dialog.closing)
+            keyClick(Qt.Key_Escape)
+            tryCompare(dialog, "visible", false)
+        }
+
+        function test_commandPaletteDialogNormsAndDrawer() {
+            const fixture = openCommandPalette()
+            const dialog = fixture.dialog
+
+            // Reuses CommandEditorDialog sizing on Overlay.overlay
+            compare(dialog.width, Math.min(740, Math.max(520, dialog.overlayWidth - 64)))
+            compare(dialog.height, Math.min(640, Math.max(420, dialog.overlayHeight - 64)))
+
+            // Reuses CustomScriptList with kind filter strip hidden (no ADB/PowerShell/Python chips)
+            const list = findChild(dialog.contentItem, "paletteScriptList")
+            verify(list)
+            compare(list.showKindFilters, false)
+            const kindChip = findChild(list, "scriptFilter_powershell")
+            verify(!kindChip || !kindChip.visible)
+
+            // Header & detail management actions (Import / Create / Edit / Share / Delete)
+            click(findChild(dialog.contentItem, "paletteImportScriptButton"))
+            click(findChild(dialog.contentItem, "paletteCreateScriptButton"))
+            click(findChild(dialog.contentItem, "paletteEditScriptButton"))
+            click(findChild(dialog.contentItem, "paletteShareScriptButton"))
+            click(findChild(dialog.contentItem, "paletteDeleteScriptButton"))
+            compare(fixture.importCalls, 1)
+            compare(fixture.createCalls, 1)
+            compare(fixture.editCalls, 1)
+            compare(fixture.shareCalls, 1)
+            compare(fixture.deleteCalls, 1)
+
+            // Secondary modal dialog guard keeps palette open when a child dialog is active
+            dialog.secondaryDialogOpen = true
+            compare(dialog.closePolicy, Popup.NoAutoClose)
+            dialog.secondaryDialogOpen = false
+            compare(dialog.closePolicy, Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+
+            // Inline ParameterForm shows dirty state & reset directly in right pane
+            const resetBtn = findChild(dialog.contentItem, "paletteResetParametersButton")
+            verify(resetBtn)
+            tryCompare(resetBtn, "enabled", true)
+            click(resetBtn)
+            tryCompare(resetBtn, "enabled", false)
+
+            // Running emits rendered command and closes dialog
+            const runBtn = findChild(dialog.contentItem, "paletteRunScriptButton")
+            verify(runBtn)
+            click(runBtn)
+            compare(fixture.lastExecutedCmd, "echo 10")
+            tryCompare(dialog, "visible", false, 1500)
+        }
+        function test_navigationRailMergeTransitionAnimation() {
+            const rail = createTemporaryObject(shortcutRailComponent, harness, {
+                navMerged: true,
+                activePage: "workspace"
+            })
+            verify(rail)
+            waitForRendering(rail)
+
+            const workspaceBtn = findChild(rail, "workspaceNavButton")
+            const terminalBtn = findChild(rail, "terminalNavButton")
+            const customBtn = findChild(rail, "customNavButton")
+            const recordingBtn = findChild(rail, "preset.android.recordingNavButton")
+            const scrcpyBtn = findChild(rail, "preset.android.scrcpyNavButton")
+            const videoBtn = findChild(rail, "preset.video_previewNavButton")
+            const settingsBtn = findChild(rail, "settingsNavButton")
+            const indicator = findChild(rail, "primaryNavigationIndicator")
+            verify(workspaceBtn && terminalBtn && customBtn && recordingBtn && scrcpyBtn && videoBtn && settingsBtn && indicator)
+
+            // Merged initial state
+            compare(rail.mergeProgress, 1)
+            compare(rail.mergeAnimating, false)
+            compare(workspaceBtn.visible, true)
+            compare(workspaceBtn.height, Theme.navigationItemHeight)
+            compare(terminalBtn.visible, false)
+            compare(terminalBtn.collapseReveal, 0)
+            compare(customBtn.visible, false)
+            compare(scrcpyBtn.visible, false)
+            compare(recordingBtn.y, Theme.navigationItemHeight)
+            compare(indicator.currentItem, workspaceBtn)
+            const expectedIndicatorHeight = Theme.navigationItemHeight - 2 * Theme.navigationItemInset
+            compare(indicator.height, expectedIndicatorHeight)
+            const mergedSettingsY = settingsBtn.y
+
+            // Unmerge: smoothly animates from 1 -> 0 while keeping indicator full height and preset delegates alive
+            rail.navMerged = false
+            rail.activePage = "terminal"
+            compare(indicator.currentItem, terminalBtn)
+            compare(indicator.height, expectedIndicatorHeight)
+            tryVerify(() => rail.mergeAnimating && settingsBtn.y > mergedSettingsY
+                && settingsBtn.y < mergedSettingsY + 2 * Theme.navigationItemHeight, 1000)
+            compare(indicator.height, expectedIndicatorHeight)
+            tryCompare(rail, "mergeProgress", 0, 1500)
+            compare(rail.mergeAnimating, false)
+            compare(workspaceBtn.visible, false)
+            compare(workspaceBtn.collapseReveal, 0)
+            compare(terminalBtn.visible, true)
+            compare(terminalBtn.height, Theme.navigationItemHeight)
+            compare(customBtn.visible, true)
+            compare(customBtn.height, Theme.navigationItemHeight)
+            compare(scrcpyBtn.visible, true)
+            compare(scrcpyBtn.height, Theme.navigationItemHeight)
+            compare(settingsBtn.y, mergedSettingsY + 2 * Theme.navigationItemHeight)
+
+            // Re-merge: smoothly animates back to 1 without recreating preset buttons
+            rail.navMerged = true
+            rail.activePage = "workspace"
+            tryVerify(() => rail.mergeAnimating && rail.mergeProgress > 0 && rail.mergeProgress < 1, 1000)
+            tryCompare(rail, "mergeProgress", 1, 1500)
+            compare(findChild(rail, "preset.android.recordingNavButton"), recordingBtn)
+            compare(findChild(rail, "preset.video_previewNavButton"), videoBtn)
+            compare(settingsBtn.y, mergedSettingsY)
+
+            // Reduced motion: snaps immediately without animation
+            const previousMotionPreferences = Theme.motionPreferences
+            try {
+                Theme.motionPreferences = testMotionPreferences
+                testMotionPreferences.reducedMotion = true
+                rail.navMerged = false
+                compare(rail.mergeProgress, 0)
+                compare(rail.mergeAnimating, false)
+                rail.navMerged = true
+                compare(rail.mergeProgress, 1)
+                compare(rail.mergeAnimating, false)
+            } finally {
+                testMotionPreferences.reducedMotion = false
+                Theme.motionPreferences = previousMotionPreferences
+            }
         }
     }
 }

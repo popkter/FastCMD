@@ -7,9 +7,11 @@ Rectangle {
     property bool animateChange: false
     readonly property var _visualPalette: Theme.paletteFor(marker)
     readonly property int _inset: currentItem ? currentItem.selectionInset : 0
+    readonly property real _refHeight: currentItem
+        ? (currentItem.compact ? Theme.navigationItemHeight : currentItem.height) : 0
 
     width: currentItem ? Math.max(0, currentItem.width - 2 * _inset) : 0
-    height: currentItem ? Math.max(0, currentItem.height - 2 * _inset) : 0
+    height: currentItem ? Math.max(0, _refHeight - 2 * _inset) : 0
     x: currentItem ? currentItem.x + _inset : 0
     radius: currentItem ? currentItem.selectionRadius : 0
     scale: currentItem ? currentItem.selectionScale : 1
@@ -17,9 +19,11 @@ Rectangle {
     visible: currentItem !== null && !currentItem.selectionInHoverTip
 
     function covers(item) {
+        if (!item) return false
         if (!visible)
             return item === currentItem
-        const centerY = item.y + item.height / 2
+        const refHeight = item.compact ? Theme.navigationItemHeight : item.height
+        const centerY = item.y + refHeight / 2
         return centerY >= slide.y && centerY < slide.y + height
     }
 

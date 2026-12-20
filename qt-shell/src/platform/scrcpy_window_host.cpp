@@ -213,7 +213,12 @@ void ScrcpyWindowHost::setSession(quint32 pid, const QString &title) {
     m_title = title;
     m_child = 0;
     m_embedded = false;
-    m_videoSize = {};
+    m_regionSize = {};
+    m_regionRadius = 0;
+    if (!m_videoSize.isEmpty()) {
+        m_videoSize = {};
+        emit videoSizeChanged(videoSize());
+    }
     m_outputTail.clear();
 #ifdef Q_OS_WIN
     if (pid && !title.isEmpty()) {
@@ -232,13 +237,27 @@ void ScrcpyWindowHost::setGeometry(const QRect &rect, bool visible, bool overlay
     synchronize();
 }
 
+void ScrcpyWindowHost::setFallbackVideoSize(const QSize &size) {
+    if (m_fallbackVideoSize == size)
+        return;
+    const QSize before = videoSize();
+    m_fallbackVideoSize = size;
+    const QSize after = videoSize();
+    if (after != before) {
+        emit videoSizeChanged(after);
+        if (m_pid)
+            synchronize();
+    }
+}
+
 void ScrcpyWindowHost::observeOutput(const QString &text) {
     if (!m_pid || text.isEmpty())
         return;
-    static const QRegularExpression dimensions(QStringLiteral(R"((?:Texture|Video size):\s*(\d+)x(\d+))"),
-                                               QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression dimensions(
+        QStringLiteral(R"((?:(?:New\s+)?Texture|Video size):\s*(\d+)x(\d+))"),
+        QRegularExpression::CaseInsensitiveOption);
     const QString output = m_outputTail + text;
-    m_outputTail = output.right(128);
+    m_outputTail = output.right(192);
     auto matches = dimensions.globalMatch(output);
     QSize size = m_videoSize;
     while (matches.hasNext()) {
@@ -249,7 +268,9 @@ void ScrcpyWindowHost::observeOutput(const QString &text) {
     }
     if (size != m_videoSize) {
         m_videoSize = size;
-        synchronize();
+        emit videoSizeChanged(m_videoSize);
+        if (m_pid)
+            synchronize();
     }
 }
 
@@ -263,6 +284,8 @@ void ScrcpyWindowHost::discoverWindow() {
         // SDL may replace the startup window when the video renderer initializes.
         m_disabledByHost = false;
         m_child = 0;
+        m_regionSize = {};
+        m_regionRadius = 0;
         m_wait.restart();
         m_timer.setInterval(discoveryIntervalMs);
     }
@@ -272,6 +295,17 @@ void ScrcpyWindowHost::discoverWindow() {
         EnumWindows(findVisibleWindow, reinterpret_cast<LPARAM>(&search));
         if (search.result) {
             m_child = reinterpret_cast<quintptr>(search.result);
+            if (m_videoSize.isEmpty()) {
+                RECT clientRect{};
+                if (GetClientRect(search.result, &clientRect)) {
+                    const QSize initialSize(clientRect.right - clientRect.left,
+                                            clientRect.bottom - clientRect.top);
+                    if (initialSize.width() > 32 && initialSize.height() > 32) {
+                        m_videoSize = initialSize;
+                        emit videoSizeChanged(m_videoSize);
+                    }
+                }
+            }
             m_timer.setInterval(healthCheckIntervalMs);
             synchronize();
             return;
@@ -378,7 +412,7 @@ void ScrcpyWindowHost::synchronize() {
         return;
     }
     const qreal dpr = m_window->devicePixelRatio();
-    const QRect rect = videoRect(m_rect, dpr, m_videoSize);
+    const QRect rect = videoRect(m_rect, dpr, videoSize());
     // The backing surface must track the exact native video geometry, in
     // logical parent coordinates, including resizes that settle while the
     // overlay keeps the child hidden.
@@ -444,6 +478,17 @@ void ScrcpyWindowHost::synchronize() {
                 if (!shown) {
                     InvalidateRect(child, nullptr, FALSE);
                     UpdateWindow(child);
+                }
+            }
+            const int cornerRadius = qMax(0, qRound(12.0 * dpr));
+            if (rect.size() != m_regionSize || cornerRadius != m_regionRadius) {
+                const int diam = cornerRadius * 2;
+                HRGN rgn = CreateRoundRectRgn(0, 0, rect.width() + 1, rect.height() + 1, diam, diam);
+                if (rgn) {
+                    if (SetWindowRgn(child, rgn, TRUE) == 0)
+                        DeleteObject(rgn);
+                    m_regionSize = rect.size();
+                    m_regionRadius = cornerRadius;
                 }
             }
             if (m_backingActive && qobject_cast<QQuickWindow *>(m_window.data())) {

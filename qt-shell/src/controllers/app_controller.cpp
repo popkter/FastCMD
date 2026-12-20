@@ -83,12 +83,19 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
     connect(scrcpyDisplayController, &ScrcpyDisplayController::projectionDeviceLost, this, [this] {
         if (runningFor(scrcpyToolId)) requestProjection({});
     });
+    connect(scrcpyDisplayController, &ScrcpyDisplayController::changed, this, [this] {
+        m_projection->setFallbackVideoSize(m_scrcpy->selectedDisplayResolution());
+    });
+    m_projection->setFallbackVideoSize(m_scrcpy->selectedDisplayResolution());
     connect(m_projection, &ScrcpyWindowHost::embedded, this, [this] {
         if (!m_applyingProjection) m_scrcpy->projectionEmbedded();
     });
     connect(m_projection, &ScrcpyWindowHost::backingFrameChanged, this, [this] {
         m_scrcpyStore->update(m_projection->backingFrame());
         emit scrcpyBackingChanged();
+    });
+    connect(m_projection, &ScrcpyWindowHost::videoSizeChanged, this, [this] {
+        emit scrcpyVideoSizeChanged();
     });
     connect(m_projection, &ScrcpyWindowHost::embeddingFailed, this,
             [this](quint32 pid, const QString &title, const QString &message) {
@@ -135,6 +142,7 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
                 }
             }
             setToolStatus(id,status);
+            if (id==scrcpyToolId) emit scrcpyRunningChanged();
             if (id==m_selected) emit runningChanged();
             refreshMetadata(); emit toolUsageChanged(id); emit recentToolsChanged();
         } else if (type==QStringLiteral("execution_capacity_requested")) {
@@ -444,6 +452,19 @@ QString AppController::statusFor(const QString &id) const {
 int AppController::usageFor(const QString &id) const {
     return m_metadata.value(QStringLiteral("usage_count")).toObject().value(id).toInt();
 }
+QString AppController::fillAndroidDeviceParameters(const QString &toolId, QJsonObject &inputs) const {
+    if (!m_android || !toolData(toolId).value(QStringLiteral("uses_android_device")).toBool())
+        return {};
+    const auto serial = m_android->availableDeviceForTool(toolId);
+    if (!serial.isEmpty()) {
+        for (const auto &entry : m_raw.value(toolId).value(QStringLiteral("parameters")).toArray()) {
+            const auto parameter = entry.toObject();
+            if (parameter.value(QStringLiteral("kind")).toString() == QStringLiteral("android_device"))
+                inputs.insert(parameter.value(QStringLiteral("id")).toString(), serial);
+        }
+    }
+    return serial;
+}
 bool AppController::runTool(const QString &id,const QVariantMap &values) {
     flushPendingParameterValues(id);
     if (!m_raw.contains(id)) return false;
@@ -458,20 +479,13 @@ bool AppController::runTool(const QString &id,const QVariantMap &values) {
     }
     auto args=QJsonObject::fromVariantMap(values);
     args.remove(QStringLiteral("__android_device__"));
-    const auto t=toolData(id);
-    if (t.value(QStringLiteral("uses_android_device")).toBool() && m_android) {
-        const auto serial=static_cast<AndroidController*>(m_android)->availableDeviceForTool(id);
-        if (serial.isEmpty() && t.value(QStringLiteral("requires_android_device")).toBool()) {
-            setToolStatus(id,QStringLiteral("等待 Android 设备"));
-            return false;
-        }
-        if (!serial.isEmpty()) {
-            args.insert(QStringLiteral("__android_device__"),serial);
-            for (const auto &v:m_raw.value(id).value(QStringLiteral("parameters")).toArray())
-                if (v.toObject().value(QStringLiteral("kind")).toString()==QStringLiteral("android_device"))
-                    args.insert(v.toObject().value(QStringLiteral("id")).toString(),serial);
-        }
+    const auto serial = fillAndroidDeviceParameters(id, args);
+    if (serial.isEmpty() && toolData(id).value(QStringLiteral("requires_android_device")).toBool()) {
+        setToolStatus(id,QStringLiteral("等待 Android 设备"));
+        return false;
     }
+    if (!serial.isEmpty())
+        args.insert(QStringLiteral("__android_device__"), serial);
     auto rpc=toolArg(id); rpc.insert(QStringLiteral("values"),args);
     const auto r=m_bridge->invoke(QStringLiteral("run_tool"),rpc);
     if (!r.ok) { setToolStatus(id,r.errorMessage); return false; }
@@ -499,7 +513,10 @@ void AppController::updateRunningIndicators() {
 void AppController::requestProjection(ProjectionRequest request, bool restoring) {
     m_projectionError.clear();
     if (request.serial.isEmpty()) m_scrcpy->projectionStopped();
-    else if (!restoring) m_scrcpy->beginProjection();
+    else {
+        if (!restoring) m_scrcpy->beginProjection();
+        m_scrcpy->refreshDisplays();
+    }
     if (m_applyingProjection) {
         // While scrcpy exits, keep the last selection or explicit stop.
         m_queuedProjection = request;
@@ -507,6 +524,7 @@ void AppController::requestProjection(ProjectionRequest request, bool restoring)
     }
     m_applyingProjection = true;
     updateRunningIndicators();
+    emit scrcpyRunningChanged();
     if (m_selected == scrcpyToolId) emit runningChanged();
     dispatchProjection(request);
 }
@@ -542,6 +560,7 @@ void AppController::dispatchProjection(ProjectionRequest request) {
         if (!stop && (!result.ok || !active)) handleProjectionFailure();
         else if (active && m_projection->isEmbedded()) m_scrcpy->projectionEmbedded();
         updateRunningIndicators();
+        emit scrcpyRunningChanged();
         if (m_selected == scrcpyToolId) emit runningChanged();
     });
 }
@@ -634,6 +653,11 @@ bool AppController::refreshScrcpyWindowSession() {
     const auto session = result.object();
     m_projection->setSession(static_cast<quint32>(session.value(QStringLiteral("pid")).toInteger()),
                              session.value(QStringLiteral("title")).toString());
+    if (!session.isEmpty()) {
+        const QString existing = consoleFor(scrcpyToolId);
+        if (!existing.isEmpty())
+            m_projection->observeOutput(existing);
+    }
     return !session.isEmpty();
 }
 void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bool visible, bool overlayActive) {
@@ -641,6 +665,12 @@ void AppController::updateScrcpyGeometry(int x, int y, int width, int height, bo
 }
 bool AppController::scrcpyBackingActive() const {
     return m_projection->backingActive();
+}
+bool AppController::scrcpyRunning() const {
+    return runningFor(scrcpyToolId);
+}
+QSize AppController::scrcpyVideoSize() const {
+    return m_projection->videoSize();
 }
 QString AppController::scrcpyBackingImageUrl() const {
     if (!m_projection->backingActive())
@@ -696,6 +726,68 @@ QVariantMap AppController::previewCommandTemplate(const QString &command) const 
     return {{QStringLiteral("parameters"),preview.value(QStringLiteral("parameters")).toArray().toVariantList()},
         {QStringLiteral("result"),preview.value(QStringLiteral("result")).toString()},
         {QStringLiteral("error"),r.ok ? preview.value(QStringLiteral("error")).toString() : r.errorMessage}};
+}
+QString AppController::renderToolCommand(const QString &toolId,const QVariantMap &values) {
+    if (!m_raw.contains(toolId)) return {};
+    const auto tool=m_raw.value(toolId);
+    const auto executor=tool.value(QStringLiteral("executor")).toObject();
+    const QString command=executor.value(QStringLiteral("command")).toString();
+    if (command.isEmpty() || !m_bridge) return command;
+
+    const auto toParamString=[](const QVariant &v) -> QString {
+        if (v.typeId()==QMetaType::Bool)
+            return v.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        return v.toString();
+    };
+
+    const QVariantMap cachedValues=parameterValuesFor(toolId);
+
+    QJsonObject inputs;
+    for (const auto &paramVal : tool.value(QStringLiteral("parameters")).toArray()) {
+        const auto param=paramVal.toObject();
+        const QString id=param.value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) continue;
+        if (values.contains(id))
+            inputs.insert(id,toParamString(values.value(id)));
+        else if (cachedValues.contains(id))
+            inputs.insert(id,toParamString(cachedValues.value(id)));
+        else
+            inputs.insert(id,toParamString(param.value(QStringLiteral("default")).toVariant()));
+    }
+    for (auto it=cachedValues.cbegin();it!=cachedValues.cend();++it) {
+        if (!inputs.contains(it.key()))
+            inputs.insert(it.key(),toParamString(it.value()));
+    }
+    for (auto it=values.cbegin();it!=values.cend();++it)
+        inputs.insert(it.key(),toParamString(it.value()));
+    fillAndroidDeviceParameters(toolId, inputs);
+
+    static const QRegularExpression whitespaceRe(QStringLiteral("\\s"));
+    QJsonArray argsArray;
+    for (const auto &argVal : executor.value(QStringLiteral("args")).toArray()) {
+        const QString arg=argVal.toString();
+        if (arg.isEmpty()) continue;
+        const bool alreadyQuoted=arg.size()>=2
+            && ((arg.startsWith(QLatin1Char('"')) && arg.endsWith(QLatin1Char('"')))
+                || (arg.startsWith(QLatin1Char('\'')) && arg.endsWith(QLatin1Char('\''))));
+        if (!alreadyQuoted && whitespaceRe.match(arg).hasMatch()) {
+            QString quoted=arg;
+            quoted.replace(QLatin1Char('"'),QStringLiteral("\\\""));
+            argsArray.append(QLatin1Char('"')+quoted+QLatin1Char('"'));
+        } else {
+            argsArray.append(arg);
+        }
+    }
+
+    const auto r=m_bridge->invoke(QStringLiteral("render_parameter_template"),{
+        {QStringLiteral("command"),command},
+        {QStringLiteral("args"),argsArray},
+        {QStringLiteral("values"),inputs}});
+    if (!r.ok) return command;
+    const auto preview=r.object();
+    if (!preview.value(QStringLiteral("error")).toString().isEmpty()) return command;
+    const QString result=preview.value(QStringLiteral("result")).toString();
+    return result.isEmpty() ? command : result;
 }
 bool AppController::saveDefaults(const QString &toolId,const QVariantMap &values) {
     flushPendingParameterValues(toolId);

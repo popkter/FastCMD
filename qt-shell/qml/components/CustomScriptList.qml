@@ -15,7 +15,9 @@ Item {
     property string kindFilter: "all"
     property bool quickLaunch: false
     property bool showSearchAndFilters: true
+    property bool showKindFilters: true
     onShowSearchAndFiltersChanged: if (!showSearchAndFilters) kindFilter = "all"
+    onShowKindFiltersChanged: if (!showKindFilters) kindFilter = "all"
     property alias cardStore: sharedCards
     property bool continuousRecall: false
     property real deckCardWidth: 0
@@ -33,8 +35,8 @@ Item {
     signal toolActivated(string toolId)
     signal toolActivatedAt(string toolId, rect sourceRect)
     signal toolRunRequested(string toolId)
-    signal toolActionRequested(string toolId, string action)
     signal reorderFailed()
+    signal searchSubmitRequested()
 
     // Keep face ownership outside the replaceable view, including while a card
     // is in a native execution window or the user switches themes.
@@ -105,7 +107,6 @@ Item {
             root.toolActivatedAt(id, rect);
         }
         function onToolRunRequested(id) { root.toolRunRequested(id); }
-        function onToolActionRequested(id, action) { root.toolActionRequested(id, action); }
         function onReorderFailed() { root.reorderFailed(); }
         function onNavigationRequested(id) {
             root.navigateTo(id);
@@ -133,6 +134,26 @@ Item {
             font.pixelSize: Theme.fontSupporting
             onTextChanged: if (root.searchQuery !== text)
                 root.searchEdited(text)
+            Keys.onUpPressed: function(event) {
+                if (root.collectionView) {
+                    event.accepted = true
+                    root.collectionView.selectAdjacent(-1)
+                }
+            }
+            Keys.onDownPressed: function(event) {
+                if (root.collectionView) {
+                    event.accepted = true
+                    root.collectionView.selectAdjacent(1)
+                }
+            }
+            Keys.onReturnPressed: function(event) {
+                event.accepted = true
+                root.searchSubmitRequested()
+            }
+            Keys.onEnterPressed: function(event) {
+                event.accepted = true
+                root.searchSubmitRequested()
+            }
             background: Rectangle {
                 radius: Theme.radiusSmall
                 color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
@@ -153,7 +174,7 @@ Item {
         Item {
             id: filterStrip
             property bool pointerSelecting: false
-            visible: root.showSearchAndFilters
+            visible: root.showSearchAndFilters && root.showKindFilters
             Layout.fillWidth: true
             implicitHeight: filterOptions.implicitHeight
 

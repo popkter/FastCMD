@@ -11,7 +11,6 @@ ScriptCollectionView {
     property bool quickLaunch: false
     readonly property int rowIconSize: root.quickLaunch ? 24 : 26
     readonly property real rowPadding: (Theme.scriptRowHeight - Theme.space4 - rowIconSize) / 2
-    readonly property real rowActionSize: width < 280 ? 24 : 26
     readonly property bool reorderEnabled: !quickLaunch && controller.toolSortMode === "custom"
     property string draggedToolId: ""
     property string dropTargetId: ""
@@ -62,7 +61,12 @@ ScriptCollectionView {
             if (!root.committingReorder) root.cancelReorder();
         }
     }
-    Keys.onEscapePressed: cancelReorder()
+    Keys.onEscapePressed: function(event) {
+        if (reordering)
+            cancelReorder()
+        else
+            event.accepted = false
+    }
 
     // Keep the mouse grab on the view, rather than a virtualized delegate: the
     // source row may be destroyed while the user scrolls during a long drag.
@@ -255,45 +259,6 @@ ScriptCollectionView {
                 font.pixelSize: Theme.fontSupporting
                 font.weight: scriptRow.selected ? Font.Bold : Font.Normal
                 elide: Text.ElideRight
-            }
-            RowLayout {
-                objectName: "scriptRowActions_" + scriptRow.toolId
-                visible: scriptRow.selected && !root.quickLaunch
-                spacing: 4
-                Layout.minimumWidth: root.rowActionSize * 4 + spacing * 3
-                Layout.maximumWidth: Layout.minimumWidth
-                ScriptListActionButton {
-                    objectName: "scriptRowEdit_" + scriptRow.toolId
-                    buttonSize: root.rowActionSize
-                    text: "编辑脚本"
-                    iconName: "edit"
-                    enabled: !root.quickLaunch && !scriptRow.running && !!root.controller.selectedTool.editable
-                    onClicked: root.toolActionRequested(scriptRow.toolId, "edit")
-                }
-                ScriptListActionButton {
-                    objectName: "scriptRowDelete_" + scriptRow.toolId
-                    buttonSize: root.rowActionSize
-                    text: "删除脚本"
-                    iconName: "delete_outline"
-                    tint: hovered ? _visualPalette.errorColor : _visualPalette.primary
-                    enabled: !scriptRow.running
-                    onClicked: root.toolActionRequested(scriptRow.toolId, "delete")
-                }
-                ScriptListActionButton {
-                    objectName: "scriptRowShare_" + scriptRow.toolId
-                    buttonSize: root.rowActionSize
-                    text: "分享脚本"
-                    iconName: "share"
-                    onClicked: root.toolActionRequested(scriptRow.toolId, "share")
-                }
-                ScriptListActionButton {
-                    objectName: "scriptRowRun_" + scriptRow.toolId
-                    buttonSize: root.rowActionSize
-                    text: scriptRow.running ? "停止运行" : "运行脚本"
-                    iconName: scriptRow.running ? "stop" : "play_arrow"
-                    tint: scriptRow.running ? _visualPalette.errorColor : _visualPalette.primary
-                    onClicked: root.toolActionRequested(scriptRow.toolId, "run")
-                }
             }
             MaterialIcon {
                 visible: !root.quickLaunch || !scriptRow.cardOpen

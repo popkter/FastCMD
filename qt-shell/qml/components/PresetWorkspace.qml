@@ -14,8 +14,16 @@ ColumnLayout {
     property bool compact: false
     property bool actionsInTitleBar: false
     property Item videoPlaylistAnchor: null
-    readonly property string workspaceCommand: toolController.selectedTool.executor
-        ? toolController.selectedTool.executor.command : ""
+    property string pinnedPresetId: ""
+    readonly property string workspaceCommand: {
+        switch (pinnedPresetId) {
+        case "preset.android.recording": return "recording"
+        case "preset.video_preview": return "video_preview"
+        case "preset.colors": return "colors"
+        case "": return toolController.selectedTool.executor?.command || ""
+        default: return ""
+        }
+    }
 
     function openRecordingFolderDialog() {
         recordingWorkspace.openSaveDialog()
@@ -43,7 +51,7 @@ ColumnLayout {
             Layout.fillHeight: true
             controller: root.utilities
             androidController: root.androidBackend
-            toolId: root.toolController.selectedTool.id || ""
+            toolId: root.pinnedPresetId || root.toolController.selectedTool.id || ""
         }
 
         VideoPreviewWorkspace {

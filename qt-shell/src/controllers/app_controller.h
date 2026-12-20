@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QRectF>
+#include <QSize>
 #include <QStringList>
 #include <deque>
 #include <memory>
@@ -39,6 +40,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString customScriptSearchQuery READ customScriptSearchQuery NOTIFY toolSearchQueryChanged)
     Q_PROPERTY(QString presetSearchQuery READ presetSearchQuery NOTIFY toolSearchQueryChanged)
     Q_PROPERTY(QObject* scrcpyDisplays READ scrcpyDisplays CONSTANT)
+    Q_PROPERTY(bool scrcpyRunning READ scrcpyRunning NOTIFY scrcpyRunningChanged)
+    Q_PROPERTY(QSize scrcpyVideoSize READ scrcpyVideoSize NOTIFY scrcpyVideoSizeChanged)
     Q_PROPERTY(bool scrcpyBackingActive READ scrcpyBackingActive NOTIFY scrcpyBackingChanged)
     Q_PROPERTY(QString scrcpyBackingImageUrl READ scrcpyBackingImageUrl NOTIFY scrcpyBackingChanged)
     Q_PROPERTY(QRectF scrcpyBackingRect READ scrcpyBackingRect NOTIFY scrcpyBackingChanged)
@@ -68,6 +71,8 @@ public:
     QObject *scrcpyDisplays() const { return m_scrcpy; }
     QStringList openCardIds() const { return m_cards.values(); }
     bool scrcpyBackingActive() const;
+    bool scrcpyRunning() const;
+    QSize scrcpyVideoSize() const;
     QString scrcpyBackingImageUrl() const;
     QRectF scrcpyBackingRect() const;
     // Registered on the QML engine as "scrcpy"; the engine owns and deletes it.
@@ -111,6 +116,7 @@ public:
     Q_INVOKABLE bool setParameterDefault(const QString &id, const QString &value) { return updateDefault(m_selected,id,value); }
     Q_INVOKABLE bool saveParameterDefaults(const QVariantMap &values) { return saveDefaults(m_selected,values); }
     Q_INVOKABLE QVariantMap previewCommandTemplate(const QString &command) const;
+    Q_INVOKABLE QString renderToolCommand(const QString &toolId, const QVariantMap &values);
     Q_INVOKABLE QString localPathFromUrl(const QString &url) const;
     Q_INVOKABLE QString chooseParameterFile(const QString &path) const;
     Q_INVOKABLE QString chooseParameterDirectory(const QString &path) const;
@@ -125,14 +131,14 @@ public:
     Q_INVOKABLE QString previewAndroidDetection(const QString &kind, const QString &command, const QString &mode) const;
     Q_INVOKABLE void confirmExecutionReplacement();
     Q_INVOKABLE void cancelExecutionReplacement();
-    QVariantMap toolData(const QString &id) const;
+    Q_INVOKABLE QVariantMap toolData(const QString &id) const;
     QString consoleFor(const QString &id) const;
-    QString statusFor(const QString &id) const;
-    bool runningFor(const QString &id) const;
+    Q_INVOKABLE QString statusFor(const QString &id) const;
+    Q_INVOKABLE bool runningFor(const QString &id) const;
     int usageFor(const QString &id) const;
-    bool runTool(const QString &id, const QVariantMap &values);
+    Q_INVOKABLE bool runTool(const QString &id, const QVariantMap &values);
     void setMainWindow(QWindow *window);
-    void stopTool(const QString &id);
+    Q_INVOKABLE void stopTool(const QString &id);
     void clearToolConsole(const QString &id);
     bool updateDefault(const QString &toolId, const QString &parameterId, const QString &value);
     bool saveDefaults(const QString &toolId, const QVariantMap &values);
@@ -151,6 +157,8 @@ signals:
     void customToolsChanged();
     void openCardIdsChanged();
     void scrcpyBackingChanged();
+    void scrcpyRunningChanged();
+    void scrcpyVideoSizeChanged();
     void pythonDoctorStateChanged();
     void pythonDoctorWarning(const QString &message);
     void pythonDoctorInstallSuggestion(const QString &packages);
@@ -180,6 +188,7 @@ private:
     void appendLine(Console &console, const QString &line, bool fromRust = true);
     void selectionChanged();
     void setToolStatus(const QString &id, const QString &status);
+    QString fillAndroidDeviceParameters(const QString &toolId, QJsonObject &inputs) const;
     bool saveCommand(QJsonObject tool, const QString &title, const QString &description, const QString &kind,
         const QString &command, const QString &icon, const QString &mode, bool create);
     QVariantMap finishImport(const QString &text, const QString &replaceId = {});
@@ -195,7 +204,7 @@ private:
     void dispatchProjection(ProjectionRequest request);
     void updateRunningIndicators();
     RustBridge *m_bridge;
-    QObject *m_android;
+    AndroidController *m_android;
     ScrcpyDisplayController *m_scrcpy;
     ScrcpyWindowHost *m_projection;
     std::shared_ptr<ScrcpyFrameStore> m_scrcpyStore;

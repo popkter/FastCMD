@@ -180,16 +180,36 @@ Item {
                 anchors.fill: parent
                 spacing: 0
 
-                TerminalTabBar {
-                    id: horizontalTabBar
+                Item {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: _visualPalette.terminalToolbarHeight
+                    Layout.preferredHeight: Theme.navigationRailWidth
                     visible: !root.tabsInTitleBar && !root.verticalTabs
-                    controller: root.controller
-                    tabLayoutTransition: root.tabLayoutTransition
-                    altHeld: root.altHeld
-                    shortcutsAllowed: root.shortcutsEnabled
-                    onTerminalFocusRequested: root.focusTerminal()
+                    clip: true
+
+                    TerminalTabBar {
+                        id: horizontalTabBar
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.space8
+                        anchors.rightMargin: Theme.space8
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: Theme.captionActionHeight
+                        inTitleBar: true
+                        showStripControls: true
+                        controller: root.controller
+                        tabLayoutTransition: root.tabLayoutTransition
+                        altHeld: root.altHeld
+                        shortcutsAllowed: root.shortcutsEnabled
+                        onTerminalFocusRequested: root.focusTerminal()
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: Theme.borderWidthThin
+                        color: _visualPalette.terminalTabDivider
+                    }
                 }
 
                 RowLayout {

@@ -53,7 +53,7 @@ Item {
         anchors.fill: parent
         anchors.margins: root.selectionInset
         hovered: root.hovered
-        // The pill stays a pointer-hover affordance; holding Alt reveals the
+        // The pill stays a pointer-hover affordance; holding Ctrl reveals the
         // in-place keycap badge inside the rail instead of expanding this tip.
         available: root.compact
         activationSource: mouseArea
@@ -101,7 +101,7 @@ Item {
                 Layout.preferredHeight: root.compact ? _visualPalette.navigationIconSize : 32
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
                 // Primary element for supported compact icons: a vector morph
-                // between the glyph and its Alt-key keycap.
+                // between the glyph and its Ctrl+digit keycap.
                 NavIconMorph {
                     id: morphIcon
                     objectName: "navItemShortcutMorph"

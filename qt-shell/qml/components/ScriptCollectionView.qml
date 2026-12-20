@@ -28,7 +28,6 @@ ListView {
     signal toolActivated(string toolId)
     signal toolActivatedAt(string toolId, rect sourceRect)
     signal toolRunRequested(string toolId)
-    signal toolActionRequested(string toolId, string action)
     signal reorderFailed()
     signal navigationRequested(string toolId)
     signal activationRequested(string toolId, var row)

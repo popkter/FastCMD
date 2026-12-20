@@ -79,6 +79,9 @@ int main(int argc, char **argv) {
     const auto wideTitle = title.toStdWString();
 
     QProcess fixture;
+    // The fixture communicates through its window only, so it needs no private pipes.
+    fixture.setInputChannelMode(QProcess::ForwardedInputChannel);
+    fixture.setProcessChannelMode(QProcess::ForwardedChannels);
     fixture.start(app.applicationFilePath(), {"--fixture", title});
     if (!fixture.waitForStarted()) return failure("Could not start the projection fixture");
     const auto cleanup = qScopeGuard([&] { fixture.kill(); fixture.waitForFinished(); });
@@ -218,6 +221,10 @@ int main(int argc, char **argv) {
     if (embeddedCount != 1)
         return failure("A session reported embedding again after a resize or window replacement");
     projection.setSession(0, {});
+    const auto clearedSize = projection.videoSize();
+    projection.observeOutput(QStringLiteral("Texture: 1080x2400\n"));
+    if (projection.videoSize() != clearedSize)
+        return failure("Late output changed the video size after the session was cleared");
     if (IsWindowVisible(replacement) || !IsWindowEnabled(replacement))
         return failure("Clearing the projection session did not hide and release the child");
 

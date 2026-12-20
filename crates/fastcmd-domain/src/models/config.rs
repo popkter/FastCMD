@@ -235,6 +235,27 @@ pub struct CustomToolMetadataConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceConfig {
+    pub nav_merged: bool,
+    pub portrait_ratio: f64,
+    pub landscape_ratio: f64,
+    pub orientation_locked: bool,
+    pub orientation: String,
+}
+
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            nav_merged: true,
+            portrait_ratio: 0.0,
+            landscape_ratio: 0.0,
+            orientation_locked: false,
+            orientation: "portrait".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Value")]
 pub struct AppConfigSchema {
     pub schema_version: u32,
@@ -248,6 +269,7 @@ pub struct AppConfigSchema {
     pub android: AndroidConfig,
     pub update: UpdateConfig,
     pub custom_tools: CustomToolMetadataConfig,
+    pub workspace: WorkspaceConfig,
 }
 
 impl Default for AppConfigSchema {
@@ -267,6 +289,7 @@ impl Default for AppConfigSchema {
             android: AndroidConfig::default(),
             update: UpdateConfig::default(),
             custom_tools: CustomToolMetadataConfig::default(),
+            workspace: WorkspaceConfig::default(),
         }
     }
 }
@@ -316,6 +339,7 @@ impl AppConfigSchema {
             },
             update: read_update(&doc["update"]),
             custom_tools: read_custom_tools(&doc["custom_tools"]),
+            workspace: read_workspace(&doc["workspace"]),
         })
     }
 }
@@ -563,5 +587,88 @@ fn read_custom_tools(value: &Value) -> CustomToolMetadataConfig {
         added_at: read_map(&value["added_at"], nonnegative),
         usage_count: read_map(&value["usage_count"], Value::as_u64),
         recent_tools: strings(&value["recent_tools"], 10),
+    }
+}
+
+fn read_workspace(value: &Value) -> WorkspaceConfig {
+    let defaults = WorkspaceConfig::default();
+    let read_ratio = |name| {
+        let ratio: f64 = field(value, name, 0.0);
+        if ratio.is_finite() && (0.0..=1.0).contains(&ratio) {
+            ratio
+        } else {
+            0.0
+        }
+    };
+    let orientation = match field(value, "orientation", defaults.orientation.clone()).as_str() {
+        "portrait" => "portrait".into(),
+        "landscape" => "landscape".into(),
+        _ => defaults.orientation,
+    };
+    WorkspaceConfig {
+        nav_merged: field(value, "nav_merged", defaults.nav_merged),
+        portrait_ratio: read_ratio("portrait_ratio"),
+        landscape_ratio: read_ratio("landscape_ratio"),
+        orientation_locked: field(value, "orientation_locked", defaults.orientation_locked),
+        orientation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn workspace_defaults_when_section_missing() -> Result<(), DomainError> {
+        let config = AppConfigSchema::from_json_value(json!({ "schema_version": 2 }))?;
+        assert_eq!(config.workspace, WorkspaceConfig::default());
+        assert!(config.workspace.nav_merged);
+        assert_eq!(config.workspace.portrait_ratio, 0.0);
+        assert_eq!(config.workspace.landscape_ratio, 0.0);
+        assert!(!config.workspace.orientation_locked);
+        assert_eq!(config.workspace.orientation, "portrait");
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_sanitizes_invalid_values() -> Result<(), DomainError> {
+        let config = AppConfigSchema::from_json_value(json!({
+            "schema_version": 2,
+            "workspace": {
+                "nav_merged": false,
+                "portrait_ratio": -0.2,
+                "landscape_ratio": 1.5,
+                "orientation_locked": true,
+                "orientation": "diagonal"
+            }
+        }))?;
+        assert_eq!(
+            config.workspace,
+            WorkspaceConfig {
+                nav_merged: false,
+                portrait_ratio: 0.0,
+                landscape_ratio: 0.0,
+                orientation_locked: true,
+                orientation: "portrait".into(),
+            }
+        );
+
+        let valid = AppConfigSchema::from_json_value(json!({
+            "schema_version": 2,
+            "workspace": {
+                "portrait_ratio": 0.65,
+                "landscape_ratio": 0.44,
+                "orientation": "landscape",
+                "recent_command_ids": ["x", "y"]
+            }
+        }))?;
+        assert_eq!(valid.workspace.portrait_ratio, 0.65);
+        assert_eq!(valid.workspace.landscape_ratio, 0.44);
+        assert_eq!(valid.workspace.orientation, "landscape");
+        // Older workspaces may include command history. Ignore it on load and save.
+        let saved = json!(valid.workspace);
+        assert!(saved.get("recent_command_ids").is_none());
+        Ok(())
     }
 }

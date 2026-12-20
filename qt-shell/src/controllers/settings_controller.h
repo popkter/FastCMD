@@ -25,6 +25,11 @@ class SettingsController : public QObject {
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(QString appInfoUrl READ appInfoUrl CONSTANT)
     Q_PROPERTY(QString websiteUrl READ websiteUrl CONSTANT)
+    Q_PROPERTY(bool navMerged READ navMerged NOTIFY navMergedChanged)
+    Q_PROPERTY(double workspacePortraitRatio READ workspacePortraitRatio NOTIFY workspacePortraitRatioChanged)
+    Q_PROPERTY(double workspaceLandscapeRatio READ workspaceLandscapeRatio NOTIFY workspaceLandscapeRatioChanged)
+    Q_PROPERTY(bool workspaceOrientationLocked READ workspaceOrientationLocked NOTIFY workspaceOrientationLockedChanged)
+    Q_PROPERTY(QString workspaceOrientation READ workspaceOrientation NOTIFY workspaceOrientationChanged)
 public:
     explicit SettingsController(RustBridge *bridge, PluginController *pluginController, QObject *parent = nullptr);
     QObject *pluginManager() const;
@@ -46,6 +51,11 @@ public:
     QString appVersion() const { return m_info.value(QStringLiteral("version")).toString(); }
     QString appInfoUrl() const { return QStringLiteral("https://github.com/popkter/FastCMD"); }
     QString websiteUrl() const { return QStringLiteral("https://fastcmd.site/"); }
+    bool navMerged() const;
+    double workspacePortraitRatio() const;
+    double workspaceLandscapeRatio() const;
+    bool workspaceOrientationLocked() const;
+    QString workspaceOrientation() const;
     void setStatus(const QString &status);
     Q_INVOKABLE bool openRuntimeDirectory(const QString &name);
     Q_INVOKABLE bool saveFloatingLauncherStyle(const QString &style);
@@ -67,6 +77,11 @@ public:
     Q_INVOKABLE bool refreshThemeCatalog();
     Q_INVOKABLE QString themeConfigJson(const QString &style) const;
     Q_INVOKABLE bool saveTerminalEnabled(bool enabled);
+    Q_INVOKABLE bool saveNavMerged(bool merged);
+    Q_INVOKABLE bool saveWorkspacePortraitRatio(double ratio);
+    Q_INVOKABLE bool saveWorkspaceLandscapeRatio(double ratio);
+    Q_INVOKABLE bool saveWorkspaceOrientationLocked(bool locked);
+    Q_INVOKABLE bool saveWorkspaceOrientation(const QString &orientation);
 signals:
     void configurationStatusChanged();
     void customScriptConcurrencyChanged();
@@ -78,6 +93,11 @@ signals:
     void floatingLauncherEnabledChanged();
     void floatingLauncherStyleChanged();
     void userGuideSeenChanged();
+    void navMergedChanged();
+    void workspacePortraitRatioChanged();
+    void workspaceLandscapeRatioChanged();
+    void workspaceOrientationLockedChanged();
+    void workspaceOrientationChanged();
     void scriptsImported();
     void pluginsChanged();
     void consoleMessage(const QString &message);
