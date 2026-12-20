@@ -12,6 +12,7 @@ Item {
     property bool shortcutsEnabled: true
     property TerminalTabLayoutTransition tabLayoutTransition: null
     signal createScriptRequested(string command, string kind)
+    signal toastRequested(string message, bool error)
     function focusTerminal() { terminalConsole.focusTerminal() }
     function createTab(pointer) { terminalConsole.createTab(pointer) }
 
@@ -27,6 +28,7 @@ Item {
         altHeld: root.altHeld
         shortcutsEnabled: root.shortcutsEnabled
         tabLayoutTransition: root.tabLayoutTransition
+        onToastRequested: function(msg, err) { root.toastRequested(msg, err) }
         onCreateScriptRequested: function(command, kind) {
             root.createScriptRequested(command, kind)
         }

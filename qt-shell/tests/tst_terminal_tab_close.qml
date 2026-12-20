@@ -822,6 +822,86 @@ Item {
             tryCompare(popup, "visible", false)
             compare(backend.scrcpyDisplays.deviceSerial, "other")
         }
+        function test_workspaceTitleBarTerminalCompaction() {
+            harness.bar.visible = false
+            const title = createTemporaryObject(titleBarComponent, harness, {
+                workspaceCastActionsVisible: true, androidBackend: createProjectionBackend(),
+                workspaceSplitX: 680, workspaceCastBarWidth: 670
+            })
+            verify(title)
+            verify(waitForPolish(harness.Window.window))
+            const controls = findChild(title, "captionControls")
+            const actions = findChild(title, "titleBarTerminalActions")
+            const buttons = ["titleBarToggleTerminalSidebar", "titleBarNewTerminal",
+                "titleBarSwitchTerminalLayout", "titleBarOpenTerminalExplorer"].map(name => findChild(actions, name))
+            verify(titleHost.width >= 1020 && title.maxTerminalBarWidth < 410)
+            for (const button of buttons) {
+                verify(button && button.visible)
+                compare(button.compact, true)
+                compare(button.showHoverTips, true)
+            }
+            verify(titleHost.titleBarActionsRect.x + titleHost.titleBarActionsRect.width <= controls.x)
+
+            title.workspaceSplitX = 960
+            title.workspaceCastBarWidth = 950
+            verify(actions.clip)
+            compare(actions.width, title.maxTerminalBarWidth)
+            verify(titleHost.titleBarActionsRect.x + titleHost.titleBarActionsRect.width <= controls.x)
+
+            title.workspaceSplitX = 310
+            title.workspaceCastBarWidth = 300
+            verify(title.maxTerminalBarWidth >= 410)
+            for (const button of buttons)
+                compare(button.compact, false)
+        }
+        function test_inlineTerminalTopBarInBothLayouts() {
+            harness.bar.visible = false
+            controller.terminalTabLayout = "horizontal"
+            const page = createTemporaryObject(consoleComponent, harness, {
+                controller: controller, tabsInTitleBar: false
+            })
+            verify(page)
+            verify(waitForPolish(harness.Window.window))
+            const top = findChild(page, "inlineTerminalTopBar")
+            const tabs = findChild(top, "inlineTerminalHorizontalTabs")
+            const actions = findChild(top, "inlineTerminalVerticalActions")
+            const content = findChild(page, "terminalContentSurface")
+            const contentY = content.mapToItem(page, 0, 0).y
+            verify(top.visible && tabs.visible && !actions.visible)
+            compare(top.height, Theme.navigationRailWidth)
+
+            controller.terminalSidebarCollapsed = true
+            controller.terminalTabLayout = "vertical"
+            verify(waitForPolish(harness.Window.window))
+            verify(top.visible && !tabs.visible && actions.visible)
+            compare(content.mapToItem(page, 0, 0).y, contentY)
+            const buttons = ["inlineToggleTerminalSidebar", "inlineNewTerminal",
+                "inlineSwitchTerminalLayout", "inlineOpenTerminalExplorer"].map(name => findChild(actions, name))
+            for (const button of buttons) {
+                verify(button && button.visible)
+                compare(button.compact, false)
+            }
+            mouseClick(buttons[0])
+            compare(controller.terminalSidebarCollapsed, false)
+            const toastSpy = createTemporaryObject(toastSpyComponent, harness, { target: page })
+            verify(toastSpy && toastSpy.valid)
+            controller.openDirectoryResult = false
+            mouseClick(buttons[3])
+            compare(controller.openedDirectory, controller.activeTerminalDirectory)
+            compare(toastSpy.count, 1)
+            compare(toastSpy.signalArguments[0][0], "无法打开目录：" + controller.activeTerminalDirectory)
+            compare(toastSpy.signalArguments[0][1], true)
+
+            page.width = 400
+            verify(waitForPolish(harness.Window.window))
+            for (const button of buttons) {
+                compare(button.compact, true)
+                compare(button.showHoverTips, true)
+            }
+            mouseClick(buttons[2])
+            compare(controller.terminalTabLayout, "horizontal")
+            verify(top.visible && tabs.visible && !actions.visible)
+        }
         function test_runningProjectionPickers_data() {
             return [{ tag: "title", inTitle: true }, { tag: "workspace", inTitle: false }]
         }

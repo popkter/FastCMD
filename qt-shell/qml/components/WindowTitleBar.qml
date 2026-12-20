@@ -31,7 +31,7 @@ Item {
     readonly property real terminalBarLeft: root.workspaceSplitX > 0
         ? (root.hostWindow.titleBarHeight + root.workspaceSplitX)
         : root.hostWindow.titleBarHeight
-    readonly property real maxTerminalBarWidth: Math.max(120, controls.x - terminalBarLeft - 16)
+    readonly property real maxTerminalBarWidth: Math.max(0, controls.x - terminalBarLeft - 16)
     function createHorizontalTab(pointer) {
         if (terminalTabsLoader.item)
             terminalTabsLoader.item.createTab(pointer)
@@ -257,7 +257,10 @@ Item {
         anchors.leftMargin: root.terminalBarLeft
         anchors.verticalCenter: parent.verticalCenter
         height: Theme.captionActionHeight
-        width: isVertical && !layoutMoving ? terminalActionButtons.implicitWidth : root.maxTerminalBarWidth
+        width: isVertical && !layoutMoving
+            ? Math.min(terminalActionButtons.implicitWidth, root.maxTerminalBarWidth)
+            : root.maxTerminalBarWidth
+        clip: isVertical && !layoutMoving && terminalActionButtons.implicitWidth > root.maxTerminalBarWidth
         visible: root.terminalTabsVisible && root.terminalController !== null
         enabled: root.terminalTabsEnabled
         readonly property bool isVertical: root.terminalController !== null && root.terminalController.terminalTabLayout === "vertical"
@@ -269,7 +272,8 @@ Item {
         readonly property real verticalArrivalX: Math.max(0, Math.min(
             controls.x - x - terminalActionButtons.width, horizontalSwitchX - switchTerminalLayout.x))
         readonly property real toolbarLeft: isVertical ? terminalActionButtons.x : 0
-        readonly property real toolbarRight: isVertical ? toolbarLeft + terminalActionButtons.width
+        readonly property real toolbarRight: isVertical
+            ? Math.min(root.maxTerminalBarWidth, toolbarLeft + terminalActionButtons.width)
             : Math.min(root.maxTerminalBarWidth, terminalTabsLoader.item?.interactiveWidth ?? 0)
         readonly property real hitLeft: switchDuringMotion.enabled
             ? Math.min(toolbarLeft, switchDuringMotion.x) : toolbarLeft
@@ -278,6 +282,7 @@ Item {
         readonly property bool sidebarCollapsed: !!root.terminalController?.terminalSidebarCollapsed
         readonly property string activePath: root.terminalController?.activeTerminalDirectory || ""
         readonly property bool compactActions: root.hostWindow.width < 1020
+            || root.maxTerminalBarWidth < 410
 
         RowLayout {
             id: terminalActionButtons

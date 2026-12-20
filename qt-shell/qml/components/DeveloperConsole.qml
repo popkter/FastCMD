@@ -14,6 +14,7 @@ Item {
     required property var controller
     required property var parentWindow
     signal createScriptRequested(string command, string kind)
+    signal toastRequested(string message, bool error)
     property bool tabsInTitleBar: false
     property var createTitleBarTab: null
     property bool altHeld: false
@@ -160,6 +161,24 @@ Item {
         function onTerminalSessionRemoved(tabId) { terminalView.removeSession(tabId) }
     }
 
+    component InlineTerminalAction: PrimaryButton {
+        captionAction: true
+        showHoverTips: compact
+        implicitHeight: Theme.captionActionHeight
+        Layout.preferredWidth: compact ? Theme.captionActionHeight : implicitWidth
+        glyphSize: 20
+        labelFontSize: Theme.fontSupporting
+        labelFontWeight: Font.Normal
+        horizontalPadding: Theme.space8
+        contentSpacing: 6
+        radius: Theme.radiusSmall
+        border.width: 0
+        color: "transparent"
+        foregroundColor: _visualPalette.textPrimary
+        Accessible.role: Accessible.Button
+        Accessible.onPressAction: if (enabled) clicked()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -183,11 +202,15 @@ Item {
                 Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.navigationRailWidth
-                    visible: !root.tabsInTitleBar && !root.verticalTabs
+                    id: inlineTopBar
+                    objectName: "inlineTerminalTopBar"
+                    visible: !root.tabsInTitleBar
                     clip: true
 
                     TerminalTabBar {
                         id: horizontalTabBar
+                        objectName: "inlineTerminalHorizontalTabs"
+                        visible: !root.verticalTabs
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.leftMargin: Theme.space8
@@ -201,9 +224,105 @@ Item {
                         altHeld: root.altHeld
                         shortcutsAllowed: root.shortcutsEnabled
                         onTerminalFocusRequested: root.focusTerminal()
+                        onToastRequested: function(msg, err) { root.toastRequested(msg, err) }
+                    }
+
+                    RowLayout {
+                        id: inlineVerticalActions
+                        objectName: "inlineTerminalVerticalActions"
+                        readonly property string activePath: root.controller?.activeTerminalDirectory || ""
+                        visible: root.verticalTabs
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.space4
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: Theme.captionActionHeight
+                        spacing: 4
+
+                        InlineTerminalAction {
+                            id: sidebarToggle
+                            objectName: "inlineToggleTerminalSidebar"
+                            compact: inlineTopBar.width < 410
+                            text: root.sidebarCollapsed ? "展开侧栏" : "收起侧栏"
+                            Accessible.name: text + " (Ctrl+B)"
+                            iconName: "keyboard_double_arrow_right"
+                            iconComponent: Component {
+                                MaterialIcon {
+                                    icon: "keyboard_double_arrow_right"
+                                    iconSize: sidebarToggle.glyphSize
+                                    color: sidebarToggle.contentColor
+                                    rotation: root.sidebarCollapsed ? 0 : 180
+                                    Behavior on rotation { NumberAnimation { duration: Theme.motionStandard; easing.type: Easing.InOutCubic } }
+                                }
+                            }
+                            onClicked: { root.controller.toggleTerminalSidebar(); root.focusTerminal() }
+                        }
+                        InlineTerminalAction {
+                            objectName: "inlineNewTerminal"
+                            compact: inlineTopBar.width < 410
+                            iconName: "add"
+                            text: "新建终端"
+                            Accessible.name: "新建终端 (Ctrl+Shift+T)"
+                            enabled: !!root.controller?.canCreateTerminalTab
+                            onClicked: root.createTab(pointerActivating)
+                        }
+                        InlineTerminalAction {
+                            id: switchTerminalLayout
+                            objectName: "inlineSwitchTerminalLayout"
+                            compact: inlineTopBar.width < 410
+                            iconName: ""
+                            iconComponent: Component {
+                                Item {
+                                    width: switchTerminalLayout.glyphSize
+                                    height: width
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 3
+                                        height: parent.height - 6
+                                        radius: 2.5
+                                        color: "transparent"
+                                        border.width: 1.5
+                                        border.color: switchTerminalLayout.contentColor
+                                        Rectangle {
+                                            x: 1.5
+                                            y: 1.5
+                                            width: parent.width - 3
+                                            height: 4
+                                            radius: 1
+                                            color: Qt.alpha(switchTerminalLayout.contentColor, 0.35)
+                                        }
+                                        Rectangle {
+                                            objectName: "layoutIconHorizontalBar"
+                                            x: 1
+                                            y: 5.5
+                                            width: parent.width - 2
+                                            height: 1.5
+                                            color: switchTerminalLayout.contentColor
+                                        }
+                                    }
+                                }
+                            }
+                            text: "水平标签"
+                            Accessible.name: "切换为水平标签栏"
+                            onClicked: root.changeTabLayout("horizontal", pointerActivating)
+                        }
+                        InlineTerminalAction {
+                            objectName: "inlineOpenTerminalExplorer"
+                            compact: inlineTopBar.width < 410
+                            iconName: "open_in_new"
+                            text: "打开目录"
+                            Accessible.name: "在文件管理器中打开当前路径"
+                            enabled: inlineVerticalActions.activePath.length > 0
+                            onClicked: {
+                                const path = inlineVerticalActions.activePath
+                                if (!root.controller.openDirectoryInExplorer(path))
+                                    root.toastRequested("无法打开目录：" + path, true)
+                                root.focusTerminal()
+                            }
+                        }
                     }
 
                     Rectangle {
+                        visible: !root.verticalTabs
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom

@@ -459,6 +459,7 @@ Item {
             tabLayoutTransition: root.tabLayoutTransition
             parentWindow: root.parentWindow
             tabsInTitleBar: root.tabsInTitleBar && (!root.isWorkspace || root.isPortrait)
+            onToastRequested: function(msg, err) { root.toastRequested(msg, err) }
             altHeld: root.altHeld
             shortcutsEnabled: root.shortcutsEnabled && !root.paletteOpen
             createTitleBarTab: root.createTitleBarTab
