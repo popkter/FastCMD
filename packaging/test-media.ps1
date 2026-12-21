@@ -71,6 +71,10 @@ try {
     $start.EnvironmentVariables["TMP"] = Join-Path $runDirectory "temp"
     $start.EnvironmentVariables["FASTCMD_DATA_DIR"] = Join-Path $runDirectory "data"
     $start.EnvironmentVariables["POPTOOLS_DATA_DIR"] = Join-Path $runDirectory "absent-legacy-data"
+    # A developer's active project must not supply the packaged terminal's Python.
+    foreach ($key in @("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH")) {
+        $start.EnvironmentVariables.Remove($key)
+    }
     # Both the offline seeds and local archive lifecycle must work without a
     # download; a loopback discard proxy makes accidental network use fail.
     $start.EnvironmentVariables["HTTP_PROXY"] = 'http://127.0.0.1:9'

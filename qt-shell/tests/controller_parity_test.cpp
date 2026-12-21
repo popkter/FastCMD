@@ -1046,10 +1046,12 @@ void verifyBundledCommands(Workspace &w) {
     CHECK(!pythonRoot.isEmpty());
     const auto managedPython = "(?i)" + QRegularExpression::escape(QDir::toNativeSeparators(pythonRoot + '/'))
         + R"([^\r\n]*\\env\\Scripts\\python\.exe)";
+    const auto managedPip = "(?i)" + QRegularExpression::escape(QDir::toNativeSeparators(pythonRoot + '/'))
+        + R"([^\r\n]*\\env\\Lib\\site-packages\\pip\b)";
     const QList<QPair<QString, QString>> probes{
         {"python --version", "Python 3[.]"}, {"python3 --version", "Python 3[.]"},
         {R"cmd(python -c "import sys; print(sys.executable)")cmd", managedPython},
-        {"pip --version", "pip [0-9]"},
+        {"pip --version", managedPip}, {"pip3 --version", managedPip},
         {"adb version", "Android Debug Bridge version "}, {"scrcpy --version", "scrcpy [0-9]"}
     };
     for (const auto &kind : {"batch", "powershell", "process"}) {
@@ -1101,6 +1103,12 @@ void verifyBundledCommands(Workspace &w) {
         CHECK_INFO(waitFor([&] { return terminalText().contains("FC_SUCCESS"); }, 20000), output);
         CHECK_INFO(terminalText().contains(QRegularExpression(expected)), output);
     }
+    output.clear();
+    CHECK(console.writeInputToTab(tab,
+        "python3 -c 'import sys; sys.exit(12)' && 'FC_' + 'WRONG'; "
+        "if (!$? -and $LASTEXITCODE -eq 12) { 'FC_' + 'FAILED_AS_EXPECTED' }\r"));
+    CHECK_INFO(waitFor([&] { return terminalText().contains("FC_FAILED_AS_EXPECTED"); }, 20000), output);
+    CHECK_INFO(!terminalText().contains("FC_WRONG"), output);
 }
 
 void verifyVideo(const QString &resources, bool packaged, const QString &archive, const QString &seedRoot = {}) {

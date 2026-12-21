@@ -11,12 +11,7 @@ use fastcmd_infra::{
     runtime::runtime_environment::{strip_verbatim_prefix, Executable, RuntimeEnvironment},
 };
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader},
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, fs, path::PathBuf};
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -126,25 +121,6 @@ fn process_pwsh(resolved: PathBuf, provider: RuntimeSourceKind) -> AppResult<Pat
         ))
     }
 }
-
-// Match ASCII command names even in batch files saved in a legacy code page.
-fn batch_mentions_scrcpy(source: &str, file: Option<&Path>) -> bool {
-    let mentions_scrcpy = |line: &[u8]| {
-        line.split(|c| !c.is_ascii_alphanumeric() && *c != b'_')
-            .any(|word| word.eq_ignore_ascii_case(b"scrcpy"))
-    };
-    let Some(path) = file else {
-        return mentions_scrcpy(source.as_bytes());
-    };
-    fs::File::open(path).is_ok_and(|file| {
-        BufReader::new(file)
-            .split(b'\n')
-            .map_while(Result::ok)
-            .any(|line| mentions_scrcpy(&line))
-    })
-}
-
-const SCRCPY_FORWARDER: &str = "function scrcpy { if ($MyInvocation.ExpectingInput) { $input | & $env:FASTCMD_SCRCPY @args } else { & $env:FASTCMD_SCRCPY @args } }; ";
 
 pub(super) fn build(
     tool: &ToolDefinition,
@@ -312,17 +288,8 @@ pub(super) fn build(
             } else {
                 match executable {
                     Executable::Powershell => {
-                        let conflict = adb.as_deref().is_some_and(|adb| {
-                            runtime
-                                .resolve(Executable::Scrcpy, config)
-                                .is_ok_and(|scrcpy| {
-                                    runtime_env_vars::adb_shadows_scrcpy(adb, &scrcpy)
-                                        && runtime_env_vars::scrcpy_dir_has_adb(&scrcpy)
-                                })
-                        });
-                        let forwarder = if conflict { SCRCPY_FORWARDER } else { "" };
                         cmd.arg("-Command").arg(format!(
-                            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {forwarder}{source}"
+                            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {source}"
                         ));
                     }
                     Executable::Bash => {
@@ -343,12 +310,8 @@ pub(super) fn build(
             if !cfg!(windows) {
                 return Err(AppError::Invalid("batch requires Windows".into()));
             }
-            let local = source_file.is_file().then_some(source_file);
-            if !uses_adb && batch_mentions_scrcpy(&source, local.as_deref()) {
-                scrcpy_program = runtime.resolve(Executable::Scrcpy, config).ok();
-            }
-            let file = if let Some(file) = local {
-                file
+            let file = if source_file.is_file() {
+                source_file
             } else {
                 fs::create_dir_all(&output)?;
                 let file = output.join("command.bat");
@@ -450,14 +413,14 @@ mod tests {
     #[test]
     fn resolves_runtime_commands_and_injects_shell_paths() -> AppResult<()> {
         let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let paths = AppPaths::new(root);
+        let root = strip_verbatim_prefix(temp.path().canonicalize()?);
+        let paths = AppPaths::new(&root);
         paths.ensure()?;
         let runtime = RuntimeEnvironment::new(
             paths.clone(),
             create_platform_integration().process_terminator(),
         );
-        let mut config = runtime_env_vars::tests::fixture(root)?;
+        let mut config = runtime_env_vars::tests::fixture(&root)?;
         config.android.selected_device = "test-device".into();
         let command = |kind: &str, source: &str| -> AppResult<_> {
             let tool = ToolDefinition::from_json_value(json!({
@@ -499,7 +462,7 @@ mod tests {
             }
             let cmd = command(kind, "scrcpy")?;
             let get = |key: &str| command_env(&cmd, key);
-            let explicit_scrcpy = matches!(kind, "internal" | "process" | "batch");
+            let explicit_scrcpy = matches!(kind, "internal" | "process");
             let dirs = if explicit_scrcpy {
                 ["mirror", "adb", "py"]
             } else {
@@ -507,6 +470,7 @@ mod tests {
             };
             assert_eq!(
                 std::env::split_paths(get("PATH"))
+                    .filter(|dir| dir.parent() == Some(root.as_path()))
                     .take(3)
                     .collect::<Vec<_>>(),
                 dirs.map(|d| root.join(d))
@@ -522,17 +486,35 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
     #[test]
     fn routes_adb_and_scrcpy_to_separately_configured_android_bundles() -> AppResult<()> {
         let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let paths = AppPaths::new(root);
+        let root = strip_verbatim_prefix(temp.path().canonicalize()?);
+        let paths = AppPaths::new(&root);
         paths.ensure()?;
         let runtime = RuntimeEnvironment::new(
             paths.clone(),
             create_platform_integration().process_terminator(),
         );
-        let config = runtime_env_vars::tests::fixture(root)?;
+        let mut config = runtime_env_vars::tests::fixture(&root)?;
+        let system = PathBuf::from(
+            std::env::var_os("SystemRoot")
+                .ok_or_else(|| AppError::Invalid("missing SystemRoot".into()))?,
+        )
+        .join("System32");
+        config.powershell.custom_executable = Some(
+            system
+                .join("WindowsPowerShell/v1.0/powershell.exe")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        // Only the selected binaries can produce the tokens below. Use valid
+        // Windows executables for the two decoys to avoid bad-image dialogs.
+        fs::copy(system.join("cmd.exe"), root.join("adb/adb.exe"))?;
+        fs::copy(system.join("cmd.exe"), root.join("mirror/scrcpy.exe"))?;
+        fs::copy(system.join("where.exe"), root.join("adb/scrcpy.exe"))?;
+        fs::copy(system.join("where.exe"), root.join("mirror/adb.exe"))?;
         let command = |kind: &str, source: &str, uses_adb: bool| -> AppResult<_> {
             let tool = ToolDefinition::from_json_value(json!({
                 "id":"draft","section":"custom","title":"test","executor":{"kind":kind,"command":source}
@@ -543,66 +525,27 @@ mod tests {
                     .into_std(),
             )
         };
-        let dirs = |cmd: &std::process::Command| {
-            std::env::split_paths(command_env(cmd, "PATH"))
-                .take(2)
-                .collect::<Vec<_>>()
-        };
-        let adb_first = [root.join("adb"), root.join("mirror")];
-        let scrcpy_first = [root.join("mirror"), root.join("adb")];
-        fs::write(root.join("adb/scrcpy.exe"), "old")?;
-        let one_way = command("powershell", "scrcpy --version", false)?;
-        assert_eq!(dirs(&one_way), scrcpy_first);
-        assert!(!one_way
-            .get_args()
-            .any(|s| s.to_string_lossy().contains("function scrcpy")));
-
-        fs::write(root.join("mirror/adb.exe"), "other")?;
         let process = command("process", "scrcpy --version", false)?;
         assert_eq!(process.get_program(), root.join("mirror/scrcpy.exe"));
-        assert_eq!(dirs(&process), scrcpy_first);
-        let shell = command("powershell", "adb version; scrcpy --version", true)?;
-        assert_eq!(dirs(&shell), adb_first);
-        for key in ["ADB", "FASTCMD_ADB"] {
-            assert_eq!(command_env(&shell, key), root.join("adb/adb.exe"));
-        }
-        assert_eq!(
-            command_env(&shell, "FASTCMD_SCRCPY"),
-            root.join("mirror/scrcpy.exe")
-        );
-        assert!(command_env(&shell, "SCRCPY_SERVER_PATH").is_empty());
-        assert!(shell.get_args().any(|s| s.to_string_lossy().ends_with(
-            "UTF8; function scrcpy { if ($MyInvocation.ExpectingInput) { $input | & $env:FASTCMD_SCRCPY @args } else { & $env:FASTCMD_SCRCPY @args } }; adb version; scrcpy --version"
-        )));
-        fs::write(paths.scripts_dir().join("check.ps1"), "scrcpy --version")?;
-        let file = command("powershell", "check.ps1", false)?;
-        assert!(file.get_args().any(|s| s == "-File"));
-        assert!(!file
-            .get_args()
-            .any(|s| s.to_string_lossy().contains("function scrcpy")));
-
-        if cfg!(windows) {
-            fs::write(
-                paths.scripts_dir().join("check.bat"),
-                b"@echo off\r\nSCRCPY.exe --version",
-            )?;
-            for source in ["scrcpy --version", "check.bat"] {
-                let cmd = command("batch", source, false)?;
-                assert_eq!(dirs(&cmd), scrcpy_first);
-                assert_eq!(command_env(&cmd, "ADB"), root.join("adb/adb.exe"));
-                assert_eq!(
-                    command_env(&cmd, "SCRCPY_SERVER_PATH"),
-                    root.join("mirror/scrcpy-server")
-                );
-            }
-            assert_eq!(
-                dirs(&command("batch", "adb version\nscrcpy --version", true)?),
-                adb_first
-            );
-            assert_eq!(
-                dirs(&command("batch", "echo scrcpy_helper myscrcpy", false)?),
-                adb_first
-            );
+        let mixed =
+            "adb /d /c echo ADB_OK\r\nscrcpy.exe /d /c echo SCRCPY_OK\r\nscrcpy /d /c exit 7";
+        fs::write(paths.scripts_dir().join("check.bat"), mixed)?;
+        fs::write(
+            paths.scripts_dir().join("check.ps1"),
+            format!("{mixed}\r\nif ($?) {{ exit 99 }}\r\nexit $LASTEXITCODE"),
+        )?;
+        for (kind, source, code) in [
+            ("batch", mixed, 7),
+            ("batch", "check.bat", 7),
+            ("powershell", "check.ps1", 7),
+            // -Command maps the final native command's failure to exit code 1.
+            ("powershell", mixed, 1),
+        ] {
+            let output = command(kind, source, true)?.output()?;
+            assert_eq!(output.status.code(), Some(code), "{source}: {output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("ADB_OK"), "{source}: {output:?}");
+            assert!(stdout.contains("SCRCPY_OK"), "{source}: {output:?}");
         }
         Ok(())
     }

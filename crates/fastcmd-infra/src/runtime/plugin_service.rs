@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fs::{self, File},
     io,
@@ -447,18 +448,21 @@ impl PluginService {
             && self.executable(kind).is_ok()
             && (!nuget || old_env_python.is_some());
         let mut replace = previous.is_none() || (seed_data.replace_managed && !same_version);
-        if replace {
-            let populated = if let Some(python) = &old_env_python {
+        if let Some(install) = old_install.as_deref().filter(|_| replace) {
+            // A local module may have no distribution metadata for pip freeze.
+            // Inspect both locations even when a damaged launcher cannot be run.
+            let populated = if has_unmigrated_packages(install, None)? {
+                true
+            } else if let Some(python) = &old_env_python {
                 has_dependencies(python, false)?
-            } else if let Some(python) = old_install
-                .as_ref()
-                .and_then(|dir| executable_in(&dir.join("runtime"), PluginKind::Python).ok())
-            {
-                bare_python_has_packages(&python)? || has_dependencies(&python, true)?
+            } else if let Ok(python) = executable_in(&install.join("runtime"), PluginKind::Python) {
+                has_dependencies(&python, true)?
             } else {
                 false
             };
             if populated {
+                // Leave a failed installation and its seed intact for recovery.
+                self.executable(kind)?;
                 tracing::info!("Keeping managed Python with third-party dependencies, skipping offline seed replacement");
                 replace = false;
             }
@@ -631,10 +635,9 @@ impl LockedPlugin {
             }
             check_cancel(cancel)?;
             if is_nuget_python_package(self.kind, package) {
-                let previous = match read_record(&self.root)?.and_then(|r| r.directory) {
-                    Some(dir) => migration_python(&self.root.join(dir), cancel)?,
-                    None => None,
-                };
+                let previous = read_record(&self.root)?
+                    .and_then(|r| r.directory)
+                    .map(|dir| self.root.join(dir));
                 self.prepare_python_environment(runtime, cancel, previous.as_deref())?;
             }
             check_cancel(cancel)
@@ -648,27 +651,14 @@ impl LockedPlugin {
         &self,
         runtime: &Path,
         cancel: &AtomicBool,
-        previous_python: Option<&Path>,
+        previous_install: Option<&Path>,
     ) -> Result<(), InfraError> {
         use super::python_doctor::run_lines;
         let environment = runtime.with_file_name("env");
-        let mut dependencies = String::new();
-        if let Some(old) = previous_python {
-            let status = pip_freeze(old, cancel, Duration::from_secs(60), |line| {
-                if dependencies.len() <= 1024 * 1024 {
-                    dependencies.push_str(line);
-                    dependencies.push('\n');
-                }
-            })?;
-            if !status.success() {
-                return Err(InfraError::Invalid(format!(
-                    "pip freeze exited with {status}"
-                )));
-            }
-            if dependencies.len() > 1024 * 1024 {
-                return Err(InfraError::Invalid("Python requirements too large".into()));
-            }
-        }
+        let dependencies = match previous_install {
+            Some(install) => migration_requirements(install, cancel)?,
+            None => String::new(),
+        };
         let base = executable_in(runtime, PluginKind::Python)?;
         run_lines(
             clean_python_command(super::runtime_environment::strip_verbatim_prefix(base))
@@ -687,14 +677,20 @@ impl LockedPlugin {
             let requirements = runtime.with_file_name("migrated-requirements.txt");
             fs::write(&requirements, dependencies)?;
             run_lines(
-                clean_python_command(&python)
-                    .args(["-m", "pip", "install", "--no-input", "-r"])
-                    .arg(&requirements),
+                &mut migration_install_command(&python, &requirements),
                 cancel,
                 Some(Duration::from_secs(600)),
                 |_| {},
             )?;
             fs::remove_file(requirements)?;
+        }
+        if let Some(install) = previous_install {
+            let destination = environment.join("Lib/site-packages");
+            if has_unmigrated_packages(install, Some(&destination))? {
+                return Err(InfraError::Invalid(
+                    "Python 依赖未完整迁移，已保留原安装。请备份本地模块并检查 pip。".into(),
+                ));
+            }
         }
         run_lines(
             clean_python_command(&python).args(["-m", "pip", "check"]),
@@ -785,36 +781,82 @@ fn is_nuget_python_package(kind: PluginKind, package: &PluginPackage) -> bool {
                 .starts_with("https://www.nuget.org/api/v2/package/python/"))
 }
 
-fn clean_python_command(program: impl AsRef<OsStr>) -> Command {
+fn isolated_python_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    for key in [
-        "PYTHONHOME",
-        "PYTHONPATH",
-        "VIRTUAL_ENV",
-        "PIP_REQUIRE_HASHES",
-        "PIP_NO_BINARY",
-    ] {
+    // Exclude the working directory and the per-user site, including packages
+    // shared with an unrelated system Python of the same version.
+    command.arg("-I");
+    for key in ["PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"] {
         command.env_remove(key);
     }
     command
 }
 
-fn bare_python_has_packages(python: &Path) -> io::Result<bool> {
-    let site = python.with_file_name("Lib/site-packages");
-    let entries = match fs::read_dir(site) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        result => result?,
-    };
-    for entry in entries {
-        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
-        if !matches!(
-            name.as_str(),
+fn clean_python_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = isolated_python_command(program);
+    command
+        .env_remove("PIP_REQUIRE_HASHES")
+        .env_remove("PIP_NO_BINARY");
+    command
+}
+
+fn migration_install_command(python: &Path, requirements: &Path) -> Command {
+    // Unlike the offline bootstrap, this may fetch packages. Inherit the
+    // user's pip policies so a rejected install cannot replace the old one.
+    let mut command = isolated_python_command(python);
+    command
+        .args(["-m", "pip", "install", "--no-input", "-r"])
+        .arg(requirements);
+    command
+}
+
+fn is_bootstrap_entry(name: &str) -> bool {
+    let bootstrap = |name: &str| matches!(name, "pip" | "setuptools" | "wheel");
+    bootstrap(name)
+        || matches!(
+            name,
             "readme.txt" | "__pycache__" | "_distutils_hack" | "distutils-precedence.pth"
-        ) && !["pip", "setuptools", "wheel"]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        {
-            return Ok(true);
+        )
+        || name
+            .strip_suffix(".dist-info")
+            .or_else(|| name.strip_suffix(".egg-info"))
+            .and_then(|stem| stem.split_once('-'))
+            .is_some_and(|(package, version)| {
+                bootstrap(package) && version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            })
+}
+
+fn site_entry_name(entry: fs::DirEntry) -> String {
+    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+    // Native wheels can change ABI tags between Python versions.
+    if let Some((module, abi)) = name.split_once(".cp") {
+        if abi.ends_with(".pyd") && abi.starts_with(|c: char| c.is_ascii_digit()) {
+            return format!("{module}.pyd");
+        }
+    }
+    name
+}
+
+// Offline replacement cannot migrate anything. For an online upgrade also
+// check the resulting top-level modules, since a nonempty freeze can still
+// omit a standalone .py file next to conventional installed distributions.
+fn has_unmigrated_packages(install: &Path, destination: Option<&Path>) -> io::Result<bool> {
+    let mut migrated = HashSet::new();
+    if let Some(site) = destination {
+        for entry in fs::read_dir(site)? {
+            migrated.insert(site_entry_name(entry?));
+        }
+    }
+    for location in ["env/Lib/site-packages", "runtime/Lib/site-packages"] {
+        let entries = match fs::read_dir(install.join(location)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        for entry in entries {
+            let name = site_entry_name(entry?);
+            if !is_bootstrap_entry(&name) && !migrated.contains(&name) {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -822,7 +864,7 @@ fn bare_python_has_packages(python: &Path) -> io::Result<bool> {
 
 fn migration_python(install: &Path, cancel: &AtomicBool) -> Result<Option<PathBuf>, InfraError> {
     let env = install.join("env");
-    if env.is_dir() {
+    if env.try_exists()? {
         return python_environment_executable(&env).map(Some);
     }
     let Ok(python) = executable_in(&install.join("runtime"), PluginKind::Python) else {
@@ -838,6 +880,32 @@ fn migration_python(install: &Path, cancel: &AtomicBool) -> Result<Option<PathBu
         |_| {},
     )?;
     Ok(status.success().then_some(python))
+}
+
+fn migration_requirements(install: &Path, cancel: &AtomicBool) -> Result<String, InfraError> {
+    let mut dependencies = String::new();
+    if let Some(old) = migration_python(install, cancel)? {
+        let status = pip_freeze(&old, cancel, Duration::from_secs(60), |line| {
+            if dependencies.len() <= 1024 * 1024 {
+                dependencies.push_str(line);
+                dependencies.push('\n');
+            }
+        })?;
+        if !status.success() {
+            return Err(InfraError::Invalid(format!(
+                "pip freeze exited with {status}"
+            )));
+        }
+        if dependencies.len() > 1024 * 1024 {
+            return Err(InfraError::Invalid("Python requirements too large".into()));
+        }
+    }
+    if dependencies.trim().is_empty() && has_unmigrated_packages(install, None)? {
+        return Err(InfraError::Invalid(
+            "无法导出已有的 Python 依赖，已保留原安装。请先备份本地模块并检查 pip。".into(),
+        ));
+    }
+    Ok(dependencies)
 }
 
 fn pip_freeze(
@@ -1131,6 +1199,91 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn python_seed_keeps_local_modules_even_without_package_metadata() -> Result<(), InfraError> {
+        for name in [
+            "pipeline.py",
+            "wheelhouse",
+            "setuptools_scm",
+            "pip-tools-1.0.dist-info",
+        ] {
+            let temp = tempfile::tempdir()?;
+            let (service, old, seed) = python_seed_fixture(temp.path(), "3.13.14")?;
+            let site = old.join("runtime/Lib/site-packages");
+            fs::create_dir_all(&site)?;
+            let module = site.join(name);
+            if name.ends_with(".py") {
+                fs::write(&module, "value = 123")?;
+            } else {
+                fs::create_dir(&module)?;
+            }
+            assert!(!service.seed(PluginKind::Python)?);
+            assert!(module.exists());
+            assert!(!seed.exists());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn damaged_python_cannot_discard_existing_packages() -> Result<(), InfraError> {
+        for prefix in ["env", "runtime"] {
+            let temp = tempfile::tempdir()?;
+            let (service, old, seed) = python_seed_fixture(temp.path(), "3.13.14")?;
+            let site = old.join(prefix).join("Lib/site-packages");
+            fs::create_dir_all(&site)?;
+            let module = site.join("pipeline.py");
+            fs::write(&module, "value = 123")?;
+            if prefix == "runtime" {
+                fs::remove_file(old.join("runtime/python.exe"))?;
+            }
+            // An attempted publication would fail with an I/O error instead.
+            fs::remove_dir(seed.join("runtime"))?;
+            assert!(matches!(
+                service.seed_with_probe(PluginKind::Python, |_, _| Ok(false)),
+                Err(InfraError::Invalid(_))
+            ));
+            assert!(migration_requirements(&old, &AtomicBool::new(false)).is_err());
+            assert_eq!(fs::read_to_string(module)?, "value = 123");
+            assert!(seed.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migrating_a_distribution_is_not_enough_to_replace_local_modules() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let old = temp.path().join("runtime/Lib/site-packages");
+        let new = temp.path().join("replacement");
+        for site in [&old, &new] {
+            fs::create_dir_all(site.join("requests"))?;
+            fs::create_dir(site.join("requests-2.30.dist-info"))?;
+        }
+        fs::write(old.join("pipeline.py"), "value = 123")?;
+        assert!(has_unmigrated_packages(temp.path(), Some(&new))?);
+        fs::copy(old.join("pipeline.py"), new.join("pipeline.py"))?;
+        fs::write(old.join("sample.cp313-win_amd64.pyd"), "old")?;
+        assert!(has_unmigrated_packages(temp.path(), Some(&new))?);
+        fs::write(new.join("sample.cp314-win_amd64.pyd"), "new")?;
+        assert!(!has_unmigrated_packages(temp.path(), Some(&new))?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_bootstrap_and_probes_clear_pip_policies() {
+        let python = Path::new("python.exe");
+        let probe = clean_python_command(python);
+        let install = migration_install_command(python, Path::new("requirements.txt"));
+        for cmd in [&probe, &install] {
+            assert_eq!(cmd.get_args().next(), Some(OsStr::new("-I")));
+        }
+        for key in ["PIP_REQUIRE_HASHES", "PIP_NO_BINARY"] {
+            assert!(probe.get_envs().any(|(k, v)| k == key && v.is_none()));
+            assert!(!install.get_envs().any(|(k, _)| k == key));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn same_version_seed_repairs_clean_bare_python_without_pip() -> Result<(), InfraError> {
         let temp = tempfile::tempdir()?;
         let (service, old, seed) = python_seed_fixture(temp.path(), "3.13.14")?;
@@ -1151,7 +1304,9 @@ mod tests {
                     "PiP",
                     "pip-26.1.dist-info",
                     "SETUPTOOLS",
+                    "setuptools-74.0.0.dist-info",
                     "wheel",
+                    "wheel-0.44.0.egg-info",
                     "__pycache__",
                     "_distutils_hack",
                 ] {

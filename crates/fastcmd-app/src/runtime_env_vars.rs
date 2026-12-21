@@ -19,14 +19,14 @@ fn is_bin(dir: &Path) -> bool {
     })
 }
 
-pub(crate) fn adb_shadows_scrcpy(adb: &Path, scrcpy: &Path) -> bool {
+fn adb_shadows_scrcpy(adb: &Path, scrcpy: &Path) -> bool {
     adb.parent() != scrcpy.parent()
         && adb
             .parent()
             .is_some_and(|dir| dir.join("scrcpy.exe").is_file() || dir.join("scrcpy").is_file())
 }
 
-pub(crate) fn scrcpy_dir_has_adb(scrcpy: &Path) -> bool {
+fn scrcpy_dir_has_adb(scrcpy: &Path) -> bool {
     scrcpy
         .parent()
         .is_some_and(|dir| dir.join("adb.exe").is_file() || dir.join("adb").is_file())
@@ -67,6 +67,24 @@ pub(crate) fn runtime_env(
     adb: Option<&Path>,
     scrcpy_program: Option<&Path>,
 ) -> AppResult<Vec<(String, String)>> {
+    build_env(runtime, config, adb, scrcpy_program, false)
+}
+
+pub(crate) fn terminal_runtime_env(
+    runtime: &RuntimeEnvironment,
+    config: &AppConfigSchema,
+    adb: Option<&Path>,
+) -> AppResult<Vec<(String, String)>> {
+    build_env(runtime, config, adb, None, true)
+}
+
+fn build_env(
+    runtime: &RuntimeEnvironment,
+    config: &AppConfigSchema,
+    adb: Option<&Path>,
+    scrcpy_program: Option<&Path>,
+    terminal: bool,
+) -> AppResult<Vec<(String, String)>> {
     let mut vars = Vec::new();
     // An explicit scrcpy launch needs its own DLL directory first.
     let mut dirs: Vec<_> = scrcpy_program
@@ -93,13 +111,17 @@ pub(crate) fn runtime_env(
             ));
         }
         if let Some(dir) = scrcpy.parent() {
-            // Reorder only if doing so cannot shadow the selected adb.
-            let shadows_scrcpy = scrcpy_program.is_none()
-                && adb.is_some_and(|adb| adb_shadows_scrcpy(adb, &scrcpy))
-                && !scrcpy_dir_has_adb(&scrcpy);
-            if shadows_scrcpy {
+            // A single PATH order cannot select both tools from overlapping
+            // bundles. Keep the selected adb first and forward only scrcpy.
+            let shadows_scrcpy =
+                scrcpy_program.is_none() && adb.is_some_and(|adb| adb_shadows_scrcpy(adb, &scrcpy));
+            if shadows_scrcpy && !scrcpy_dir_has_adb(&scrcpy) {
                 dirs.insert(0, dir.to_owned());
             } else {
+                #[cfg(windows)]
+                if shadows_scrcpy {
+                    dirs.insert(0, runtime.launcher_dir(Executable::Scrcpy)?);
+                }
                 dirs.push(dir.to_owned());
             }
         }
@@ -113,12 +135,36 @@ pub(crate) fn runtime_env(
             vars.extend(aliases("PYTHON_SITE_PACKAGES", &site.to_string_lossy()));
         }
         if let Some(dir) = python.parent() {
+            if terminal && cfg!(windows) {
+                // A terminal may start in a project, or activate one later.
+                // Keep python and the dynamically resolved aliases together.
+                if let Some(active) = active_python_dir() {
+                    dirs.push(active);
+                }
+                #[cfg(windows)]
+                dirs.push(runtime.launcher_dir(Executable::Python)?);
+            }
             dirs.push(dir.to_owned());
             let scripts = dir.join(if cfg!(windows) { "Scripts" } else { "bin" });
             if !is_bin(dir) && scripts.is_dir() {
-                dirs.push(scripts);
+                dirs.push(scripts.clone());
+            }
+            // Bare NuGet installs can have pip as a module but no launchers.
+            // Fill gaps before falling through to an unrelated system Python.
+            #[cfg(windows)]
+            if !terminal
+                && ["python3.exe", "pip.exe", "pip3.exe"].iter().any(|name| {
+                    !dir.join(name).is_file() && (is_bin(dir) || !scripts.join(name).is_file())
+                })
+            {
+                dirs.push(runtime.launcher_dir(Executable::Python)?);
             }
         }
+        #[cfg(windows)]
+        vars.push((
+            "FASTCMD_PYTHON_FOLLOW_ENV".into(),
+            if terminal { "1" } else { "0" }.into(),
+        ));
     }
     if let Ok(shell) = runtime.resolve(Executable::Powershell, config) {
         if shell
@@ -142,6 +188,15 @@ pub(crate) fn runtime_env(
         ));
     }
     Ok(vars)
+}
+
+fn active_python_dir() -> Option<PathBuf> {
+    let venv = env::var_os("VIRTUAL_ENV").map(|root| PathBuf::from(root).join("Scripts"));
+    let conda = env::var_os("CONDA_PREFIX").map(PathBuf::from);
+    [venv, conda]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.is_absolute() && dir.join("python.exe").is_file())
 }
 
 // Discover the private venv's site-packages without executing a Python probe.
@@ -189,6 +244,11 @@ pub(crate) mod tests {
         file("mirror/scrcpy-server")?;
         config.python.provider = RuntimeSourceKind::Custom;
         config.python.custom_executable = Some(file("py/python.exe")?);
+        #[cfg(windows)]
+        {
+            file("py/python3.exe")?;
+            file("py/Scripts/pip3.exe")?;
+        }
         file(if cfg!(windows) {
             "py/Scripts/pip.exe"
         } else {
@@ -207,7 +267,10 @@ pub(crate) mod tests {
     #[test]
     fn prepends_runtime_directories_and_exports_aliases() -> AppResult<()> {
         let temp = tempfile::tempdir()?;
-        let root = temp.path();
+        let canonical = fastcmd_infra::runtime::runtime_environment::strip_verbatim_prefix(
+            temp.path().canonicalize()?,
+        );
+        let root = canonical.as_path();
         let config = fixture(root)?;
         let runtime = RuntimeEnvironment::new(
             AppPaths::new(root),
@@ -281,6 +344,44 @@ pub(crate) mod tests {
             env::split_paths(&path).collect::<Vec<_>>(),
             ["adb", "mirror", "other"].map(PathBuf::from)
         );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bare_python_uses_selected_interpreter_for_batch_launchers() -> AppResult<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let runtime = RuntimeEnvironment::new(
+            AppPaths::new(root),
+            create_platform_integration().process_terminator(),
+        );
+        let mut config = fixture(root)?;
+        let bare = root.join("bare runtime");
+        fs::create_dir(&bare)?;
+        let python = bare.join("python.cmd");
+        fs::write(&python, "@echo TARGET:%~1 %~2 %~3\r\n")?;
+        config.python.custom_executable = Some(python.to_string_lossy().into_owned());
+        let vars = runtime_env(&runtime, &config, None, None)?;
+        let script = root.join("test.bat");
+        fs::write(
+            &script,
+            "@echo off\r\npython3 first\r\npip second\r\npip3 third\r\necho AFTER\r\n",
+        )?;
+        let output = std::process::Command::new("cmd.exe")
+            .envs(vars)
+            .args(["/d", "/c"])
+            .arg(script)
+            .output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        for token in [
+            "TARGET:first",
+            "TARGET:-m pip second",
+            "TARGET:-m pip third",
+            "AFTER",
+        ] {
+            assert!(text.contains(token), "{output:?}");
+        }
         Ok(())
     }
 }

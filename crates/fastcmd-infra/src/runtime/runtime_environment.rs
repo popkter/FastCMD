@@ -140,6 +140,8 @@ pub struct RuntimeEnvironment {
     runner: BackgroundProcess,
     search_path: Vec<PathBuf>,
     system_cache: Mutex<HashMap<Executable, (Instant, Option<PathBuf>)>>,
+    #[cfg(windows)]
+    launchers: Mutex<Option<tempfile::TempDir>>,
 }
 
 impl RuntimeEnvironment {
@@ -164,11 +166,45 @@ impl RuntimeEnvironment {
             runner: BackgroundProcess::new(terminator),
             search_path,
             system_cache: Mutex::new(HashMap::new()),
+            #[cfg(windows)]
+            launchers: Mutex::new(None),
         }
     }
 
     pub fn outputs_dir(&self) -> PathBuf {
         self.paths.outputs_dir()
+    }
+
+    // The directory belongs to this runtime. Commands get their targets from
+    // their own environment, so changing settings never retargets another tab.
+    #[cfg(windows)]
+    pub fn launcher_dir(&self, kind: Executable) -> Result<PathBuf, InfraError> {
+        let folder = match kind {
+            Executable::Python => "python",
+            Executable::Scrcpy => "android",
+            _ => return Err(InfraError::Invalid("unsupported runtime launcher".into())),
+        };
+        let mut cache = self.launchers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(root) = cache.as_ref() {
+            return Ok(root.path().join(folder));
+        }
+        let root = tempfile::Builder::new()
+            .prefix("fastcmd-commands-")
+            .tempdir()?;
+        let program = include_bytes!(concat!(env!("OUT_DIR"), "/runtime-launcher.exe"));
+        for (dir, names) in [
+            ("python", &["python3.exe", "pip.exe", "pip3.exe"][..]),
+            ("android", &["scrcpy.exe"][..]),
+        ] {
+            let path = root.path().join(dir);
+            fs::create_dir(&path)?;
+            for name in names {
+                fs::write(path.join(name), program)?;
+            }
+        }
+        let path = root.path().join(folder);
+        *cache = Some(root);
+        Ok(path)
     }
 
     pub(crate) fn background_process(&self) -> &BackgroundProcess {
