@@ -1,6 +1,6 @@
 # FastCmd v2 — Rust and Qt 6 Architecture
 
-> **Version** `2.0.0-alpha.6` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
+> **Version** `2.0.0-alpha.7` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
 >
 > **Target Platform**: Windows 10/11 x64 only
 
@@ -77,6 +77,8 @@ fastcmd-app (Use Cases, Coordinators, Feature Services)
 - **Platform**: `PlatformIntegration` trait unifying `WindowChromeAdapter`, `DesktopBackdropAdapter`, `ForegroundMonitor` (`SetWinEventHook` on Windows), `ProcessTerminator` (process tree kill), `WindowPlacement` (edge drawer / decade pack / ZIO dock / card flight geometry).
 - **Storage**: `AtomicJsonFile` (temp write + sync + atomic rename + timestamped corrupt backup), `legacy_migration` (first-run non-destructive copy from legacy `PopTools` data directory), `JsonConfigRepository` (file stat mtime/size cache), `JsonToolRepository` (corrupt file quarantine), `ParameterStateStore` (atomic working-value storage and corrupt JSON recovery), `ToolRegistry`, `custom_tool_transfer` (`fastcmd.custom-script` v1 + legacy `poptools.custom-script` import compatibility).
 - **Runtime & Plugins**: `ArchiveInstaller` (SHA-256/512 + zip-slip safe extraction), `PluginService` (cross-process lockfile + seed/migrate/recover/install/uninstall), `RuntimeEnvironment` (managed vs custom probe validation), `PythonEnvironment`, `PythonDoctor`, `BackgroundProcess`.
+- **Windows command lookup** — Cargo builds [a standalone console launcher](../tools/runtime-launcher.rs) and embeds it in the backend. Each `RuntimeEnvironment` owns temporary launcher directories. Only child processes receive them on PATH. When two Android bundles conflict, the launcher runs the configured scrcpy alongside the selected ADB. Python launchers supply missing commands in older installations and follow project activation in terminals. They pass through the original argument list, standard streams and exit code. No separate installation step is required.
+- **Python upgrades** — Offline seeds preserve managed installations with local modules. Online upgrades check the new environment for missing top-level modules before publishing it. Dependency installation inherits pip's hash and binary policies.
 - **Terminal**: `PortablePtySession` (`portable-pty` wrapping Windows ConPTY) + `ManagedPowerShell`.
 - **Android**: `AdbDeviceService` & `ScrcpyController` accepting explicit `RuntimeEnvironment`.
 - **Media (Video Preview)**: `VideoEngine` wrapping `ffprobe`/`ffmpeg` for metadata probing, progressive scrub proxy generation, filmstrip thumbnails, frame extraction cache with byte budget. FFmpeg is a managed plugin: Bundled supplies a complete offline seed, while Clean and Portable install it on demand. An injected `MediaRuntimeResolver` resolves a complete executable pair from the active plugin installation. Rust probing, media RPCs, and Qt decoders share these absolute paths through `get_media_runtime`. Missing components fail the video operation with installation guidance without blocking application startup. Plugin installation, seed activation and removal use the same verified archives, transactional storage, cross-process mutation locks and resource guards as other managed plugins.

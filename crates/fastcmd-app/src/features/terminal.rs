@@ -396,7 +396,7 @@ impl TerminalSessionManager {
         }
     }
 
-    fn terminal_env(&self, config: &AppConfigSchema) -> Vec<(String, String)> {
+    fn terminal_env(&self, config: &AppConfigSchema) -> AppResult<Vec<(String, String)>> {
         let mut env_vars = vec![
             ("TERM".into(), "xterm-256color".into()),
             ("COLORTERM".into(), "truecolor".into()),
@@ -404,14 +404,16 @@ impl TerminalSessionManager {
             ("PYTHONIOENCODING".into(), "utf-8".into()),
             ("PYTHONUNBUFFERED".into(), "1".into()),
         ];
-        env_vars.extend(runtime_env_vars::python_env(&self.runtime, config));
+        let adb = self.runtime.resolve(Executable::Adb, config).ok();
+        env_vars.extend(runtime_env_vars::terminal_runtime_env(
+            &self.runtime,
+            config,
+            adb.as_deref(),
+        )?);
         env_vars.extend(runtime_env_vars::aliases(
             "OUTPUT_DIR",
             &self.runtime.outputs_dir().to_string_lossy(),
         ));
-        if let Ok(adb) = self.runtime.resolve(Executable::Adb, config) {
-            env_vars.extend(runtime_env_vars::aliases("ADB", &adb.to_string_lossy()));
-        }
         for name in [
             "PS_COLOR_DEFAULT",
             "PS_COLOR_COMMAND",
@@ -430,7 +432,7 @@ impl TerminalSessionManager {
                 env_vars.extend(runtime_env_vars::aliases(name, &value));
             }
         }
-        env_vars
+        Ok(env_vars)
     }
 
     pub fn create_group(&self, title: String, color: String) -> AppResult<String> {
@@ -597,10 +599,13 @@ impl TerminalSessionManager {
     pub fn restart_tab(self: &Arc<Self>, tab_id: &str) -> AppResult<()> {
         let handle =
             tokio::runtime::Handle::try_current().map_err(|e| AppError::Invalid(e.to_string()))?;
-        self.occupation
-            .upgrade()
-            .ok_or(AppError::Closed)?
-            .admit(&[PluginKind::Powershell], || {
+        self.occupation.upgrade().ok_or(AppError::Closed)?.admit(
+            &[
+                PluginKind::Powershell,
+                PluginKind::Python,
+                PluginKind::Android,
+            ],
+            || {
                 let (spec, cols, rows) = {
                     let mut s = self.state.lock();
                     if s.closed {
@@ -612,7 +617,7 @@ impl TerminalSessionManager {
                 let config = self.config.load()?;
                 let program = self.resolve_shell(&config)?;
                 let args = shell_launch_args(&program);
-                let env_vars = self.terminal_env(&config);
+                let env_vars = self.terminal_env(&config)?;
                 let cwd = resolve_working_directory(&spec.directory);
                 let (session, mut output, mut exit) = PortablePtySession::spawn(
                     &program.to_string_lossy(),
@@ -708,7 +713,8 @@ impl TerminalSessionManager {
                 };
                 drop(old_live);
                 Ok(())
-            })
+            },
+        )
     }
 
     fn session(&self, id: &str) -> AppResult<Arc<PortablePtySession>> {
@@ -793,6 +799,167 @@ mod tests {
             rx,
             _occupation: occupation,
         })
+    }
+
+    #[cfg(windows)]
+    async fn powershell_probe(
+        vars: &[(String, String)],
+        script: &str,
+        expected: &[&str],
+    ) -> Result<(), Box<dyn Error>> {
+        assert!(!POWERSHELL_BOOTSTRAP.contains('\n'));
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; {POWERSHELL_BOOTSTRAP}; {script}; 'PROBE_DONE'"
+        );
+        let args = ["-NoProfile".into(), "-Command".into(), script];
+        let (session, mut output, _) =
+            PortablePtySession::spawn("powershell.exe", &args, None, vars, 160, 30)?;
+        let mut text = String::new();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(chunk) = output.recv().await {
+                text.push_str(&String::from_utf8_lossy(&chunk));
+                if text.contains("PROBE_DONE") {
+                    break;
+                }
+            }
+        })
+        .await?;
+        session.close()?;
+        for token in expected.iter().copied().chain(["PROBE_DONE"]) {
+            assert!(text.contains(token), "missing {token} in {text:?}");
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn terminal_env_reaches_powershell_and_legacy_python_fallbacks(
+    ) -> Result<(), Box<dyn Error>> {
+        let temp = tempdir()?;
+        let root = temp.path();
+        let manager = test_manager(root)?.manager;
+        let mut config = runtime_env_vars::tests::fixture(root)?;
+        let python = root.join("legacy runtime/python.cmd");
+        fs::create_dir_all(root.join("legacy runtime"))?;
+        fs::write(
+            &python,
+            concat!(
+                "@echo off\r\n",
+                "if \"%~1\"==\"fail\" exit /b 12\r\n",
+                "if \"%~1\"==\"pipe\" set /p data=\r\n",
+                "if defined data echo READ:%data%\r\n",
+                "echo LEGACY:%~1 %~2 %~3\r\n",
+            ),
+        )?;
+        fs::create_dir(root.join("other"))?;
+        fs::write(root.join("other/python.cmd"), "@echo SWITCHED:%~1\r\n")?;
+        fs::create_dir(root.join("foreign"))?;
+        for name in ["pip.cmd", "pip3.cmd"] {
+            fs::write(root.join("foreign").join(name), "@echo WRONG_PIP\r\n")?;
+        }
+        fs::write(root.join("legacy runtime/python3.cmd"), "@echo STALE\r\n")?;
+        let cmd = PathBuf::from(env::var("SystemRoot")?).join("System32/cmd.exe");
+        for dir in [".venv/Scripts", "conda"] {
+            fs::create_dir_all(root.join(dir))?;
+            fs::copy(&cmd, root.join(dir).join("python.exe"))?;
+        }
+        fs::write(root.join("adb/fcprobe.cmd"), "@echo DIRECT_OK\r\n")?;
+        config.python.custom_executable = Some(python.to_string_lossy().into_owned());
+        let mut vars = manager.terminal_env(&config)?;
+        vars.push(("VIRTUAL_ENV".into(), String::new()));
+        vars.push(("CONDA_PREFIX".into(), String::new()));
+        let get = |name: &str| {
+            vars.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            fs::canonicalize(get("ADB"))?,
+            fs::canonicalize(root.join("adb/adb.exe"))?
+        );
+        assert_eq!(
+            fs::canonicalize(get("FASTCMD_PYTHON"))?,
+            fs::canonicalize(&python)?
+        );
+        let script = format!(
+            r#"fcprobe;
+            $root = Split-Path (Split-Path $env:FASTCMD_PYTHON);
+            $env:Path = "$env:Path;$root\foreign";
+            $initialPath = $env:Path;
+            python3 hello; 'PIPE_DATA' | python3 pipe; pip one; pip3 two;
+            python3 fail;
+            if (!$? -and $LASTEXITCODE -eq 12) {{ 'PYTHON_FAILURE_OK' }};
+            $env:VIRTUAL_ENV = "$root\.venv";
+            $env:Path = "$env:VIRTUAL_ENV\Scripts;$initialPath";
+            if ((python3 /d /c echo active) -eq 'active') {{ 'VENV_OK' }};
+            $env:VIRTUAL_ENV = $null;
+            $env:Path = $initialPath;
+            $env:CONDA_PREFIX = "$root\conda";
+            if ((python3 /d /c echo active) -eq 'active') {{ 'CONDA_OK' }};
+            $env:CONDA_PREFIX = $null;
+            $env:Path = "$root\other;$initialPath"; python3 changed;
+            function global:python3 {{ 'PROFILE_PYTHON3' }};
+            function global:pip {{ 'PROFILE_OK' }};
+            {POWERSHELL_BOOTSTRAP};
+            python3;
+            if ((Get-Command prompt).Definition.Contains('FastCmdLastDir')) {{ pip }}"#
+        );
+        powershell_probe(
+            &vars,
+            &script,
+            &[
+                "DIRECT_OK",
+                "LEGACY:hello",
+                "READ:PIPE_DATA",
+                "PYTHON_FAILURE_OK",
+                "VENV_OK",
+                "CONDA_OK",
+                "SWITCHED:changed",
+                "PROFILE_PYTHON3",
+                "PROFILE_OK",
+                "LEGACY:-m pip one",
+                "LEGACY:-m pip two",
+            ],
+        )
+        .await
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn terminal_routes_overlapping_android_tools() -> Result<(), Box<dyn Error>> {
+        let temp = tempdir()?;
+        let root = temp.path();
+        let manager = test_manager(root)?.manager;
+        let config = runtime_env_vars::tests::fixture(root)?;
+        let system = PathBuf::from(env::var("SystemRoot")?).join("System32");
+        fs::copy(system.join("cmd.exe"), root.join("adb/adb.exe"))?;
+        fs::copy(system.join("cmd.exe"), root.join("mirror/scrcpy.exe"))?;
+        fs::write(root.join("adb/scrcpy.exe"), "wrong scrcpy")?;
+        fs::write(root.join("mirror/adb.exe"), "wrong adb")?;
+        let vars = manager.terminal_env(&config)?;
+        let script = format!(
+            r#"adb /d /c echo ADB_OK;
+            scrcpy /d /c echo SCRCPY_OK;
+            'SCRCPY_STDIN_OK' | scrcpy /d /v:on /c 'set /p value= & echo !value!';
+            scrcpy /d /c exit 7;
+            if (!$? -and $LASTEXITCODE -eq 7) {{ 'SCRCPY_FAILURE_OK' }};
+            function global:scrcpy {{ 'PROFILE_SCRCPY' }};
+            {POWERSHELL_BOOTSTRAP};
+            scrcpy"#
+        );
+        powershell_probe(
+            &vars,
+            &script,
+            &[
+                "ADB_OK",
+                "SCRCPY_OK",
+                "SCRCPY_STDIN_OK",
+                "SCRCPY_FAILURE_OK",
+                "PROFILE_SCRCPY",
+            ],
+        )
+        .await
     }
 
     #[test]

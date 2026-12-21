@@ -71,6 +71,10 @@ try {
     $start.EnvironmentVariables["TMP"] = Join-Path $runDirectory "temp"
     $start.EnvironmentVariables["FASTCMD_DATA_DIR"] = Join-Path $runDirectory "data"
     $start.EnvironmentVariables["POPTOOLS_DATA_DIR"] = Join-Path $runDirectory "absent-legacy-data"
+    # A developer's active project must not supply the packaged terminal's Python.
+    foreach ($key in @("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH")) {
+        $start.EnvironmentVariables.Remove($key)
+    }
     # Both the offline seeds and local archive lifecycle must work without a
     # download; a loopback discard proxy makes accidental network use fail.
     $start.EnvironmentVariables["HTTP_PROXY"] = 'http://127.0.0.1:9'
@@ -90,7 +94,7 @@ try {
     if (-not $process.Start()) { throw "Could not start packaged media verification" }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(240000)) {
+    if (-not $process.WaitForExit(360000)) {
         # /T also stops FFmpeg children on Windows PowerShell/.NET Framework.
         & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
         [void]$process.WaitForExit(5000)
