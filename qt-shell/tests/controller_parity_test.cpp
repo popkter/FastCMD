@@ -25,6 +25,7 @@
 #include <QQuickImageProvider>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
@@ -1021,6 +1022,79 @@ void videoMissingPlugin() {
     controller.shutdown();
     plugins.shutdown();
 }
+void verifyBundledCommands(Workspace &w) {
+    const auto saved = w.call("get_config").toObject();
+    QString output;
+    QString tab;
+    QStringList tools;
+    DeveloperConsoleController console(&w.bridge, w.directory.path());
+    const auto cleanup = qScopeGuard([&] {
+        console.shutdown();
+        // Keep cleaning up even if one RPC fails during exception unwinding.
+        const auto restore = w.bridge.invoke("save_config", {{"config", saved}});
+        if (!restore.ok) qWarning() << restore.errorMessage;
+        for (const auto &id : tools) {
+            const auto removed = w.bridge.invoke("delete_custom_tool", {{"tool_id", id}});
+            if (!removed.ok) qWarning() << removed.errorMessage;
+        }
+    });
+    auto config = saved;
+    config["android"] = w.startupConfig["android"];
+    w.call("save_config", {{"config", config}});
+    // Do not enumerate devices or start an ADB server.
+    const auto pythonRoot = QFileInfo(w.directory.filePath("plugins/python")).canonicalFilePath();
+    CHECK(!pythonRoot.isEmpty());
+    const auto managedPython = "(?i)" + QRegularExpression::escape(QDir::toNativeSeparators(pythonRoot + '/'))
+        + R"([^\r\n]*\\env\\Scripts\\python\.exe)";
+    const QList<QPair<QString, QString>> probes{
+        {"python --version", "Python 3[.]"}, {"python3 --version", "Python 3[.]"},
+        {R"cmd(python -c "import sys; print(sys.executable)")cmd", managedPython},
+        {"pip --version", "pip [0-9]"},
+        {"adb version", "Android Debug Bridge version "}, {"scrcpy --version", "scrcpy [0-9]"}
+    };
+    for (const auto &kind : {"batch", "powershell", "process"}) {
+        for (const auto &[command, expected] : probes) {
+            const QJsonObject executor{{"kind", kind}, {"command", command}};
+            const QJsonObject tool{{"id", "draft"}, {"section", "custom"},
+                {"title", QString("%1 %2").arg(kind, command)}, {"executor", executor}};
+            const auto id = w.call("create_custom_tool", {{"tool", tool}}).toObject()["id"].toString();
+            tools.append(id);
+            int code = -1;
+            QObject listener;
+            QObject::connect(&w.bridge, &RustBridge::appEventReceived, &listener,
+                [&](const QString &type, const QJsonValue &payload) {
+                    const auto state = payload.toObject();
+                    if (type == "execution_state_changed" && state["tool_id"] == id && !state["running"].toBool())
+                        code = state["exit_code"].toInt(-2);
+                });
+            CHECK(w.call("run_tool", {{"tool_id", id}, {"values", QJsonObject{}}}).toObject()["decision"] == "start");
+            WAIT(code != -1);
+            output.clear();
+            for (const auto &line : w.call("get_console_snapshot", {{"tool_id", id}}).toArray())
+                output += line.toObject()["text"].toString() + '\n';
+            CHECK_INFO(code == 0 && output.contains(QRegularExpression(expected)), kind + QString(" ") + command + "\n" + output);
+        }
+    }
+
+    console.ensureStarted();
+    WAIT(console.running());
+    tab = console.activeTerminalTabId();
+    QObject::connect(&console, &DeveloperConsoleController::terminalData, &console,
+        [&](const QString &id, const QString &text) { if (id == tab) output += text; });
+    console.resizeTerminal(180, 40);
+    console.terminalReady();
+    CHECK(console.writeInputToTab(tab, "'FC_' + 'READY'\r"));
+    CHECK_INFO(waitFor([&] { return output.contains("FC_READY"); }, 30000), output);
+    for (const auto &[command, expected] : probes) {
+        output.clear();
+        // Split the marker so the echoed input cannot satisfy the assertion.
+        const auto input = command + "; if ($? -and $LASTEXITCODE -eq 0) { 'FC_' + 'SUCCESS' }\r";
+        CHECK(console.writeInputToTab(tab, input));
+        CHECK_INFO(waitFor([&] { return output.contains("FC_SUCCESS"); }, 20000), output);
+        CHECK_INFO(output.contains(QRegularExpression(expected)), output);
+    }
+}
+
 void verifyVideo(const QString &resources, bool packaged, const QString &archive, const QString &seedRoot = {}) {
     const bool bundled = !seedRoot.isEmpty();
     Workspace w(resources, !packaged, seedRoot);
@@ -1037,10 +1111,16 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
             const auto managedRoot = QFileInfo(w.directory.filePath(QString("plugins/%1").arg(kind))).canonicalFilePath();
             const auto executable = QFileInfo(plugin.value("resolved_path").toString()).canonicalFilePath();
             CHECK_INFO(!managedRoot.isEmpty() && executable.startsWith(managedRoot + '/'), executable);
+            if (QString::fromLatin1(kind) == QStringLiteral("python")) {
+                CHECK_INFO(executable.endsWith("/env/Scripts/python.exe", Qt::CaseInsensitive), executable);
+                CHECK(QFileInfo(QFileInfo(executable).dir().filePath("pip.exe")).isFile());
+                CHECK(QFileInfo(QFileInfo(executable).dir().filePath("python3.cmd")).isFile());
+            }
             if (QString::fromLatin1(kind) != QStringLiteral("ffmpeg"))
                 CHECK(w.startupConfig.value(kind).toObject().value("provider").toString() == "managed");
             CHECK(!QFileInfo(w.directory.filePath(QString("plugins/%1/seed").arg(kind))).exists());
         }
+        verifyBundledCommands(w);
     }
     if (packaged) {
         CHECK(!QFileInfo(QDir(resources).filePath("ffmpeg")).exists());

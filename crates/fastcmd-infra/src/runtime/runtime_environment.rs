@@ -1,8 +1,9 @@
 use std::{
+    collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fastcmd_domain::{AppConfigSchema, AppPaths, PluginKind, RuntimeSourceKind};
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::InfraError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Executable {
     Python,
@@ -138,6 +139,7 @@ pub struct RuntimeEnvironment {
     plugins: PluginService,
     runner: BackgroundProcess,
     search_path: Vec<PathBuf>,
+    system_cache: Mutex<HashMap<Executable, (Instant, Option<PathBuf>)>>,
 }
 
 impl RuntimeEnvironment {
@@ -161,6 +163,7 @@ impl RuntimeEnvironment {
             paths,
             runner: BackgroundProcess::new(terminator),
             search_path,
+            system_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -260,6 +263,27 @@ impl RuntimeEnvironment {
     }
 
     fn resolve_system(&self, kind: Executable) -> Option<PathBuf> {
+        let mut cache = self.system_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((time, path)) = cache.get(&kind) {
+            if time.elapsed() < Duration::from_secs(3)
+                && path.as_deref().map_or(true, is_usable_executable)
+            {
+                return path.clone();
+            }
+        }
+        let path = self.scan_system(kind);
+        cache.insert(kind, (Instant::now(), path.clone()));
+        path
+    }
+
+    pub fn clear_cache(&self) {
+        self.system_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn scan_system(&self, kind: Executable) -> Option<PathBuf> {
         let mut dirs = self.bundled_dirs(kind);
         dirs.extend(self.search_path.iter().cloned());
         dirs.extend(standard_install_dirs(kind, &self.paths));
@@ -579,6 +603,30 @@ mod tests {
     use super::*;
 
     #[cfg(windows)]
+    #[test]
+    fn system_cache_rechecks_deleted_executables() -> Result<(), InfraError> {
+        let temp = tempfile::tempdir()?;
+        let mut runtime = RuntimeEnvironment::new(
+            AppPaths::new(temp.path()),
+            fastcmd_platform::create_platform_integration().process_terminator(),
+        );
+        let first = temp.path().join("first");
+        fs::create_dir(&first)?;
+        runtime.search_path = vec![first.clone(), temp.path().to_owned()];
+        let preferred = first.join(native_name("pwsh"));
+        let fallback = temp.path().join(native_name("pwsh"));
+        fs::write(&fallback, "fixture")?;
+        let resolve = || runtime.resolve_system(Executable::Powershell);
+        assert_eq!(resolve(), Some(fallback.clone()));
+        fs::write(&preferred, "fixture")?;
+        assert_eq!(resolve(), Some(fallback.clone()));
+        runtime.clear_cache();
+        assert_eq!(resolve(), Some(preferred.clone()));
+        fs::remove_file(preferred)?;
+        assert_eq!(resolve(), Some(fallback));
+        Ok(())
+    }
+
     #[test]
     fn resolves_valid_shim_target() -> Result<(), InfraError> {
         let temp = tempfile::tempdir()?;

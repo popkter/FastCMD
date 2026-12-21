@@ -40,6 +40,31 @@ const POWERSHELL_BOOTSTRAP: &str = concat!(
     "Set-PSReadLineOption -Colors @{ ListPredictionSelected = \"$([char]27)[48;2;48;68;95m\" } -ErrorAction Stop -WarningAction SilentlyContinue ",
     "} ",
     "} catch {}; ",
+    "try { ",
+    "if ($env:FASTCMD_PYTHON -and (Test-Path -LiteralPath $env:FASTCMD_PYTHON -PathType Leaf)) { ",
+    "$__fc_dir = Split-Path -Parent $env:FASTCMD_PYTHON; ",
+    r"if (!(Test-Path Function:\FastCmdResolveApplication)) { ",
+    "function global:FastCmdResolveApplication($name) { ",
+    r#"if ($env:VIRTUAL_ENV -and (Test-Path -LiteralPath "$env:VIRTUAL_ENV\Scripts\$name.exe" -PathType Leaf)) { return "$env:VIRTUAL_ENV\Scripts\$name.exe" }; "#,
+    r#"if ($env:CONDA_PREFIX) { $path = if ($name -eq 'pip') { "$env:CONDA_PREFIX\Scripts\pip.exe" } else { "$env:CONDA_PREFIX\python.exe" }; "#,
+    "if (Test-Path -LiteralPath $path -PathType Leaf) { return $path } }; ",
+    "$app = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | ",
+    r"Where-Object { !($_.Source -like '*\Microsoft\WindowsApps\*' -and (Get-Item -LiteralPath $_.Source -ErrorAction SilentlyContinue).Length -eq 0) } | ",
+    "Select-Object -First 1 -ExpandProperty Source; ",
+    "if ($app) { return $app }; if ($name -eq 'python') { return $env:FASTCMD_PYTHON } ",
+    "} }; ",
+    r"if (!(Test-Path Function:\python3) -and ",
+    r#"!(Test-Path -LiteralPath "$__fc_dir\python3.exe" -PathType Leaf) -and !(Test-Path -LiteralPath "$__fc_dir\python3.cmd" -PathType Leaf)) { "#,
+    "function global:python3 { $__fc_py = FastCmdResolveApplication python; ",
+    "if ($MyInvocation.ExpectingInput) { $input | & $__fc_py @args } else { & $__fc_py @args } } }; ",
+    r#"if (!(Test-Path -LiteralPath "$__fc_dir\pip.exe" -PathType Leaf) -and !(Test-Path -LiteralPath "$__fc_dir\Scripts\pip.exe" -PathType Leaf)) { "#,
+    r"if (!(Test-Path Function:\pip)) { function global:pip { ",
+    "$__fc_py = FastCmdResolveApplication pip; ",
+    "if (!$__fc_py) { $__fc_py = FastCmdResolveApplication python; $args = @('-m','pip') + $args }; ",
+    "if ($MyInvocation.ExpectingInput) { $input | & $__fc_py @args } else { & $__fc_py @args } } }; ",
+    r"if (!(Test-Path Function:\pip3)) { function global:pip3 { ",
+    "if ($MyInvocation.ExpectingInput) { $input | pip @args } else { pip @args } } } ",
+    "} } } catch {} finally { Remove-Variable __fc_dir -ErrorAction SilentlyContinue }; ",
     "$global:FastCmdOrigPrompt = ${function:prompt}; ",
     "$global:FastCmdLastDir = $null; ",
     "function global:prompt { ",
@@ -396,7 +421,7 @@ impl TerminalSessionManager {
         }
     }
 
-    fn terminal_env(&self, config: &AppConfigSchema) -> Vec<(String, String)> {
+    fn terminal_env(&self, config: &AppConfigSchema) -> AppResult<Vec<(String, String)>> {
         let mut env_vars = vec![
             ("TERM".into(), "xterm-256color".into()),
             ("COLORTERM".into(), "truecolor".into()),
@@ -404,14 +429,17 @@ impl TerminalSessionManager {
             ("PYTHONIOENCODING".into(), "utf-8".into()),
             ("PYTHONUNBUFFERED".into(), "1".into()),
         ];
-        env_vars.extend(runtime_env_vars::python_env(&self.runtime, config));
+        let adb = self.runtime.resolve(Executable::Adb, config).ok();
+        env_vars.extend(runtime_env_vars::runtime_env(
+            &self.runtime,
+            config,
+            adb.as_deref(),
+            None,
+        )?);
         env_vars.extend(runtime_env_vars::aliases(
             "OUTPUT_DIR",
             &self.runtime.outputs_dir().to_string_lossy(),
         ));
-        if let Ok(adb) = self.runtime.resolve(Executable::Adb, config) {
-            env_vars.extend(runtime_env_vars::aliases("ADB", &adb.to_string_lossy()));
-        }
         for name in [
             "PS_COLOR_DEFAULT",
             "PS_COLOR_COMMAND",
@@ -430,7 +458,7 @@ impl TerminalSessionManager {
                 env_vars.extend(runtime_env_vars::aliases(name, &value));
             }
         }
-        env_vars
+        Ok(env_vars)
     }
 
     pub fn create_group(&self, title: String, color: String) -> AppResult<String> {
@@ -597,10 +625,13 @@ impl TerminalSessionManager {
     pub fn restart_tab(self: &Arc<Self>, tab_id: &str) -> AppResult<()> {
         let handle =
             tokio::runtime::Handle::try_current().map_err(|e| AppError::Invalid(e.to_string()))?;
-        self.occupation
-            .upgrade()
-            .ok_or(AppError::Closed)?
-            .admit(&[PluginKind::Powershell], || {
+        self.occupation.upgrade().ok_or(AppError::Closed)?.admit(
+            &[
+                PluginKind::Powershell,
+                PluginKind::Python,
+                PluginKind::Android,
+            ],
+            || {
                 let (spec, cols, rows) = {
                     let mut s = self.state.lock();
                     if s.closed {
@@ -612,7 +643,7 @@ impl TerminalSessionManager {
                 let config = self.config.load()?;
                 let program = self.resolve_shell(&config)?;
                 let args = shell_launch_args(&program);
-                let env_vars = self.terminal_env(&config);
+                let env_vars = self.terminal_env(&config)?;
                 let cwd = resolve_working_directory(&spec.directory);
                 let (session, mut output, mut exit) = PortablePtySession::spawn(
                     &program.to_string_lossy(),
@@ -708,7 +739,8 @@ impl TerminalSessionManager {
                 };
                 drop(old_live);
                 Ok(())
-            })
+            },
+        )
     }
 
     fn session(&self, id: &str) -> AppResult<Arc<PortablePtySession>> {
@@ -793,6 +825,80 @@ mod tests {
             rx,
             _occupation: occupation,
         })
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn terminal_env_reaches_powershell_and_legacy_python_fallbacks(
+    ) -> Result<(), Box<dyn Error>> {
+        let temp = tempdir()?;
+        let root = temp.path();
+        let manager = test_manager(root)?.manager;
+        let mut config = runtime_env_vars::tests::fixture(root)?;
+        let python = root.join("legacy runtime/python.cmd");
+        fs::create_dir_all(root.join("legacy runtime"))?;
+        fs::write(
+            &python,
+            "@echo off\r\nif \"%1\"==\"pipe\" set /p data=\r\nif defined data echo READ:%data%\r\necho LEGACY:%*\r\n",
+        )?;
+        fs::write(root.join("mirror/python.cmd"), "@echo SWITCHED:%*\r\n")?;
+        fs::write(root.join("mirror/python3.cmd"), "@echo SHIM_OK\r\n")?;
+        assert!(!POWERSHELL_BOOTSTRAP.contains('\n'));
+        fs::write(root.join("adb/fcprobe.cmd"), "@echo DIRECT_OK\r\n")?;
+        config.python.custom_executable = Some(python.to_string_lossy().into_owned());
+        let mut vars = manager.terminal_env(&config)?;
+        vars.push(("VIRTUAL_ENV".into(), String::new()));
+        vars.push(("CONDA_PREFIX".into(), String::new()));
+        let get = |name: &str| {
+            vars.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or_default()
+        };
+        assert_eq!(Path::new(get("ADB")), root.join("adb/adb.exe"));
+        assert_eq!(Path::new(get("FASTCMD_PYTHON")), python);
+        assert_eq!(env::split_paths(get("PATH")).next(), Some(root.join("adb")));
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'; {POWERSHELL_BOOTSTRAP};
+            if (($env:Path -split ';')[0] -eq (Split-Path $env:ADB)) {{ fcprobe }};
+            $legacy = Split-Path $env:FASTCMD_PYTHON;
+            $other = Split-Path $env:FASTCMD_SCRCPY;
+            $env:Path = "$legacy;$env:SystemRoot\System32";
+            python3 hello; 'PIPE_DATA' | python3 pipe; pip one; pip3 two;
+            $env:Path = "$other;$env:Path"; python3 changed;
+            Remove-Item Function:\python3; $env:FASTCMD_PYTHON = "$other\python.cmd";
+            function global:pip {{ 'PROFILE_OK' }};
+            {POWERSHELL_BOOTSTRAP};
+            if (!(Test-Path Function:\python3)) {{ python3 }};
+            if ((Get-Command prompt).Definition.Contains('FastCmdLastDir')) {{ pip }}"#
+        );
+        let args = ["-NoProfile".into(), "-Command".into(), script];
+        let (session, mut output, _) =
+            PortablePtySession::spawn("powershell.exe", &args, None, &vars, 160, 30)?;
+        let mut text = String::new();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(chunk) = output.recv().await {
+                text.push_str(&String::from_utf8_lossy(&chunk));
+                if text.contains("PROFILE_OK") {
+                    break;
+                }
+            }
+        })
+        .await?;
+        session.close()?;
+        for token in [
+            "DIRECT_OK",
+            "LEGACY:hello",
+            "READ:PIPE_DATA",
+            "SWITCHED:changed",
+            "SHIM_OK",
+            "PROFILE_OK",
+            "LEGACY:-m pip one",
+            "LEGACY:-m pip two",
+        ] {
+            assert!(text.contains(token), "{text:?}");
+        }
+        Ok(())
     }
 
     #[test]

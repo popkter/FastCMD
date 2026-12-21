@@ -1,7 +1,9 @@
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -387,6 +389,28 @@ impl PluginService {
     /// Consume an installer-staged seed (seed/package.json and seed/runtime). A failed
     /// preparation leaves the seed available for the next startup.
     pub fn seed(&self, kind: PluginKind) -> Result<bool, InfraError> {
+        self.seed_with_probe(kind, |python| {
+            let mut populated = false;
+            super::python_doctor::run_lines(
+                clean_python_command(python).args([
+                    "-m",
+                    "pip",
+                    "freeze",
+                    "--disable-pip-version-check",
+                ]),
+                &AtomicBool::new(false),
+                Some(Duration::from_secs(30)),
+                |line| populated |= !line.trim().is_empty(),
+            )?;
+            Ok(populated)
+        })
+    }
+
+    fn seed_with_probe(
+        &self,
+        kind: PluginKind,
+        has_dependencies: impl FnOnce(&Path) -> Result<bool, InfraError>,
+    ) -> Result<bool, InfraError> {
         #[derive(Deserialize)]
         struct Seed {
             #[serde(flatten)]
@@ -407,12 +431,30 @@ impl PluginService {
         }
         let seed_data: Seed = serde_json::from_reader(File::open(seed.join("package.json"))?)?;
         let installed = previous.as_ref().and_then(|r| r.package.as_ref());
+        let nuget = is_nuget_python_package(kind, &seed_data.package);
+        let old_python = previous
+            .as_ref()
+            .and_then(|r| r.directory.as_deref())
+            .filter(|_| nuget)
+            .and_then(|dir| python_environment_executable(&plugin.root.join(dir).join("env")).ok());
         let same_version = installed.is_some_and(|p| p.version == seed_data.package.version)
-            && self.executable(kind).is_ok();
+            && self.executable(kind).is_ok()
+            && (!nuget || old_python.is_some());
         let replace = previous.is_none() || (seed_data.replace_managed && !same_version);
         if replace {
+            if let Some(python) = old_python {
+                if has_dependencies(&python)? {
+                    tracing::info!("Keeping managed Python with third-party dependencies, skipping offline seed replacement");
+                    fs::remove_dir_all(seed)?;
+                    return Ok(false);
+                }
+            }
             plugin.publish(&seed_data.package, |runtime| {
-                copy_runtime(&seed.join("runtime"), runtime)
+                copy_runtime(&seed.join("runtime"), runtime)?;
+                if nuget {
+                    plugin.prepare_python_environment(runtime, &AtomicBool::new(false), None)?;
+                }
+                Ok(())
             })?;
         }
         fs::remove_dir_all(seed)?;
@@ -559,13 +601,11 @@ impl LockedPlugin {
                 fs::remove_dir_all(unpacked)?;
             }
             check_cancel(cancel)?;
-            if cfg!(windows)
-                && self.kind == PluginKind::Python
-                && package
-                    .url
-                    .starts_with("https://api.nuget.org/v3-flatcontainer/python/")
-            {
-                self.prepare_python_environment(runtime, cancel)?;
+            if is_nuget_python_package(self.kind, package) {
+                let previous = read_record(&self.root)?
+                    .and_then(|r| r.directory)
+                    .map(|d| self.root.join(d).join("env"));
+                self.prepare_python_environment(runtime, cancel, previous.as_deref())?;
             }
             check_cancel(cancel)
         })
@@ -578,18 +618,20 @@ impl LockedPlugin {
         &self,
         runtime: &Path,
         cancel: &AtomicBool,
+        previous: Option<&Path>,
     ) -> Result<(), InfraError> {
         use super::python_doctor::run_lines;
-        use std::process::Command;
         let environment = runtime.with_file_name("env");
-        let previous = read_record(&self.root)?
-            .and_then(|r| r.directory)
-            .map(|d| self.root.join(d).join("env"));
         let mut dependencies = String::new();
         if let Some(previous) = previous.filter(|p| p.is_dir()) {
-            let old = python_environment_executable(&previous)?;
+            let old = python_environment_executable(previous)?;
             run_lines(
-                Command::new(old).args(["-m", "pip", "freeze", "--disable-pip-version-check"]),
+                clean_python_command(old).args([
+                    "-m",
+                    "pip",
+                    "freeze",
+                    "--disable-pip-version-check",
+                ]),
                 cancel,
                 Some(Duration::from_secs(60)),
                 |line| {
@@ -605,19 +647,23 @@ impl LockedPlugin {
         }
         let base = executable_in(runtime, PluginKind::Python)?;
         run_lines(
-            Command::new(super::runtime_environment::strip_verbatim_prefix(base))
+            clean_python_command(super::runtime_environment::strip_verbatim_prefix(base))
                 .args(["-m", "venv"])
-                .arg(&environment),
+                .arg(super::runtime_environment::strip_verbatim_prefix(
+                    environment.clone(),
+                )),
             cancel,
             Some(Duration::from_secs(120)),
             |_| {},
         )?;
         let python = python_environment_executable(&environment)?;
+        #[cfg(windows)]
+        ensure_python3_command(&environment)?;
         if !dependencies.trim().is_empty() {
             let requirements = runtime.with_file_name("migrated-requirements.txt");
             fs::write(&requirements, dependencies)?;
             run_lines(
-                Command::new(&python)
+                clean_python_command(&python)
                     .args(["-m", "pip", "install", "--no-input", "-r"])
                     .arg(&requirements),
                 cancel,
@@ -627,13 +673,13 @@ impl LockedPlugin {
             fs::remove_file(requirements)?;
         }
         run_lines(
-            Command::new(&python).args(["-m", "pip", "check"]),
+            clean_python_command(&python).args(["-m", "pip", "check"]),
             cancel,
             Some(Duration::from_secs(60)),
             |_| {},
         )?;
         run_lines(
-            Command::new(&python).args(["-c", "import sys, ssl; print(sys.version)"]),
+            clean_python_command(&python).args(["-c", "import sys, ssl; print(sys.version)"]),
             cancel,
             Some(Duration::from_secs(20)),
             |_| {},
@@ -702,6 +748,40 @@ impl LockedPlugin {
         }
         Ok(())
     }
+}
+
+fn is_nuget_python_package(kind: PluginKind, package: &PluginPackage) -> bool {
+    cfg!(windows)
+        && kind == PluginKind::Python
+        && (package
+            .url
+            .starts_with("https://api.nuget.org/v3-flatcontainer/python/")
+            || package
+                .url
+                .starts_with("https://www.nuget.org/api/v2/package/python/"))
+}
+
+fn clean_python_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for key in [
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "PIP_REQUIRE_HASHES",
+        "PIP_NO_BINARY",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+#[cfg(windows)]
+fn ensure_python3_command(environment: &Path) -> io::Result<()> {
+    let shim = environment.join("Scripts/python3.cmd");
+    if !shim.with_extension("exe").try_exists()? && !shim.try_exists()? {
+        fs::write(shim, "@echo off\r\n\"%~dp0python.exe\" %*\r\n")?;
+    }
+    Ok(())
 }
 
 fn python_environment_executable(environment: &Path) -> Result<PathBuf, InfraError> {
@@ -915,6 +995,82 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[cfg(windows)]
+    #[test]
+    fn python_seed_repairs_missing_env_and_preserves_dependencies() -> Result<(), InfraError> {
+        let temp = tempfile::tempdir()?;
+        let service = PluginService::new(AppPaths::new(temp.path()));
+        let kind = PluginKind::Python;
+        let root = service.root(kind);
+        let seed = root.join("seed");
+        let old = root.join("install-old");
+        fs::create_dir_all(old.join("runtime"))?;
+        fs::write(old.join("runtime/python.exe"), "fixture")?;
+        let package = json!({"version":"3.13.14","url":"https://www.nuget.org/api/v2/package/python/3.13.14","digest":"a".repeat(64),"replace_managed":true});
+        fs::create_dir(&seed)?;
+        fs::write(seed.join("package.json"), package.to_string())?;
+        fs::write(
+            root.join("installed.json"),
+            json!({"directory":"install-old","package":package,"removed":false}).to_string(),
+        )?;
+        assert!(service.executable(kind).is_ok());
+        // Missing seed payload makes an attempted repair observable without running Python.
+        assert!(service.seed(kind).is_err());
+        let env = old.join("env");
+        fs::create_dir_all(env.join("Scripts"))?;
+        fs::write(env.join("Scripts/python.exe"), "fixture")?;
+        let mut upgrade = package;
+        upgrade["version"] = json!("3.14.0");
+        fs::write(seed.join("package.json"), upgrade.to_string())?;
+        assert!(!service.seed_with_probe(kind, |python| {
+            assert_eq!(python, env.join("Scripts/python.exe"));
+            Ok(true)
+        })?);
+        assert!(!seed.exists());
+        assert_eq!(service.executable(kind)?, env.join("Scripts/python.exe"));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn python3_command_preserves_existing_launchers() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let env = temp.path();
+        fs::create_dir(env.join("Scripts"))?;
+        let shim = env.join("Scripts/python3.cmd");
+        ensure_python3_command(env)?;
+        assert_eq!(
+            fs::read_to_string(&shim)?,
+            "@echo off\r\n\"%~dp0python.exe\" %*\r\n"
+        );
+        fs::write(&shim, "existing")?;
+        ensure_python3_command(env)?;
+        assert_eq!(fs::read_to_string(shim)?, "existing");
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_nuget_python_packages() {
+        for (url, nuget) in [
+            ("https://www.nuget.org/api/v2/package/python/3.13.14", true),
+            (
+                "https://api.nuget.org/v3-flatcontainer/python/3.13.14/python.3.13.14.nupkg",
+                true,
+            ),
+            ("https://example.com/python/", false),
+        ] {
+            let package: PluginPackage = serde_json::from_value(
+                json!({"version":"3.13.14","url":url,"digest":"a".repeat(64)}),
+            )
+            .unwrap();
+            assert_eq!(
+                is_nuget_python_package(PluginKind::Python, &package),
+                cfg!(windows) && nuget
+            );
+            assert!(!is_nuget_python_package(PluginKind::Android, &package));
+        }
+    }
 
     #[test]
     fn selects_exact_windows_assets() {

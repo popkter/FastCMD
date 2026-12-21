@@ -1,7 +1,7 @@
 use crate::{features::scripts::script_path, runtime_env_vars, AppError, AppResult};
 use fastcmd_domain::{
     render_template_with_parameters, validate_parameter_value, AppConfigSchema, AppPaths,
-    ExecutorKind, ToolDefinition,
+    ExecutorKind, RuntimeSourceKind, ToolDefinition,
 };
 use fastcmd_infra::{
     android::{
@@ -108,6 +108,20 @@ fn render_arg(
     )?))
 }
 
+fn process_pwsh(resolved: PathBuf, provider: RuntimeSourceKind) -> AppResult<PathBuf> {
+    if provider == RuntimeSourceKind::Custom
+        || resolved
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("pwsh") || n.eq_ignore_ascii_case("pwsh.exe"))
+    {
+        Ok(resolved)
+    } else {
+        Err(AppError::Invalid(
+            "未找到 PowerShell 7（pwsh），请在设置中安装 PowerShell 插件或配置本地路径".into(),
+        ))
+    }
+}
+
 pub(super) fn build(
     tool: &ToolDefinition,
     values: &HashMap<String, Value>,
@@ -148,6 +162,7 @@ pub(super) fn build(
     let output = paths.outputs_dir().join(Uuid::new_v4().to_string());
     let source_file = script_path(paths, source.trim_matches('"'));
     let mut projection = None;
+    let mut process_scrcpy = false;
     let mut cmd = match exec.kind {
         ExecutorKind::Internal if source.eq_ignore_ascii_case("scrcpy") => {
             let display = values
@@ -200,14 +215,28 @@ pub(super) fn build(
                 (render(first)?.trim_matches('"').to_owned(), rest)
             };
             let file = script_path(paths, &first);
-            let program = if first.eq_ignore_ascii_case("adb") {
-                runtime.resolve(Executable::Adb, config)?
-            } else if file.is_file() {
-                file
-            } else {
-                PathBuf::from(first)
+            let name = first.to_ascii_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            let program = match name {
+                "adb" => runtime.resolve(Executable::Adb, config)?,
+                "scrcpy" => {
+                    process_scrcpy = true;
+                    runtime.resolve(Executable::Scrcpy, config)?
+                }
+                "python" | "python3" | "pip" | "pip3" => {
+                    runtime.resolve(Executable::Python, config)?
+                }
+                "pwsh" => process_pwsh(
+                    runtime.resolve(Executable::Powershell, config)?,
+                    config.powershell.provider,
+                )?,
+                _ if file.is_file() => file,
+                _ => PathBuf::from(first),
             };
             let mut cmd = Command::new(program);
+            if matches!(name, "pip" | "pip3") {
+                cmd.args(["-m", "pip"]);
+            }
             for arg in rest {
                 if let Some(arg) = render_arg(arg, tool, values)? {
                     cmd.arg(arg);
@@ -316,42 +345,44 @@ pub(super) fn build(
             cmd
         }
     };
-    let adb = runtime.resolve(Executable::Adb, config);
-    let adb = if uses_adb { Some(adb?) } else { adb.ok() };
-    if let Some(adb) = adb {
-        cmd.envs(runtime_env_vars::aliases("ADB", &adb.to_string_lossy()));
-        if let Some(dir) = adb.parent() {
-            let inherited = std::env::var_os("PATH").unwrap_or_default();
-            let path = std::env::join_paths(
-                std::iter::once(dir.to_owned()).chain(std::env::split_paths(&inherited)),
-            )
-            .map_err(|e| AppError::Invalid(e.to_string()))?;
-            cmd.env("PATH", path);
-        }
-        if !device.is_empty() {
-            cmd.env("ANDROID_SERIAL", device);
-        }
-    }
-    fs::create_dir_all(&output)?;
     let cwd = exec
         .cwd
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(render)
         .transpose()?
-        .map(PathBuf::from)
-        .unwrap_or_else(|| output.clone());
-    cmd.current_dir(cwd)
-        .envs(runtime_env_vars::aliases(
-            "OUTPUT_DIR",
-            &output.to_string_lossy(),
-        ))
-        .envs(runtime_env_vars::python_env(runtime, config))
-        .env("PYTHONUTF8", "1")
-        .env("NO_COLOR", "1")
-        .env("TERM", "dumb")
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUNBUFFERED", "1");
+        .map(PathBuf::from);
+    if exec.kind == ExecutorKind::Url {
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+    } else {
+        let adb = runtime.resolve(Executable::Adb, config);
+        let adb = if uses_adb { Some(adb?) } else { adb.ok() };
+        let scrcpy = (projection.is_some() || process_scrcpy)
+            .then(|| std::path::Path::new(cmd.as_std().get_program()));
+        cmd.envs(runtime_env_vars::runtime_env(
+            runtime,
+            config,
+            adb.as_deref(),
+            scrcpy,
+        )?);
+        if adb.is_some() && !device.is_empty() {
+            cmd.env("ANDROID_SERIAL", device);
+        }
+        fs::create_dir_all(&output)?;
+        let cwd = cwd.unwrap_or_else(|| output.clone());
+        cmd.current_dir(cwd)
+            .envs(runtime_env_vars::aliases(
+                "OUTPUT_DIR",
+                &output.to_string_lossy(),
+            ))
+            .env("PYTHONUTF8", "1")
+            .env("NO_COLOR", "1")
+            .env("TERM", "dumb")
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUNBUFFERED", "1");
+    }
     for (k, v) in &exec.env {
         cmd.env(k, render(v)?);
     }
@@ -361,9 +392,94 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fastcmd_domain::RuntimeSourceKind;
     use fastcmd_platform::create_platform_integration;
     use serde_json::json;
+
+    #[test]
+    fn resolves_runtime_commands_and_injects_shell_paths() -> AppResult<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let paths = AppPaths::new(root);
+        paths.ensure()?;
+        let runtime = RuntimeEnvironment::new(
+            paths.clone(),
+            create_platform_integration().process_terminator(),
+        );
+        let mut config = runtime_env_vars::tests::fixture(root)?;
+        config.android.selected_device = "test-device".into();
+        let command = |kind: &str, source: &str| -> AppResult<_> {
+            let tool = ToolDefinition::from_json_value(json!({
+                "id":"draft","section":"custom","title":"test","executor":{"kind":kind,"command":source}
+            }))?;
+            Ok(
+                build(&tool, &HashMap::new(), &runtime, &config, &paths, false)?
+                    .0
+                    .into_std(),
+            )
+        };
+        for (name, file) in [
+            ("adb", "adb/adb.exe"),
+            ("scrcpy", "mirror/scrcpy.exe"),
+            ("python", "py/python.exe"),
+            ("python3", "py/python.exe"),
+            ("pip", "py/python.exe"),
+            ("pip3", "py/python.exe"),
+            ("pwsh", "shell/pwsh.exe"),
+        ] {
+            for program in [name.to_owned(), format!("{name}.exe").to_uppercase()] {
+                let cmd = command("process", &format!("{program} --version"))?;
+                assert_eq!(cmd.get_program(), root.join(file));
+                let args = if name.starts_with("pip") {
+                    vec!["-m", "pip", "--version"]
+                } else {
+                    vec!["--version"]
+                };
+                assert_eq!(cmd.get_args().collect::<Vec<_>>(), args);
+            }
+        }
+        assert!(command("url", "https://example.org")?
+            .get_envs()
+            .next()
+            .is_none());
+        for kind in ["python", "powershell", "batch", "internal", "process"] {
+            if kind == "batch" && !cfg!(windows) {
+                continue;
+            }
+            let cmd = command(kind, "scrcpy")?;
+            let get = |key: &str| {
+                cmd.get_envs()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .and_then(|(_, value)| value)
+                    .unwrap_or_default()
+            };
+            let dirs = if matches!(kind, "internal" | "process") {
+                ["mirror", "adb", "py"]
+            } else {
+                ["adb", "mirror", "py"]
+            };
+            assert_eq!(
+                std::env::split_paths(get("PATH"))
+                    .take(3)
+                    .collect::<Vec<_>>(),
+                dirs.map(|d| root.join(d))
+            );
+            assert_eq!(get("ADB"), root.join("adb/adb.exe"));
+            if matches!(kind, "internal" | "process") {
+                assert_eq!(get("SCRCPY_SERVER_PATH"), root.join("mirror/scrcpy-server"));
+            } else {
+                assert!(get("SCRCPY_SERVER_PATH").is_empty());
+            }
+            assert_eq!(get("ANDROID_SERIAL"), "test-device");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn process_pwsh_rejects_legacy_fallback() {
+        assert!(process_pwsh("powershell.exe".into(), RuntimeSourceKind::Managed).is_err());
+        assert!(process_pwsh("pwsh.exe".into(), RuntimeSourceKind::Managed).is_ok());
+        assert!(process_pwsh("custom.exe".into(), RuntimeSourceKind::Custom).is_ok());
+    }
 
     #[test]
     fn inline_shell_flags_match_v1() -> AppResult<()> {

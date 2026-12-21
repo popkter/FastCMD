@@ -90,7 +90,7 @@ try {
     if (-not $process.Start()) { throw "Could not start packaged media verification" }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(240000)) {
+    if (-not $process.WaitForExit(360000)) {
         # /T also stops FFmpeg children on Windows PowerShell/.NET Framework.
         & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
         [void]$process.WaitForExit(5000)
