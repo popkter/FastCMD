@@ -45,16 +45,18 @@ const POWERSHELL_BOOTSTRAP: &str = concat!(
     "$__fc_dir = Split-Path -Parent $env:FASTCMD_PYTHON; ",
     r"if (!(Test-Path Function:\FastCmdResolveApplication)) { ",
     "function global:FastCmdResolveApplication($name) { ",
-    r#"if ($env:VIRTUAL_ENV -and (Test-Path -LiteralPath "$env:VIRTUAL_ENV\Scripts\$name.exe" -PathType Leaf)) { return "$env:VIRTUAL_ENV\Scripts\$name.exe" }; "#,
-    r#"if ($env:CONDA_PREFIX) { $path = if ($name -eq 'pip') { "$env:CONDA_PREFIX\Scripts\pip.exe" } else { "$env:CONDA_PREFIX\python.exe" }; "#,
-    "if (Test-Path -LiteralPath $path -PathType Leaf) { return $path } }; ",
-    "$app = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | ",
+    r#"$dirs = @(if ($env:VIRTUAL_ENV) { "$env:VIRTUAL_ENV\Scripts" }; "#,
+    r#"if ($env:CONDA_PREFIX) { if ($name -eq 'pip') { "$env:CONDA_PREFIX\Scripts" } else { $env:CONDA_PREFIX } }); "#,
+    "foreach ($dir in $dirs) { ",
+    r#"if ($name -eq 'python' -and (Test-Path -LiteralPath "$dir\python3.exe" -PathType Leaf)) { return "$dir\python3.exe" }; "#,
+    r#"if (Test-Path -LiteralPath "$dir\$name.exe" -PathType Leaf) { return "$dir\$name.exe" } }; "#,
+    "$app = Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue | ",
     r"Where-Object { !($_.Source -like '*\Microsoft\WindowsApps\*' -and (Get-Item -LiteralPath $_.Source -ErrorAction SilentlyContinue).Length -eq 0) } | ",
     "Select-Object -First 1 -ExpandProperty Source; ",
     "if ($app) { return $app }; if ($name -eq 'python') { return $env:FASTCMD_PYTHON } ",
     "} }; ",
-    r"if (!(Test-Path Function:\python3) -and ",
-    r#"!(Test-Path -LiteralPath "$__fc_dir\python3.exe" -PathType Leaf) -and !(Test-Path -LiteralPath "$__fc_dir\python3.cmd" -PathType Leaf)) { "#,
+    // A managed python3.exe on PATH must not bypass a subsequently activated venv.
+    r"if (!(Test-Path Function:\python3)) { ",
     "function global:python3 { $__fc_py = FastCmdResolveApplication python; ",
     "if ($MyInvocation.ExpectingInput) { $input | & $__fc_py @args } else { & $__fc_py @args } } }; ",
     r#"if (!(Test-Path -LiteralPath "$__fc_dir\pip.exe" -PathType Leaf) -and !(Test-Path -LiteralPath "$__fc_dir\Scripts\pip.exe" -PathType Leaf)) { "#,
@@ -65,6 +67,14 @@ const POWERSHELL_BOOTSTRAP: &str = concat!(
     r"if (!(Test-Path Function:\pip3)) { function global:pip3 { ",
     "if ($MyInvocation.ExpectingInput) { $input | pip @args } else { pip @args } } } ",
     "} } } catch {} finally { Remove-Variable __fc_dir -ErrorAction SilentlyContinue }; ",
+    "try { ",
+    r"if (!(Test-Path Function:\scrcpy) -and $env:FASTCMD_SCRCPY -and $env:FASTCMD_ADB -and ",
+    "(Test-Path -LiteralPath $env:FASTCMD_SCRCPY -PathType Leaf) -and (Test-Path -LiteralPath $env:FASTCMD_ADB -PathType Leaf)) { ",
+    "$__fc_adb_dir = Split-Path -Parent $env:FASTCMD_ADB; ",
+    "if ($__fc_adb_dir -ne (Split-Path -Parent $env:FASTCMD_SCRCPY) -and ",
+    r#"((Test-Path -LiteralPath "$__fc_adb_dir\scrcpy.exe" -PathType Leaf) -or (Test-Path -LiteralPath "$__fc_adb_dir\scrcpy" -PathType Leaf))) { "#,
+    "function global:scrcpy { if ($MyInvocation.ExpectingInput) { $input | & $env:FASTCMD_SCRCPY @args } else { & $env:FASTCMD_SCRCPY @args } } ",
+    "} } } catch {} finally { Remove-Variable __fc_adb_dir -ErrorAction SilentlyContinue }; ",
     "$global:FastCmdOrigPrompt = ${function:prompt}; ",
     "$global:FastCmdLastDir = $null; ",
     "function global:prompt { ",
@@ -828,6 +838,36 @@ mod tests {
     }
 
     #[cfg(windows)]
+    async fn powershell_probe(
+        vars: &[(String, String)],
+        script: &str,
+        expected: &[&str],
+    ) -> Result<(), Box<dyn Error>> {
+        assert!(!POWERSHELL_BOOTSTRAP.contains('\n'));
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; {POWERSHELL_BOOTSTRAP}; {script}; 'PROBE_DONE'"
+        );
+        let args = ["-NoProfile".into(), "-Command".into(), script];
+        let (session, mut output, _) =
+            PortablePtySession::spawn("powershell.exe", &args, None, vars, 160, 30)?;
+        let mut text = String::new();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(chunk) = output.recv().await {
+                text.push_str(&String::from_utf8_lossy(&chunk));
+                if text.contains("PROBE_DONE") {
+                    break;
+                }
+            }
+        })
+        .await?;
+        session.close()?;
+        for token in expected {
+            assert!(text.contains(token), "missing {token} in {text:?}");
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn terminal_env_reaches_powershell_and_legacy_python_fallbacks(
     ) -> Result<(), Box<dyn Error>> {
@@ -842,8 +882,12 @@ mod tests {
             "@echo off\r\nif \"%1\"==\"pipe\" set /p data=\r\nif defined data echo READ:%data%\r\necho LEGACY:%*\r\n",
         )?;
         fs::write(root.join("mirror/python.cmd"), "@echo SWITCHED:%*\r\n")?;
-        fs::write(root.join("mirror/python3.cmd"), "@echo SHIM_OK\r\n")?;
-        assert!(!POWERSHELL_BOOTSTRAP.contains('\n'));
+        fs::write(root.join("legacy runtime/python3.cmd"), "@echo STALE\r\n")?;
+        let cmd = PathBuf::from(env::var("SystemRoot")?).join("System32/cmd.exe");
+        for dir in [".venv/Scripts", "conda"] {
+            fs::create_dir_all(root.join(dir))?;
+            fs::copy(&cmd, root.join(dir).join("python.exe"))?;
+        }
         fs::write(root.join("adb/fcprobe.cmd"), "@echo DIRECT_OK\r\n")?;
         config.python.custom_executable = Some(python.to_string_lossy().into_owned());
         let mut vars = manager.terminal_env(&config)?;
@@ -859,46 +903,73 @@ mod tests {
         assert_eq!(Path::new(get("FASTCMD_PYTHON")), python);
         assert_eq!(env::split_paths(get("PATH")).next(), Some(root.join("adb")));
         let script = format!(
-            r#"$ErrorActionPreference = 'Stop'; {POWERSHELL_BOOTSTRAP};
-            if (($env:Path -split ';')[0] -eq (Split-Path $env:ADB)) {{ fcprobe }};
+            r#"if (($env:Path -split ';')[0] -eq (Split-Path $env:ADB)) {{ fcprobe }};
             $legacy = Split-Path $env:FASTCMD_PYTHON;
             $other = Split-Path $env:FASTCMD_SCRCPY;
+            $root = Split-Path $legacy;
             $env:Path = "$legacy;$env:SystemRoot\System32";
             python3 hello; 'PIPE_DATA' | python3 pipe; pip one; pip3 two;
+            $env:VIRTUAL_ENV = "$root\.venv";
+            $env:Path = "$env:VIRTUAL_ENV\Scripts;$env:Path";
+            if ((python3 /d /c echo active) -eq 'active') {{ 'VENV_OK' }};
+            $env:VIRTUAL_ENV = $null;
+            $env:Path = "$legacy;$env:SystemRoot\System32";
+            $env:CONDA_PREFIX = "$root\conda";
+            if ((python3 /d /c echo active) -eq 'active') {{ 'CONDA_OK' }};
+            $env:CONDA_PREFIX = $null;
             $env:Path = "$other;$env:Path"; python3 changed;
-            Remove-Item Function:\python3; $env:FASTCMD_PYTHON = "$other\python.cmd";
+            function global:python3 {{ 'PROFILE_PYTHON3' }};
             function global:pip {{ 'PROFILE_OK' }};
             {POWERSHELL_BOOTSTRAP};
-            if (!(Test-Path Function:\python3)) {{ python3 }};
+            python3;
             if ((Get-Command prompt).Definition.Contains('FastCmdLastDir')) {{ pip }}"#
         );
-        let args = ["-NoProfile".into(), "-Command".into(), script];
-        let (session, mut output, _) =
-            PortablePtySession::spawn("powershell.exe", &args, None, &vars, 160, 30)?;
-        let mut text = String::new();
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while let Some(chunk) = output.recv().await {
-                text.push_str(&String::from_utf8_lossy(&chunk));
-                if text.contains("PROFILE_OK") {
-                    break;
-                }
-            }
-        })
-        .await?;
-        session.close()?;
-        for token in [
-            "DIRECT_OK",
-            "LEGACY:hello",
-            "READ:PIPE_DATA",
-            "SWITCHED:changed",
-            "SHIM_OK",
-            "PROFILE_OK",
-            "LEGACY:-m pip one",
-            "LEGACY:-m pip two",
-        ] {
-            assert!(text.contains(token), "{text:?}");
-        }
-        Ok(())
+        powershell_probe(
+            &vars,
+            &script,
+            &[
+                "DIRECT_OK",
+                "LEGACY:hello",
+                "READ:PIPE_DATA",
+                "VENV_OK",
+                "CONDA_OK",
+                "SWITCHED:changed",
+                "PROFILE_PYTHON3",
+                "PROFILE_OK",
+                "LEGACY:-m pip one",
+                "LEGACY:-m pip two",
+            ],
+        )
+        .await
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn terminal_routes_overlapping_android_tools() -> Result<(), Box<dyn Error>> {
+        let temp = tempdir()?;
+        let root = temp.path();
+        let manager = test_manager(root)?.manager;
+        let config = runtime_env_vars::tests::fixture(root)?;
+        let system = PathBuf::from(env::var("SystemRoot")?).join("System32");
+        fs::copy(system.join("cmd.exe"), root.join("adb/adb.exe"))?;
+        fs::copy(system.join("cmd.exe"), root.join("mirror/scrcpy.exe"))?;
+        fs::write(root.join("adb/scrcpy.exe"), "wrong scrcpy")?;
+        fs::write(root.join("mirror/adb.exe"), "wrong adb")?;
+        let vars = manager.terminal_env(&config)?;
+        let script = format!(
+            r#"adb /d /c echo ADB_OK;
+            scrcpy /d /c echo SCRCPY_OK;
+            'SCRCPY_STDIN_OK' | scrcpy /d /v:on /c 'set /p value= & echo !value!';
+            function global:scrcpy {{ 'PROFILE_SCRCPY' }};
+            {POWERSHELL_BOOTSTRAP};
+            scrcpy"#
+        );
+        powershell_probe(
+            &vars,
+            &script,
+            &["ADB_OK", "SCRCPY_OK", "SCRCPY_STDIN_OK", "PROFILE_SCRCPY"],
+        )
+        .await
     }
 
     #[test]

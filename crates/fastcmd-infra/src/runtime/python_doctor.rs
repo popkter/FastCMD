@@ -4,7 +4,7 @@ use crate::InfraError;
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -271,8 +271,24 @@ pub fn run_lines(
     cmd: &mut Command,
     cancel: &AtomicBool,
     timeout: Option<Duration>,
-    mut on_line: impl FnMut(&str),
+    on_line: impl FnMut(&str),
 ) -> Result<(), InfraError> {
+    let status = run_lines_with_status(cmd, cancel, timeout, Stdio::piped(), on_line)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(InfraError::Invalid(format!("process exited with {status}")))
+    }
+}
+
+// Probes can inspect nonzero exits and keep diagnostics out of machine-readable output.
+pub(super) fn run_lines_with_status(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+    timeout: Option<Duration>,
+    stderr: Stdio,
+    mut on_line: impl FnMut(&str),
+) -> Result<ExitStatus, InfraError> {
     super::archive_installer::check_cancel(cancel)?;
     #[cfg(windows)]
     {
@@ -282,7 +298,7 @@ pub fn run_lines(
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(stderr)
         .spawn()?;
     let start = Instant::now();
     let (tx, rx) = mpsc::sync_channel(64);
@@ -318,18 +334,14 @@ pub fn run_lines(
             }
         });
     }
+    if let Some(stderr) = child.stderr.take() {
+        reader(stderr, tx.clone());
+    }
     reader(
         child
             .stdout
             .take()
             .ok_or_else(|| InfraError::Invalid("missing stdout pipe".into()))?,
-        tx.clone(),
-    );
-    reader(
-        child
-            .stderr
-            .take()
-            .ok_or_else(|| InfraError::Invalid("missing stderr pipe".into()))?,
         tx,
     );
     loop {
@@ -348,11 +360,7 @@ pub fn run_lines(
             Ok(line) => on_line(&line),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 if let Some(status) = child.try_wait()? {
-                    return if status.success() {
-                        Ok(())
-                    } else {
-                        Err(InfraError::Invalid(format!("process exited with {status}")))
-                    };
+                    return Ok(status);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

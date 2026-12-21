@@ -1053,7 +1053,12 @@ void verifyBundledCommands(Workspace &w) {
         {"adb version", "Android Debug Bridge version "}, {"scrcpy --version", "scrcpy [0-9]"}
     };
     for (const auto &kind : {"batch", "powershell", "process"}) {
-        for (const auto &[command, expected] : probes) {
+        auto toolProbes = probes;
+        if (QString::fromLatin1(kind) == QStringLiteral("batch")) {
+            // Invoking a .cmd shim without CALL would skip the rest of the batch file.
+            toolProbes.emplaceBack("python3 --version\necho AFTER_PYTHON3", R"((?ms)Python 3[.].*^AFTER_PYTHON3\r?$)");
+        }
+        for (const auto &[command, expected] : toolProbes) {
             const QJsonObject executor{{"kind", kind}, {"command", command}};
             const QJsonObject tool{{"id", "draft"}, {"section", "custom"},
                 {"title", QString("%1 %2").arg(kind, command)}, {"executor", executor}};
@@ -1083,15 +1088,18 @@ void verifyBundledCommands(Workspace &w) {
         [&](const QString &id, const QString &text) { if (id == tab) output += text; });
     console.resizeTerminal(180, 40);
     console.terminalReady();
+    // ConPTY can insert color resets even between characters of native output.
+    const QRegularExpression colors(R"(\x1b\[[0-9;]*m)");
+    const auto terminalText = [&] { return QString(output).remove(colors); };
     CHECK(console.writeInputToTab(tab, "'FC_' + 'READY'\r"));
-    CHECK_INFO(waitFor([&] { return output.contains("FC_READY"); }, 30000), output);
+    CHECK_INFO(waitFor([&] { return terminalText().contains("FC_READY"); }, 30000), output);
     for (const auto &[command, expected] : probes) {
         output.clear();
         // Split the marker so the echoed input cannot satisfy the assertion.
         const auto input = command + "; if ($? -and $LASTEXITCODE -eq 0) { 'FC_' + 'SUCCESS' }\r";
         CHECK(console.writeInputToTab(tab, input));
-        CHECK_INFO(waitFor([&] { return output.contains("FC_SUCCESS"); }, 20000), output);
-        CHECK_INFO(output.contains(QRegularExpression(expected)), output);
+        CHECK_INFO(waitFor([&] { return terminalText().contains("FC_SUCCESS"); }, 20000), output);
+        CHECK_INFO(terminalText().contains(QRegularExpression(expected)), output);
     }
 }
 
@@ -1113,8 +1121,10 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
             CHECK_INFO(!managedRoot.isEmpty() && executable.startsWith(managedRoot + '/'), executable);
             if (QString::fromLatin1(kind) == QStringLiteral("python")) {
                 CHECK_INFO(executable.endsWith("/env/Scripts/python.exe", Qt::CaseInsensitive), executable);
-                CHECK(QFileInfo(QFileInfo(executable).dir().filePath("pip.exe")).isFile());
-                CHECK(QFileInfo(QFileInfo(executable).dir().filePath("python3.cmd")).isFile());
+                const auto scripts = QFileInfo(executable).dir();
+                CHECK(QFileInfo(scripts.filePath("pip.exe")).isFile());
+                CHECK(QFileInfo(scripts.filePath("python3.exe")).isFile());
+                CHECK(!scripts.exists("python3.cmd"));
             }
             if (QString::fromLatin1(kind) != QStringLiteral("ffmpeg"))
                 CHECK(w.startupConfig.value(kind).toObject().value("provider").toString() == "managed");

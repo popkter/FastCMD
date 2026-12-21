@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -16,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 use super::{
     archive_installer::{check_cancel, ArchiveInstaller},
     links::link_within_tree,
+    python_doctor::run_lines_with_status,
 };
 use crate::{storage::atomic_json::AtomicJsonFile, InfraError};
 
@@ -389,27 +390,28 @@ impl PluginService {
     /// Consume an installer-staged seed (seed/package.json and seed/runtime). A failed
     /// preparation leaves the seed available for the next startup.
     pub fn seed(&self, kind: PluginKind) -> Result<bool, InfraError> {
-        self.seed_with_probe(kind, |python| {
+        self.seed_with_probe(kind, |python, bare| {
             let mut populated = false;
-            super::python_doctor::run_lines(
-                clean_python_command(python).args([
-                    "-m",
-                    "pip",
-                    "freeze",
-                    "--disable-pip-version-check",
-                ]),
+            let status = pip_freeze(
+                python,
                 &AtomicBool::new(false),
-                Some(Duration::from_secs(30)),
+                Duration::from_secs(30),
                 |line| populated |= !line.trim().is_empty(),
             )?;
-            Ok(populated)
+            // A bare NuGet runtime may have no pip module at all.
+            if !status.success() && !bare {
+                return Err(InfraError::Invalid(format!(
+                    "pip freeze exited with {status}"
+                )));
+            }
+            Ok(status.success() && populated)
         })
     }
 
     fn seed_with_probe(
         &self,
         kind: PluginKind,
-        has_dependencies: impl FnOnce(&Path) -> Result<bool, InfraError>,
+        has_dependencies: impl FnOnce(&Path, bool) -> Result<bool, InfraError>,
     ) -> Result<bool, InfraError> {
         #[derive(Deserialize)]
         struct Seed {
@@ -432,23 +434,36 @@ impl PluginService {
         let seed_data: Seed = serde_json::from_reader(File::open(seed.join("package.json"))?)?;
         let installed = previous.as_ref().and_then(|r| r.package.as_ref());
         let nuget = is_nuget_python_package(kind, &seed_data.package);
-        let old_python = previous
+        let old_install = previous
             .as_ref()
             .and_then(|r| r.directory.as_deref())
             .filter(|_| nuget)
-            .and_then(|dir| python_environment_executable(&plugin.root.join(dir).join("env")).ok());
+            .map(|dir| plugin.root.join(dir));
+        let old_env_dir = old_install.as_ref().map(|dir| dir.join("env"));
+        let old_env_python = old_env_dir
+            .as_deref()
+            .and_then(|env| python_environment_executable(env).ok());
         let same_version = installed.is_some_and(|p| p.version == seed_data.package.version)
             && self.executable(kind).is_ok()
-            && (!nuget || old_python.is_some());
-        let replace = previous.is_none() || (seed_data.replace_managed && !same_version);
+            && (!nuget || old_env_python.is_some());
+        let mut replace = previous.is_none() || (seed_data.replace_managed && !same_version);
         if replace {
-            if let Some(python) = old_python {
-                if has_dependencies(&python)? {
-                    tracing::info!("Keeping managed Python with third-party dependencies, skipping offline seed replacement");
-                    fs::remove_dir_all(seed)?;
-                    return Ok(false);
-                }
+            let populated = if let Some(python) = &old_env_python {
+                has_dependencies(python, false)?
+            } else if let Some(python) = old_install
+                .as_ref()
+                .and_then(|dir| executable_in(&dir.join("runtime"), PluginKind::Python).ok())
+            {
+                bare_python_has_packages(&python)? || has_dependencies(&python, true)?
+            } else {
+                false
+            };
+            if populated {
+                tracing::info!("Keeping managed Python with third-party dependencies, skipping offline seed replacement");
+                replace = false;
             }
+        }
+        if replace {
             plugin.publish(&seed_data.package, |runtime| {
                 copy_runtime(&seed.join("runtime"), runtime)?;
                 if nuget {
@@ -456,6 +471,10 @@ impl PluginService {
                 }
                 Ok(())
             })?;
+        }
+        #[cfg(windows)]
+        if let Some(env) = old_env_dir.filter(|_| !replace && old_env_python.is_some()) {
+            ensure_python3_launcher(&env)?;
         }
         fs::remove_dir_all(seed)?;
         Ok(replace)
@@ -490,7 +509,17 @@ impl PluginService {
                         continue;
                     }
                 };
-                plugin.cleanup(record.and_then(|r| r.directory).as_deref())?;
+                let active = record.and_then(|r| r.directory);
+                plugin.cleanup(active.as_deref())?;
+                #[cfg(windows)]
+                if let Some(dir) = active.filter(|_| kind == PluginKind::Python) {
+                    let env = plugin.root.join(dir).join("env");
+                    if python_environment_executable(&env).is_ok() {
+                        if let Err(error) = ensure_python3_launcher(&env) {
+                            tracing::warn!(%error, "could not repair the managed python3 launcher");
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -602,9 +631,10 @@ impl LockedPlugin {
             }
             check_cancel(cancel)?;
             if is_nuget_python_package(self.kind, package) {
-                let previous = read_record(&self.root)?
-                    .and_then(|r| r.directory)
-                    .map(|d| self.root.join(d).join("env"));
+                let previous = match read_record(&self.root)?.and_then(|r| r.directory) {
+                    Some(dir) => migration_python(&self.root.join(dir), cancel)?,
+                    None => None,
+                };
                 self.prepare_python_environment(runtime, cancel, previous.as_deref())?;
             }
             check_cancel(cancel)
@@ -612,35 +642,29 @@ impl LockedPlugin {
     }
 
     // NuGet Python is a base interpreter. Keep a venv at its final installation
-    // path (Windows launchers embed absolute paths), and migrate the old venv's
+    // path (Windows launchers embed absolute paths), and migrate the old installation's
     // dependencies before publishing the new record.
     fn prepare_python_environment(
         &self,
         runtime: &Path,
         cancel: &AtomicBool,
-        previous: Option<&Path>,
+        previous_python: Option<&Path>,
     ) -> Result<(), InfraError> {
         use super::python_doctor::run_lines;
         let environment = runtime.with_file_name("env");
         let mut dependencies = String::new();
-        if let Some(previous) = previous.filter(|p| p.is_dir()) {
-            let old = python_environment_executable(previous)?;
-            run_lines(
-                clean_python_command(old).args([
-                    "-m",
-                    "pip",
-                    "freeze",
-                    "--disable-pip-version-check",
-                ]),
-                cancel,
-                Some(Duration::from_secs(60)),
-                |line| {
-                    if dependencies.len() <= 1024 * 1024 {
-                        dependencies.push_str(line);
-                        dependencies.push('\n');
-                    }
-                },
-            )?;
+        if let Some(old) = previous_python {
+            let status = pip_freeze(old, cancel, Duration::from_secs(60), |line| {
+                if dependencies.len() <= 1024 * 1024 {
+                    dependencies.push_str(line);
+                    dependencies.push('\n');
+                }
+            })?;
+            if !status.success() {
+                return Err(InfraError::Invalid(format!(
+                    "pip freeze exited with {status}"
+                )));
+            }
             if dependencies.len() > 1024 * 1024 {
                 return Err(InfraError::Invalid("Python requirements too large".into()));
             }
@@ -658,7 +682,7 @@ impl LockedPlugin {
         )?;
         let python = python_environment_executable(&environment)?;
         #[cfg(windows)]
-        ensure_python3_command(&environment)?;
+        ensure_python3_launcher(&environment)?;
         if !dependencies.trim().is_empty() {
             let requirements = runtime.with_file_name("migrated-requirements.txt");
             fs::write(&requirements, dependencies)?;
@@ -775,11 +799,73 @@ fn clean_python_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+fn bare_python_has_packages(python: &Path) -> io::Result<bool> {
+    let site = python.with_file_name("Lib/site-packages");
+    let entries = match fs::read_dir(site) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    for entry in entries {
+        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+        if !matches!(
+            name.as_str(),
+            "readme.txt" | "__pycache__" | "_distutils_hack" | "distutils-precedence.pth"
+        ) && !["pip", "setuptools", "wheel"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn migration_python(install: &Path, cancel: &AtomicBool) -> Result<Option<PathBuf>, InfraError> {
+    let env = install.join("env");
+    if env.is_dir() {
+        return python_environment_executable(&env).map(Some);
+    }
+    let Ok(python) = executable_in(&install.join("runtime"), PluginKind::Python) else {
+        return Ok(None);
+    };
+    // Missing pip is expected only for a legacy bare runtime. Once pip is
+    // available, a failed freeze must abort publication of the replacement.
+    let status = run_lines_with_status(
+        clean_python_command(&python).args(["-m", "pip", "--version"]),
+        cancel,
+        Some(Duration::from_secs(30)),
+        Stdio::null(),
+        |_| {},
+    )?;
+    Ok(status.success().then_some(python))
+}
+
+fn pip_freeze(
+    python: &Path,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    on_line: impl FnMut(&str),
+) -> Result<ExitStatus, InfraError> {
+    run_lines_with_status(
+        clean_python_command(python).args(["-m", "pip", "freeze", "--disable-pip-version-check"]),
+        cancel,
+        Some(timeout),
+        Stdio::null(),
+        on_line,
+    )
+}
+
 #[cfg(windows)]
-fn ensure_python3_command(environment: &Path) -> io::Result<()> {
-    let shim = environment.join("Scripts/python3.cmd");
-    if !shim.with_extension("exe").try_exists()? && !shim.try_exists()? {
-        fs::write(shim, "@echo off\r\n\"%~dp0python.exe\" %*\r\n")?;
+fn ensure_python3_launcher(environment: &Path) -> io::Result<()> {
+    let python = environment.join("Scripts/python.exe");
+    let python3 = environment.join("Scripts/python3.exe");
+    if python.is_file() && !python3.try_exists()? {
+        fs::copy(&python, &python3)?;
+    }
+    let legacy_cmd = environment.join("Scripts/python3.cmd");
+    if legacy_cmd.is_file() && fs::read(&legacy_cmd)? == b"@echo off\r\n\"%~dp0python.exe\" %*\r\n"
+    {
+        fs::remove_file(legacy_cmd)?;
     }
     Ok(())
 }
@@ -997,56 +1083,167 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[cfg(windows)]
-    #[test]
-    fn python_seed_repairs_missing_env_and_preserves_dependencies() -> Result<(), InfraError> {
-        let temp = tempfile::tempdir()?;
-        let service = PluginService::new(AppPaths::new(temp.path()));
-        let kind = PluginKind::Python;
-        let root = service.root(kind);
+    fn python_seed_fixture(
+        path: &Path,
+        seed_version: &str,
+    ) -> Result<(PluginService, PathBuf, PathBuf), InfraError> {
+        let service = PluginService::new(AppPaths::new(path));
+        let root = service.root(PluginKind::Python);
         let seed = root.join("seed");
         let old = root.join("install-old");
         fs::create_dir_all(old.join("runtime"))?;
         fs::write(old.join("runtime/python.exe"), "fixture")?;
-        let package = json!({"version":"3.13.14","url":"https://www.nuget.org/api/v2/package/python/3.13.14","digest":"a".repeat(64),"replace_managed":true});
-        fs::create_dir(&seed)?;
-        fs::write(seed.join("package.json"), package.to_string())?;
+        let mut package = json!({
+            "version":"3.13.14", "url":"https://www.nuget.org/api/v2/package/python/3.13.14",
+            "digest":"a".repeat(64), "replace_managed":true
+        });
         fs::write(
             root.join("installed.json"),
             json!({"directory":"install-old","package":package,"removed":false}).to_string(),
         )?;
-        assert!(service.executable(kind).is_ok());
-        // Missing seed payload makes an attempted repair observable without running Python.
-        assert!(service.seed(kind).is_err());
-        let env = old.join("env");
-        fs::create_dir_all(env.join("Scripts"))?;
-        fs::write(env.join("Scripts/python.exe"), "fixture")?;
-        let mut upgrade = package;
-        upgrade["version"] = json!("3.14.0");
-        fs::write(seed.join("package.json"), upgrade.to_string())?;
-        assert!(!service.seed_with_probe(kind, |python| {
-            assert_eq!(python, env.join("Scripts/python.exe"));
-            Ok(true)
-        })?);
+        package["version"] = json!(seed_version);
+        fs::create_dir_all(seed.join("runtime"))?;
+        fs::write(seed.join("package.json"), package.to_string())?;
+        Ok((service, old, seed))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn same_version_seed_preserves_bare_python_with_user_packages() -> Result<(), InfraError> {
+        let temp = tempfile::tempdir()?;
+        let (service, old, seed) = python_seed_fixture(temp.path(), "3.13.14")?;
+        let requests = old.join("runtime/Lib/site-packages/requests");
+        fs::create_dir_all(&requests)?;
+        fs::write(requests.join("__init__.py"), "user package")?;
+        // The fixture executable cannot run. Static detection must short-circuit the probe.
+        assert!(!service.seed(PluginKind::Python)?);
         assert!(!seed.exists());
-        assert_eq!(service.executable(kind)?, env.join("Scripts/python.exe"));
+        assert_eq!(
+            service.executable(PluginKind::Python)?,
+            old.join("runtime/python.exe")
+        );
+        assert_eq!(
+            fs::read_to_string(requests.join("__init__.py"))?,
+            "user package"
+        );
         Ok(())
     }
 
     #[cfg(windows)]
     #[test]
-    fn python3_command_preserves_existing_launchers() -> io::Result<()> {
+    fn same_version_seed_repairs_clean_bare_python_without_pip() -> Result<(), InfraError> {
         let temp = tempfile::tempdir()?;
-        let env = temp.path();
-        fs::create_dir(env.join("Scripts"))?;
-        let shim = env.join("Scripts/python3.cmd");
-        ensure_python3_command(env)?;
-        assert_eq!(
-            fs::read_to_string(&shim)?,
-            "@echo off\r\n\"%~dp0python.exe\" %*\r\n"
+        let (service, old, seed) = python_seed_fixture(temp.path(), "3.13.14")?;
+        let site = old.join("runtime/Lib/site-packages");
+        fs::create_dir_all(&site)?;
+        // whoami rejects "-m" with a nonzero status, as Python does without pip.
+        let system = PathBuf::from(
+            std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?,
         );
-        fs::write(&shim, "existing")?;
-        ensure_python3_command(env)?;
-        assert_eq!(fs::read_to_string(shim)?, "existing");
+        fs::copy(
+            system.join("System32/whoami.exe"),
+            old.join("runtime/python.exe"),
+        )?;
+        assert!(migration_python(&old, &AtomicBool::new(false))?.is_none());
+        for populated in [false, true] {
+            if populated {
+                for name in [
+                    "PiP",
+                    "pip-26.1.dist-info",
+                    "SETUPTOOLS",
+                    "wheel",
+                    "__pycache__",
+                    "_distutils_hack",
+                ] {
+                    fs::create_dir(site.join(name))?;
+                }
+                fs::write(site.join("README.txt"), "")?;
+                fs::write(site.join("distutils-precedence.pth"), "")?;
+            }
+            // The empty seed reaches venv preparation but has no base interpreter.
+            assert!(matches!(service.seed(PluginKind::Python),
+                Err(InfraError::Invalid(message)) if message == "missing python executable"));
+            assert!(seed.is_dir());
+        }
+        assert!(
+            !service.seed_with_probe(PluginKind::Python, |python, bare| {
+                assert!(bare);
+                assert_eq!(python, old.join("runtime/python.exe"));
+                Ok(true)
+            })?
+        );
+        assert!(!seed.exists());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn old_venv(old: &Path) -> io::Result<PathBuf> {
+        let env = old.join("env");
+        fs::create_dir_all(env.join("Scripts"))?;
+        fs::write(env.join("Scripts/python.exe"), "fixture")?;
+        fs::write(
+            env.join("Scripts/python3.cmd"),
+            "@echo off\r\n\"%~dp0python.exe\" %*\r\n",
+        )?;
+        Ok(env)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn python_seed_repairs_retained_venv_launchers() -> Result<(), InfraError> {
+        for version in ["3.13.14", "3.14.0"] {
+            let temp = tempfile::tempdir()?;
+            let (service, old, seed) = python_seed_fixture(temp.path(), version)?;
+            let env = old_venv(&old)?;
+            let mut probed = false;
+            assert!(
+                !service.seed_with_probe(PluginKind::Python, |python, bare| {
+                    assert!(!bare);
+                    assert_eq!(python, env.join("Scripts/python.exe"));
+                    probed = true;
+                    Ok(true)
+                })?
+            );
+            assert_eq!(probed, version == "3.14.0");
+            assert!(!seed.exists());
+            assert_eq!(
+                service.executable(PluginKind::Python)?,
+                env.join("Scripts/python.exe")
+            );
+            assert!(env.join("Scripts/python3.exe").is_file());
+            assert!(!env.join("Scripts/python3.cmd").exists());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recover_repairs_active_python_launcher_without_seed() -> Result<(), InfraError> {
+        let temp = tempfile::tempdir()?;
+        let (service, old, seed) = python_seed_fixture(temp.path(), "3.13.14")?;
+        fs::remove_dir_all(seed)?;
+        let env = old_venv(&old)?;
+        service.recover()?;
+        assert_eq!(fs::read(env.join("Scripts/python3.exe"))?, b"fixture");
+        assert!(!env.join("Scripts/python3.cmd").exists());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn python3_launcher_preserves_existing_files_and_removes_only_legacy_shim() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let env = old_venv(temp.path())?;
+        let launcher = env.join("Scripts/python3.exe");
+        let shim = env.join("Scripts/python3.cmd");
+        ensure_python3_launcher(&env)?;
+        assert_eq!(fs::read(&launcher)?, b"fixture");
+        assert!(!shim.exists());
+        fs::write(&launcher, "custom launcher")?;
+        fs::write(&shim, "custom command")?;
+        ensure_python3_launcher(&env)?;
+        assert_eq!(fs::read(launcher)?, b"custom launcher");
+        assert_eq!(fs::read(shim)?, b"custom command");
         Ok(())
     }
 

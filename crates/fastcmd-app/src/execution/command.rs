@@ -11,7 +11,12 @@ use fastcmd_infra::{
     runtime::runtime_environment::{strip_verbatim_prefix, Executable, RuntimeEnvironment},
 };
 use serde_json::Value;
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+};
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -122,6 +127,25 @@ fn process_pwsh(resolved: PathBuf, provider: RuntimeSourceKind) -> AppResult<Pat
     }
 }
 
+// Match ASCII command names even in batch files saved in a legacy code page.
+fn batch_mentions_scrcpy(source: &str, file: Option<&Path>) -> bool {
+    let mentions_scrcpy = |line: &[u8]| {
+        line.split(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+            .any(|word| word.eq_ignore_ascii_case(b"scrcpy"))
+    };
+    let Some(path) = file else {
+        return mentions_scrcpy(source.as_bytes());
+    };
+    fs::File::open(path).is_ok_and(|file| {
+        BufReader::new(file)
+            .split(b'\n')
+            .map_while(Result::ok)
+            .any(|line| mentions_scrcpy(&line))
+    })
+}
+
+const SCRCPY_FORWARDER: &str = "function scrcpy { if ($MyInvocation.ExpectingInput) { $input | & $env:FASTCMD_SCRCPY @args } else { & $env:FASTCMD_SCRCPY @args } }; ";
+
 pub(super) fn build(
     tool: &ToolDefinition,
     values: &HashMap<String, Value>,
@@ -161,8 +185,18 @@ pub(super) fn build(
         .unwrap_or(&config.android.selected_device);
     let output = paths.outputs_dir().join(Uuid::new_v4().to_string());
     let source_file = script_path(paths, source.trim_matches('"'));
+    let adb = if exec.kind == ExecutorKind::Url {
+        None
+    } else {
+        let adb = runtime.resolve(Executable::Adb, config);
+        if uses_adb {
+            Some(adb?)
+        } else {
+            adb.ok()
+        }
+    };
     let mut projection = None;
-    let mut process_scrcpy = false;
+    let mut scrcpy_program = None;
     let mut cmd = match exec.kind {
         ExecutorKind::Internal if source.eq_ignore_ascii_case("scrcpy") => {
             let display = values
@@ -179,10 +213,11 @@ pub(super) fn build(
                 ..Default::default()
             };
             let mut cmd = scrcpy_command(runtime, config, &options)?;
+            let scrcpy_exe = PathBuf::from(cmd.get_program());
             if options.window_title.is_some() {
-                let scrcpy_exe = PathBuf::from(cmd.get_program());
                 prepare_embedded_window(&mut cmd, &scrcpy_exe);
             }
+            scrcpy_program = Some(scrcpy_exe);
             projection = Some(options);
             Command::from(cmd)
         }
@@ -220,8 +255,9 @@ pub(super) fn build(
             let program = match name {
                 "adb" => runtime.resolve(Executable::Adb, config)?,
                 "scrcpy" => {
-                    process_scrcpy = true;
-                    runtime.resolve(Executable::Scrcpy, config)?
+                    let program = runtime.resolve(Executable::Scrcpy, config)?;
+                    scrcpy_program = Some(program.clone());
+                    program
                 }
                 "python" | "python3" | "pip" | "pip3" => {
                     runtime.resolve(Executable::Python, config)?
@@ -276,8 +312,17 @@ pub(super) fn build(
             } else {
                 match executable {
                     Executable::Powershell => {
+                        let conflict = adb.as_deref().is_some_and(|adb| {
+                            runtime
+                                .resolve(Executable::Scrcpy, config)
+                                .is_ok_and(|scrcpy| {
+                                    runtime_env_vars::adb_shadows_scrcpy(adb, &scrcpy)
+                                        && runtime_env_vars::scrcpy_dir_has_adb(&scrcpy)
+                                })
+                        });
+                        let forwarder = if conflict { SCRCPY_FORWARDER } else { "" };
                         cmd.arg("-Command").arg(format!(
-                            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {source}"
+                            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {forwarder}{source}"
                         ));
                     }
                     Executable::Bash => {
@@ -298,8 +343,12 @@ pub(super) fn build(
             if !cfg!(windows) {
                 return Err(AppError::Invalid("batch requires Windows".into()));
             }
-            let file = if source_file.is_file() {
-                source_file
+            let local = source_file.is_file().then_some(source_file);
+            if !uses_adb && batch_mentions_scrcpy(&source, local.as_deref()) {
+                scrcpy_program = runtime.resolve(Executable::Scrcpy, config).ok();
+            }
+            let file = if let Some(file) = local {
+                file
             } else {
                 fs::create_dir_all(&output)?;
                 let file = output.join("command.bat");
@@ -357,15 +406,11 @@ pub(super) fn build(
             cmd.current_dir(dir);
         }
     } else {
-        let adb = runtime.resolve(Executable::Adb, config);
-        let adb = if uses_adb { Some(adb?) } else { adb.ok() };
-        let scrcpy = (projection.is_some() || process_scrcpy)
-            .then(|| std::path::Path::new(cmd.as_std().get_program()));
         cmd.envs(runtime_env_vars::runtime_env(
             runtime,
             config,
             adb.as_deref(),
-            scrcpy,
+            scrcpy_program.as_deref(),
         )?);
         if adb.is_some() && !device.is_empty() {
             cmd.env("ANDROID_SERIAL", device);
@@ -394,6 +439,13 @@ mod tests {
     use super::*;
     use fastcmd_platform::create_platform_integration;
     use serde_json::json;
+
+    fn command_env<'a>(cmd: &'a std::process::Command, key: &str) -> &'a std::ffi::OsStr {
+        cmd.get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .and_then(|(_, value)| value)
+            .unwrap_or_default()
+    }
 
     #[test]
     fn resolves_runtime_commands_and_injects_shell_paths() -> AppResult<()> {
@@ -446,13 +498,9 @@ mod tests {
                 continue;
             }
             let cmd = command(kind, "scrcpy")?;
-            let get = |key: &str| {
-                cmd.get_envs()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                    .and_then(|(_, value)| value)
-                    .unwrap_or_default()
-            };
-            let dirs = if matches!(kind, "internal" | "process") {
+            let get = |key: &str| command_env(&cmd, key);
+            let explicit_scrcpy = matches!(kind, "internal" | "process" | "batch");
+            let dirs = if explicit_scrcpy {
                 ["mirror", "adb", "py"]
             } else {
                 ["adb", "mirror", "py"]
@@ -464,12 +512,97 @@ mod tests {
                 dirs.map(|d| root.join(d))
             );
             assert_eq!(get("ADB"), root.join("adb/adb.exe"));
-            if matches!(kind, "internal" | "process") {
+            if explicit_scrcpy {
                 assert_eq!(get("SCRCPY_SERVER_PATH"), root.join("mirror/scrcpy-server"));
             } else {
                 assert!(get("SCRCPY_SERVER_PATH").is_empty());
             }
             assert_eq!(get("ANDROID_SERIAL"), "test-device");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn routes_adb_and_scrcpy_to_separately_configured_android_bundles() -> AppResult<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let paths = AppPaths::new(root);
+        paths.ensure()?;
+        let runtime = RuntimeEnvironment::new(
+            paths.clone(),
+            create_platform_integration().process_terminator(),
+        );
+        let config = runtime_env_vars::tests::fixture(root)?;
+        let command = |kind: &str, source: &str, uses_adb: bool| -> AppResult<_> {
+            let tool = ToolDefinition::from_json_value(json!({
+                "id":"draft","section":"custom","title":"test","executor":{"kind":kind,"command":source}
+            }))?;
+            Ok(
+                build(&tool, &HashMap::new(), &runtime, &config, &paths, uses_adb)?
+                    .0
+                    .into_std(),
+            )
+        };
+        let dirs = |cmd: &std::process::Command| {
+            std::env::split_paths(command_env(cmd, "PATH"))
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+        let adb_first = [root.join("adb"), root.join("mirror")];
+        let scrcpy_first = [root.join("mirror"), root.join("adb")];
+        fs::write(root.join("adb/scrcpy.exe"), "old")?;
+        let one_way = command("powershell", "scrcpy --version", false)?;
+        assert_eq!(dirs(&one_way), scrcpy_first);
+        assert!(!one_way
+            .get_args()
+            .any(|s| s.to_string_lossy().contains("function scrcpy")));
+
+        fs::write(root.join("mirror/adb.exe"), "other")?;
+        let process = command("process", "scrcpy --version", false)?;
+        assert_eq!(process.get_program(), root.join("mirror/scrcpy.exe"));
+        assert_eq!(dirs(&process), scrcpy_first);
+        let shell = command("powershell", "adb version; scrcpy --version", true)?;
+        assert_eq!(dirs(&shell), adb_first);
+        for key in ["ADB", "FASTCMD_ADB"] {
+            assert_eq!(command_env(&shell, key), root.join("adb/adb.exe"));
+        }
+        assert_eq!(
+            command_env(&shell, "FASTCMD_SCRCPY"),
+            root.join("mirror/scrcpy.exe")
+        );
+        assert!(command_env(&shell, "SCRCPY_SERVER_PATH").is_empty());
+        assert!(shell.get_args().any(|s| s.to_string_lossy().ends_with(
+            "UTF8; function scrcpy { if ($MyInvocation.ExpectingInput) { $input | & $env:FASTCMD_SCRCPY @args } else { & $env:FASTCMD_SCRCPY @args } }; adb version; scrcpy --version"
+        )));
+        fs::write(paths.scripts_dir().join("check.ps1"), "scrcpy --version")?;
+        let file = command("powershell", "check.ps1", false)?;
+        assert!(file.get_args().any(|s| s == "-File"));
+        assert!(!file
+            .get_args()
+            .any(|s| s.to_string_lossy().contains("function scrcpy")));
+
+        if cfg!(windows) {
+            fs::write(
+                paths.scripts_dir().join("check.bat"),
+                b"@echo off\r\nSCRCPY.exe --version",
+            )?;
+            for source in ["scrcpy --version", "check.bat"] {
+                let cmd = command("batch", source, false)?;
+                assert_eq!(dirs(&cmd), scrcpy_first);
+                assert_eq!(command_env(&cmd, "ADB"), root.join("adb/adb.exe"));
+                assert_eq!(
+                    command_env(&cmd, "SCRCPY_SERVER_PATH"),
+                    root.join("mirror/scrcpy-server")
+                );
+            }
+            assert_eq!(
+                dirs(&command("batch", "adb version\nscrcpy --version", true)?),
+                adb_first
+            );
+            assert_eq!(
+                dirs(&command("batch", "echo scrcpy_helper myscrcpy", false)?),
+                adb_first
+            );
         }
         Ok(())
     }

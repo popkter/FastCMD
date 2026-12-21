@@ -19,6 +19,19 @@ fn is_bin(dir: &Path) -> bool {
     })
 }
 
+pub(crate) fn adb_shadows_scrcpy(adb: &Path, scrcpy: &Path) -> bool {
+    adb.parent() != scrcpy.parent()
+        && adb
+            .parent()
+            .is_some_and(|dir| dir.join("scrcpy.exe").is_file() || dir.join("scrcpy").is_file())
+}
+
+pub(crate) fn scrcpy_dir_has_adb(scrcpy: &Path) -> bool {
+    scrcpy
+        .parent()
+        .is_some_and(|dir| dir.join("adb.exe").is_file() || dir.join("adb").is_file())
+}
+
 fn merged_path(dirs: Vec<PathBuf>, inherited: Option<std::ffi::OsString>) -> AppResult<String> {
     let mut seen = HashSet::new();
     let paths = dirs
@@ -80,16 +93,10 @@ pub(crate) fn runtime_env(
             ));
         }
         if let Some(dir) = scrcpy.parent() {
+            // Reorder only if doing so cannot shadow the selected adb.
             let shadows_scrcpy = scrcpy_program.is_none()
-                && adb.and_then(Path::parent).is_some_and(|other| {
-                    other != dir
-                        && ["scrcpy.exe", "scrcpy"]
-                            .iter()
-                            .any(|name| other.join(name).is_file())
-                        && !["adb.exe", "adb"]
-                            .iter()
-                            .any(|name| dir.join(name).is_file())
-                });
+                && adb.is_some_and(|adb| adb_shadows_scrcpy(adb, &scrcpy))
+                && !scrcpy_dir_has_adb(&scrcpy);
             if shadows_scrcpy {
                 dirs.insert(0, dir.to_owned());
             } else {
