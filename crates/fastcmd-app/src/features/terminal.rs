@@ -938,10 +938,12 @@ mod tests {
         fs::write(root.join("adb/scrcpy.exe"), "wrong scrcpy")?;
         fs::write(root.join("mirror/adb.exe"), "wrong adb")?;
         let vars = manager.terminal_env(&config)?;
+        // Read the pipe without relying on cmd's command extensions or delayed expansion.
         let script = format!(
             r#"adb /d /c echo ADB_OK;
             scrcpy /d /c echo SCRCPY_OK;
-            'SCRCPY_STDIN_OK' | scrcpy /d /v:on /c 'set /p value= & echo !value!';
+            $received = 'pipe data' | scrcpy /d /e:off /v:off /c findstr.exe /r .;
+            if ($LASTEXITCODE -eq 0 -and $received -ceq 'pipe data') {{ 'SCRCPY_STDIN_OK' }};
             scrcpy /d /c exit 7;
             if (!$? -and $LASTEXITCODE -eq 7) {{ 'SCRCPY_FAILURE_OK' }};
             function global:scrcpy {{ 'PROFILE_SCRCPY' }};
