@@ -78,9 +78,24 @@ Item {
 
     Connections {
         target: root.controller
+        ignoreUnknownSignals: true
         function onSelectedToolChanged() {
             root.userResized = false
             Qt.callLater(root.applyDefaultHeight)
+            Qt.callLater(function() { consoleOutput.syncFullOutput() })
+        }
+        function onConsoleDelta(reset, trimmedLines, appendedText) {
+            consoleOutput.deltaSeen = true
+            consoleOutput.applyConsoleDelta(reset, trimmedLines, appendedText)
+        }
+        function onConsoleTextChanged() {
+            // Fallback full sync for notifications not paired with a delta
+            // (selection switches, plain property-driven controllers).
+            if (consoleOutput.deltaSeen) {
+                consoleOutput.deltaSeen = false
+                return
+            }
+            Qt.callLater(function() { consoleOutput.syncFullOutput() })
         }
     }
 
@@ -200,7 +215,45 @@ Item {
                 anchors.margins: root.outputViewportMargin
                 clip: true
                 TextArea {
-                    text: root.controller.consoleText
+                    id: consoleOutput
+                    // Incremental console rendering: loaded once and then grown
+                    // through the structured consoleDelta signal instead of
+                    // re-binding the full consoleText string per output batch.
+                    property bool deltaSeen: false
+                    function syncFullOutput() {
+                        const full = root.controller.consoleText
+                        text = full
+                        deltaSeen = false
+                    }
+                    function trimLeadingLines(count) {
+                        if (count <= 0)
+                            return
+                        let cutPos = -1
+                        let remaining = count
+                        for (let i = 0; i < text.length && remaining > 0; ++i) {
+                            if (text.charAt(i) === "\n") {
+                                --remaining
+                                cutPos = i + 1
+                            }
+                        }
+                        if (remaining > 0)
+                            text = ""
+                        else
+                            remove(0, cutPos)
+                    }
+                    function applyConsoleDelta(reset, trimmedLines, appendedText) {
+                        if (reset) {
+                            text = appendedText
+                            return
+                        }
+                        // Append first, trim second: head removals commute with
+                        // tail appends, and this round's evictions (counted in
+                        // trimmedLines) happen while the lines are appended.
+                        if (appendedText.length > 0)
+                            insert(length, appendedText)
+                        trimLeadingLines(trimmedLines)
+                    }
+                    Component.onCompleted: syncFullOutput()
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.WrapAnywhere

@@ -782,7 +782,7 @@ mod tests {
 
     fn test_manager(dir: &Path) -> Result<TestHarness, Box<dyn Error>> {
         let paths = AppPaths::new(dir);
-        paths.ensure()?;
+        fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
         let (events, rx) = tokio::sync::broadcast::channel(256);
         let config = Arc::new(JsonConfigRepository::new(paths.clone()));
         let terminator = create_platform_integration().process_terminator();
@@ -1126,7 +1126,7 @@ mod tests {
     fn reload_scrubs_legacy_ungrouped_and_empty_groups() -> Result<(), Box<dyn Error>> {
         let dir = tempdir()?;
         let paths = AppPaths::new(dir.path());
-        paths.ensure()?;
+        fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
         let config_file = paths.config_file();
         let legacy = serde_json::json!({
             "schema_version": 2,
@@ -1215,7 +1215,7 @@ mod tests {
     async fn resumes_restored_tab_without_plugin() -> Result<(), Box<dyn Error>> {
         let dir = tempdir()?;
         let paths = AppPaths::new(dir.path());
-        paths.ensure()?;
+        fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
         let config = Arc::new(JsonConfigRepository::new(paths));
         config.update(|c| {
             c.terminal.open_groups = vec![TerminalGroupSpec {

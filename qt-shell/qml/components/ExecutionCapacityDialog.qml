@@ -11,8 +11,13 @@ AppDialog {
     animatePresentation: true
 
     required property var controller
+    // Hosts that open the dialog themselves (palette window, main window when
+    // the palette is visible) disable the signal-driven auto-open and call
+    // openForCapacity explicitly instead.
+    property bool autoOpen: true
     property string victimTitle: ""
     property string requestedTitle: ""
+    property bool pending: false
 
     compactLayout: true
     width: Math.min(Theme.compactDialogWidth, parent ? parent.width - 24 : Theme.compactDialogWidth)
@@ -21,12 +26,26 @@ AppDialog {
     anchors.centerIn: Overlay.overlay
     modal: true
     closePolicy: Popup.NoAutoClose
+    function openForCapacity(victim, requested) {
+        victimTitle = victim
+        requestedTitle = requested
+        pending = true
+        open()
+    }
+    // A window hide, Alt+F4 or a programmatic close must also release the
+    // backend's single pending replacement, before the exit animation ends.
+    onAboutToHide: {
+        if (pending) {
+            pending = false
+            controller.cancelExecutionReplacement()
+        }
+    }
     Connections {
         target: root.controller
         function onExecutionCapacityRequested(victimTitle, requestedTitle) {
-            root.victimTitle = victimTitle
-            root.requestedTitle = requestedTitle
-            root.open()
+            if (!root.autoOpen)
+                return
+            root.openForCapacity(victimTitle, requestedTitle)
         }
     }
 
@@ -57,12 +76,7 @@ AppDialog {
                 text: "取消"
                 iconName: "close"
                 tonal: true
-                onClicked: {
-                    if (root.closing)
-                        return
-                    root.close()
-                    root.controller.cancelExecutionReplacement()
-                }
+                onClicked: root.close()
             }
             DialogActionButton {
                 implicitHeight: Theme.controlHeight
@@ -70,8 +84,9 @@ AppDialog {
                 primaryAction: true
                 iconName: "play_arrow"
                 onClicked: {
-                    if (root.closing)
+                    if (!root.pending || root.closing)
                         return
+                    root.pending = false
                     root.close()
                     root.controller.confirmExecutionReplacement()
                 }

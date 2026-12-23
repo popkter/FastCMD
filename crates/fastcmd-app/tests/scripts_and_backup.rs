@@ -18,7 +18,7 @@ struct Workspace {
 }
 fn workspace(root: &Path) -> AppResult<Workspace> {
     let paths = AppPaths::new(root);
-    paths.ensure()?;
+    fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
     let catalog = Arc::new(WorkspaceCatalog::load(
         &paths,
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/tools"),

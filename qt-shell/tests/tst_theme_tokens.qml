@@ -15,7 +15,6 @@ Item {
 
         function cleanup() {
             ThemeConfig.resetToDefault(false)
-            LauncherStyle.style = "default"
         }
 
         function loadPresetText(id, directory = "../qml/theme/configs/") {
@@ -965,25 +964,7 @@ Item {
             compare(Theme.primary, "#4090ff")
         }
 
-        function test_launcherPalette() {
-            const keys = [
-                "consoleBorder", "videoSurface", "videoForeground",
-                "terminalSyntaxCommand", "terminalSyntaxWarning", "terminalSyntaxString",
-                "terminalSyntaxSemantic", "terminalSyntaxOperator", "terminalSyntaxError",
-                "terminalHistorySelection", "captionForeground", "captionForegroundInactive",
-                "captionForegroundDisabled", "captionHover", "captionPressed",
-                "captionHoverClassic", "captionPressedClassic", "captionCloseHover",
-                "captionClosePressed", "captionCloseHoverClassic", "captionClosePressedClassic",
-                "captionCloseForeground", "glassPopupTint", "glassPopupBackdrop", "toggleThumb"
-            ]
-            for (const style of ["decade", "zio"]) {
-                LauncherStyle.style = style
-                for (const key of keys) {
-                    const color = LauncherPalette[key]
-                    verify(color !== undefined, style + ": " + key)
-                    verify(/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(String(color)), key)
-                }
-            }
+        function test_terminalGroupColors() {
             compare(Theme.terminalGroupPalette.length, 8)
             compare(Theme.terminalGroupColor("blue"), "#276dc4")
             ThemeConfig.darkMode = true

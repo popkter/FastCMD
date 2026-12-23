@@ -5,6 +5,7 @@ pub mod json_tool_repository;
 pub mod legacy_migration;
 pub mod parameter_state_store;
 pub mod tool_registry;
+pub mod workspace_paths;
 
 use std::{
     fs::{self, File},

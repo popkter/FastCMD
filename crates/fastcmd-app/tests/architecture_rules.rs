@@ -55,6 +55,109 @@ fn domain_crate_has_zero_runtime_or_outer_dependencies() -> io::Result<()> {
 }
 
 #[test]
+fn domain_dependencies_are_pure_implementation_crates() -> io::Result<()> {
+    let manifest = fs::read_to_string(workspace_root().join("crates/fastcmd-domain/Cargo.toml"))?;
+    let whitelist = [
+        "serde",
+        "serde_json",
+        "regex",
+        "thiserror",
+        "uuid",
+        "chrono",
+    ];
+    let mut in_dependencies = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            // The plain `[dependencies]` table and target-specific dependency
+            // tables (`[target.'cfg(...)'.dependencies]`) both count; otherwise a
+            // future dependency could bypass the whitelist through a target
+            // section. dev-dependencies, build-dependencies and other tables
+            // stay out of scope here.
+            let dev_or_build =
+                line.contains("dev-dependencies") || line.contains("build-dependencies");
+            let dependencies_table = line == "[dependencies]"
+                || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
+            in_dependencies = dependencies_table && !dev_or_build;
+            continue;
+        }
+        if !in_dependencies || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // Split on every byte that can follow a dependency key: whitespace,
+        // `=`/`{`/`(` for inline tables, and `.` for `name.workspace` syntax.
+        // Crate names themselves contain only letters, digits, `-` and `_`.
+        let name = line
+            .split([' ', '=', '{', '(', '[', ',', '.'])
+            .next()
+            .unwrap_or_default()
+            .trim_matches('"');
+        assert!(
+            whitelist.contains(&name),
+            "fastcmd-domain dependency `{name}` is outside the pure-domain whitelist {whitelist:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn domain_sources_have_no_filesystem_or_runtime_environment_access() -> io::Result<()> {
+    // Compile-time constants such as `env::consts::OS` stay allowed; anything
+    // that touches the filesystem, spawns processes, reads the environment at
+    // runtime or reaches into native code is forbidden in the domain.
+    let forbidden = [
+        "std::fs",
+        "fs::",
+        "std::process",
+        "process::Command",
+        "env::var",
+        "env::var_os",
+        "env::vars",
+        "env::current_dir",
+        "env::temp_dir",
+        "env::set_var",
+        "directories::",
+        "extern \"system\"",
+        "extern \"C\"",
+        "windows_sys",
+    ];
+    for file in collect_rs_files(&workspace_root().join("crates/fastcmd-domain/src")) {
+        let source = fs::read_to_string(&file)?;
+        for pattern in forbidden {
+            assert!(
+                !source.contains(pattern),
+                "{} must not contain `{pattern}` (domain stays free of filesystem and runtime OS access)",
+                file.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn app_sources_avoid_direct_win32_or_native_ffi() -> io::Result<()> {
+    let forbidden = [
+        "extern \"system\"",
+        "extern \"C\"",
+        "windows_sys",
+        "MultiByteToWideChar",
+        "GetACP",
+        "GetOEMCP",
+    ];
+    for file in collect_rs_files(&workspace_root().join("crates/fastcmd-app/src")) {
+        let source = fs::read_to_string(&file)?;
+        for pattern in forbidden {
+            assert!(
+                !source.contains(pattern),
+                "{} must not contain `{pattern}` (route Win32 calls through fastcmd-platform)",
+                file.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn backend_crates_do_not_depend_on_outer_layers() -> io::Result<()> {
     for (crate_name, forbidden) in [
         (

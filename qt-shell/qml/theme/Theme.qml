@@ -27,12 +27,6 @@ QtObject {
     readonly property var glassMaterial: ThemeConfig.activeMaterial
 
     function paletteFor(target) {
-        const item = target && target.contentItem !== undefined ? target.contentItem : target
-        let host = item ? item.Window.window : null
-        while (host) {
-            if (host.floatingStylePalette) return host.floatingStylePalette
-            host = host.transientParent || null
-        }
         return Theme
     }
 

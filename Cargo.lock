@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "fastcmd-app"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "chrono",
  "fastcmd-domain",
@@ -290,19 +290,17 @@ dependencies = [
 
 [[package]]
 name = "fastcmd-domain"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
- "directories",
  "regex",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "fastcmd-ffi"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "base64 0.22.1",
  "fastcmd-app",
@@ -321,8 +319,9 @@ dependencies = [
 
 [[package]]
 name = "fastcmd-infra"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
+ "directories",
  "fastcmd-domain",
  "fastcmd-platform",
  "flate2",
@@ -346,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "fastcmd-platform"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "fastcmd-domain",
  "serde",

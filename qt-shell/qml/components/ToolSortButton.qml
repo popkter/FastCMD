@@ -27,7 +27,7 @@ PrimaryButton {
     implicitHeight: 40
     compact: true
     text: "排序：" + root.controller.toolSortModeLabel
-    iconName: cycleOnClick ? options[modeIndex].icon : "sort"
+    iconName: options[modeIndex].icon
     showHoverTips: false
     glyphSize: 24
     tonal: true

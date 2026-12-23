@@ -26,6 +26,13 @@ Rectangle {
         lastRunDurationText = ""
         if (cardMode)
             consoleExpanded = (displayedTool.parameters || []).length === 0 || controller.running
+        // A different tool means a different console buffer: reload once.
+        if (consoleText)
+            consoleText.syncFullOutput()
+    }
+    onControllerChanged: {
+        if (consoleText)
+            consoleText.syncFullOutput()
     }
     property bool consoleMaximized: false
     property real consoleMaximizeProgress: consoleMaximized ? 1 : 0
@@ -39,12 +46,15 @@ Rectangle {
         }
     }
     property bool splitConsole: false
+    // Hosts that own a dedicated run action (e.g. the command palette footer)
+    // set this to false to suppress the duplicate header run button.
+    property bool showHeaderRunButton: true
     property bool cardMode: false
     property bool consoleExpanded: cardMode ? (displayedTool.parameters || []).length === 0 || controller.running
-        : decadeCardLayout ? controller.running : !splitConsole || controller.running
+        : !splitConsole || controller.running
     property real consoleReveal: consoleExpanded ? 1 : 0
     Behavior on consoleReveal {
-        enabled: root.splitConsole || root.decadeCardLayout
+        enabled: root.splitConsole
         NumberAnimation {
             objectName: "customConsoleRevealAnimation"
             duration: root.cardMode && Theme.reducedMotion ? 0 : Theme.motionStandard
@@ -66,20 +76,20 @@ Rectangle {
             lastRunDurationText = secs.toFixed(2) + "s"
             runStartedAtMs = 0
         }
-        if ((splitConsole || decadeCardLayout) && executionRunning)
+        if (splitConsole && executionRunning)
             consoleExpanded = true
     }
     property bool allowManagement: true
     property bool actionsInTitleBar: false
     property bool deviceInTitleBar: false
+    // True while the inline Android device selector (or its tooltip) is open.
+    readonly property bool devicePopupOpen: inlineDeviceSelector.overlayVisible
     property bool externalRun: false
     property bool submitParametersOnEnter: false
     property bool compactLayout: false
-    property bool decadeCardLayout: false
     property bool sharedCardBackground: false
     property bool showHeading: true
-    readonly property bool cardTypography: decadeCardLayout
-    property real panelPadding: decadeCardLayout ? LauncherStyle.decadeCardPadding : compactLayout ? Theme.space8 : Theme.detailPanelPadding
+    property real panelPadding: compactLayout ? Theme.space8 : Theme.detailPanelPadding
     property real minimumFormReservedHeight: Theme.detailFormReservedHeight
     readonly property bool narrowManagementLayout: allowManagement && width < Theme.detailCompactWidth
     readonly property bool compactConsoleActions: consolePanel.width < (splitConsole ? 560 : 458)
@@ -97,10 +107,10 @@ Rectangle {
     signal toastRequested(string message, bool error)
 
     radius: Theme.radiusMedium
-    color: sharedCardBackground || _visualPalette.glassMode || splitConsole || decadeCardLayout ? "transparent" : _visualPalette.surfaceContainerLow
+    color: sharedCardBackground || _visualPalette.glassMode || splitConsole ? "transparent" : _visualPalette.surfaceContainerLow
     GlassSurface {
         anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
-        visible: _visualPalette.glassMode && !root.sharedCardBackground && !root.splitConsole && !root.decadeCardLayout
+        visible: _visualPalette.glassMode && !root.sharedCardBackground && !root.splitConsole
     }
     border.width: 0
     clip: true
@@ -196,7 +206,7 @@ Rectangle {
         Item {
             id: header
             objectName: "customScriptHeading"
-            visible: root.showHeading && !root.decadeCardLayout
+            visible: root.showHeading
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -240,8 +250,7 @@ Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
                             text: root.displayedTool.title || "请选择脚本"
                             color: _visualPalette.textPrimary
-                            font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTitleSize
-                                : root.compactLayout ? Theme.fontSectionTitle : Theme.fontDetailTitle
+                            font.pixelSize: root.compactLayout ? Theme.fontSectionTitle : Theme.fontDetailTitle
                             font.weight: Font.Bold
                             elide: Text.ElideRight
                         }
@@ -269,8 +278,7 @@ Rectangle {
                         text: root.displayedTool.id ? (root.displayedTool.description || "").trim() : "选择脚本以查看参数、运行状态和输出"
                         visible: text.length > 0
                         color: _visualPalette.textSecondary
-                        font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTextSize
-                            : root.compactLayout ? Theme.fontSupporting : Theme.fontBody
+                        font.pixelSize: root.compactLayout ? Theme.fontSupporting : Theme.fontBody
                         wrapMode: root.compactLayout ? Text.Wrap : Text.NoWrap
                         maximumLineCount: root.compactLayout ? 2 : 1
                         elide: Text.ElideRight
@@ -310,7 +318,7 @@ Rectangle {
                 }
                 PrimaryButton {
                     objectName: "customHeaderRunButton"
-                    visible: root.splitConsole
+                    visible: root.splitConsole && root.showHeaderRunButton
                     enabled: !!root.displayedTool.id
                     text: root.controller.running ? "停止运行" : "运行脚本"
                     iconName: root.controller.running ? "stop" : "play_arrow"
@@ -458,8 +466,6 @@ Rectangle {
                     controller: root.controller
                     parameterValues: root.parameterValues
                     compactLayout: root.compactLayout
-                    decadeCardLayout: root.decadeCardLayout
-                    cardTypography: root.cardTypography
                     submitOnEnter: root.submitParametersOnEnter
                     missingParameterIds: root.missingParameterIds
                     onParameterEdited: parameterId => {
@@ -535,7 +541,7 @@ Rectangle {
                 }
                 PrimaryButton {
                     id: editButton
-                    showHoverTips: !root.decadeCardLayout && compact
+                    showHoverTips: compact
                     objectName: "customEditButton"
                     visible: root.allowManagement
                     width: root.narrowManagementLayout
@@ -558,7 +564,7 @@ Rectangle {
 
                 PrimaryButton {
                     objectName: "customDeleteButton"
-                    showHoverTips: !root.decadeCardLayout && compact
+                    showHoverTips: compact
                     visible: root.allowManagement
                     width: root.narrowManagementLayout
                         ? actionFlow.halfButtonWidth : Theme.detailActionWidth
@@ -588,7 +594,7 @@ Rectangle {
 
                 PrimaryButton {
                     id: runButton
-                    showHoverTips: !root.decadeCardLayout && compact
+                    showHoverTips: compact
                     objectName: "customRunButton"
                     width: root.allowManagement
                         ? (root.narrowManagementLayout
@@ -755,7 +761,7 @@ Rectangle {
             anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
             tintColor: _visualPalette.consoleBackground; tintStrength: 0.94
         }
-        border.width: root.decadeCardLayout || root.cardMode ? Theme.borderWidthThin : 0
+        border.width: root.cardMode ? Theme.borderWidthThin : 0
         border.color: root.cardMode ? _visualPalette.consoleBorder : _visualPalette.outline
         clip: true
 
@@ -793,23 +799,13 @@ Rectangle {
                 anchors.leftMargin: root.cardMode ? 8 : root.compactConsoleActions ? 12 : 15
                 anchors.rightMargin: root.cardMode ? 8 : root.compactConsoleActions ? 12 : 15
                 spacing: root.cardMode ? 4 : root.compactConsoleActions ? 6 : 10
-                MaterialIcon {
-                    visible: root.decadeCardLayout
-                    icon: "terminal"; iconSize: 24; color: _visualPalette.consoleText
-                }
                 Text {
                     text: "控制台输出"; color: _visualPalette.consoleText
-                    font.pixelSize: root.cardMode ? Theme.fontCaption : root.cardTypography ? LauncherStyle.decadeCardTextSize : Theme.fontSupporting
-                    font.weight: _visualPalette.glassMode && root.cardTypography ? Font.Bold : Font.DemiBold
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: root.decadeCardLayout
-                        onClicked: root.consoleExpanded = !root.consoleExpanded
-                    }
+                    font.pixelSize: root.cardMode ? Theme.fontCaption : Theme.fontSupporting
+                    font.weight: Font.DemiBold
                 }
                 Item { visible: !root.compactConsoleActions; Layout.preferredWidth: 20 }
                 Rectangle {
-                    visible: !root.decadeCardLayout
                     Layout.preferredWidth: 8
                     Layout.preferredHeight: 8
                     radius: Theme.radiusTiny
@@ -817,7 +813,7 @@ Rectangle {
                     Accessible.name: root.controller.statusText
                 }
                 Text {
-                    visible: !root.decadeCardLayout && root.showConsoleStatusText
+                    visible: root.showConsoleStatusText
                     Layout.maximumWidth: root.cardMode ? 62 : root.splitConsole ? (root.compactConsoleActions ? 74 : 140) : implicitWidth
                     elide: Text.ElideRight
                     text: root.controller.statusText
@@ -831,7 +827,7 @@ Rectangle {
                     color: Qt.alpha(_visualPalette.consoleMuted, 0.12)
                     objectName: "customConsoleLineCount"
                     readonly property int consoleLineCount: consoleText.consoleLineCount
-                    visible: !root.decadeCardLayout && !root.compactConsoleActions && consoleLineCount > 0
+                    visible: !root.compactConsoleActions && consoleLineCount > 0
                     property alias text: lineCountText.text
                     Text {
                         id: lineCountText
@@ -846,8 +842,7 @@ Rectangle {
                 PrimaryButton {
                     id: consoleCopyButton
                     objectName: "customConsoleCopyButton"
-                    showHoverTips: !root.decadeCardLayout && compact
-                    visible: !root.decadeCardLayout
+                    showHoverTips: compact
                     implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 62
                     implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
@@ -877,15 +872,14 @@ Rectangle {
                 }
                 PrimaryButton {
                     objectName: "customConsoleClearButton"
-                    showHoverTips: !root.decadeCardLayout && compact
-                    visible: !root.decadeCardLayout || root.consoleExpanded
+                    showHoverTips: compact
                     implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 62
                     implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
                     text: "清空"
                     enabled: consoleText.text.length > 0
                     disabledOpacity: 0.55
-                    iconName: root.decadeCardLayout ? "delete_outline" : "delete_sweep"
+                    iconName: "delete_sweep"
                     compact: root.compactConsoleActions
                     Accessible.name: "清空控制台输出"
                     tonal: true
@@ -909,7 +903,7 @@ Rectangle {
                 }
                 PrimaryButton {
                     objectName: "customConsoleMaximizeButton"
-                    showHoverTips: !root.decadeCardLayout && compact
+                    showHoverTips: compact
                     visible: root.splitConsole
                     implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 76
                     implicitHeight: root.cardMode ? 28 : 30
@@ -938,14 +932,12 @@ Rectangle {
                 }
                 PrimaryButton {
                     objectName: "customConsoleToggle"
-                    showHoverTips: !root.decadeCardLayout && compact
+                    showHoverTips: compact
                     implicitWidth: root.cardMode ? 26 : root.compactConsoleActions ? 30 : 66
                     implicitHeight: root.cardMode ? 28 : 30
                     radius: Theme.radiusTiny
                     text: root.consoleExpanded ? "收起" : "展开"
-                    iconName: root.decadeCardLayout
-                        ? (root.consoleExpanded ? "expand_less" : "expand_more")
-                        : (root.consoleExpanded ? "expand_more" : "expand_less")
+                    iconName: root.consoleExpanded ? "expand_more" : "expand_less"
                     compact: root.compactConsoleActions
                     Accessible.name: root.consoleExpanded ? "收起控制台输出" : "展开控制台输出"
                     tonal: true
@@ -991,6 +983,27 @@ Rectangle {
             }
         }
 
+        // Structured console increment from the controller. Replaying these
+        // deltas keeps this TextArea byte-identical to controller.consoleText
+        // without ever transferring the full string per output batch.
+        Connections {
+            target: root.controller
+            ignoreUnknownSignals: true
+            function onConsoleDelta(reset, trimmedLines, appendedText) {
+                consoleText.deltaSeen = true
+                consoleText.applyConsoleDelta(reset, trimmedLines, appendedText)
+            }
+            function onConsoleTextChanged() {
+                // Fallback full sync for notifications that were not paired
+                // with a delta (selection switches, mock controllers).
+                if (consoleText.deltaSeen) {
+                    consoleText.deltaSeen = false
+                    return
+                }
+                Qt.callLater(function() { consoleText.syncFullOutput() })
+            }
+        }
+
         DesktopScrollView {
             id: consoleScroll
             objectName: "customConsoleScroll"
@@ -1012,44 +1025,69 @@ Rectangle {
                 id: consoleText
                 objectName: "customConsoleText"
                 width: consoleScroll.availableWidth
-                // Keep the document alive while output grows. Replacing text on
-                // every batch resets layout and the viewport before tail scrolling.
-                property string output: root.controller.consoleText
-                property string renderedOutput: ""
+                // Incremental console rendering: the document is loaded once per
+                // tool/controller and then grown through the structured
+                // consoleDelta signal (append-only insert plus head trimming).
+                // The full consoleText property is never re-bound, so a batch of
+                // output costs O(delta) instead of an O(N) copy plus compare.
                 property int renderedNewlineCount: 0
+                // Set when a consoleDelta arrived for the current notification
+                // round; lets the consoleTextChanged fallback distinguish a
+                // delta-driven update (already applied) from a selection switch
+                // or a plain property-driven controller (tests, mocks).
+                property bool deltaSeen: false
                 readonly property int consoleLineCount: renderedNewlineCount
-                    + (renderedOutput.length > 0 && !renderedOutput.endsWith("\n") ? 1 : 0)
+                    + (text.length > 0 && !text.endsWith("\n") ? 1 : 0)
                 function countNewlines(value) {
                     let count = 0
                     for (let i = value.indexOf("\n"); i >= 0; i = value.indexOf("\n", i + 1))
                         ++count
                     return count
                 }
-                property string renderedToolId: ""
-                property string toolId: root.displayedToolId
-                onToolIdChanged: updateOutput()
-                function updateOutput() {
-                    if (toolId !== renderedToolId) {
-                        text = output
-                        renderedNewlineCount = countNewlines(output)
-                        renderedOutput = output
-                        renderedToolId = toolId
-                        return
-                    }
-                    if (output === renderedOutput)
-                        return
-                    if (output.startsWith(renderedOutput)) {
-                        const appended = output.slice(renderedOutput.length)
-                        insert(length, appended)
-                        renderedNewlineCount += countNewlines(appended)
-                    } else {
-                        text = output // Clear or bounded-history truncation.
-                        renderedNewlineCount = countNewlines(output)
-                    }
-                    renderedOutput = output
+                function syncFullOutput() {
+                    const full = root.controller.consoleText
+                    text = full
+                    renderedNewlineCount = countNewlines(full)
+                    deltaSeen = false
                 }
-                onOutputChanged: updateOutput()
-                Component.onCompleted: updateOutput()
+                function trimLeadingLines(count) {
+                    if (count <= 0)
+                        return
+                    let cutPos = -1
+                    let remaining = count
+                    for (let i = 0; i < text.length && remaining > 0; ++i) {
+                        if (text.charAt(i) === "\n") {
+                            --remaining
+                            cutPos = i + 1
+                        }
+                    }
+                    if (remaining > 0) {
+                        // Fewer lines than requested: bounded history already
+                        // removed everything.
+                        text = ""
+                        renderedNewlineCount = 0
+                    } else {
+                        remove(0, cutPos)
+                        renderedNewlineCount = Math.max(0, renderedNewlineCount - count)
+                    }
+                }
+                function applyConsoleDelta(reset, trimmedLines, appendedText) {
+                    if (reset) {
+                        text = appendedText
+                        renderedNewlineCount = countNewlines(appendedText)
+                        return
+                    }
+                    // Append first, trim second: head removals commute with
+                    // tail appends, and this round's evictions (counted in
+                    // trimmedLines) happen while the lines are appended, so
+                    // they can remove more lines than the old text held.
+                    if (appendedText.length > 0) {
+                        insert(length, appendedText)
+                        renderedNewlineCount += countNewlines(appendedText)
+                    }
+                    trimLeadingLines(trimmedLines)
+                }
+                Component.onCompleted: syncFullOutput()
                 textFormat: TextEdit.PlainText
                 readOnly: true
                 selectByMouse: true
@@ -1087,7 +1125,7 @@ Rectangle {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: root.splitConsole && consoleScroll.height > 96
-                text: root.cardMode ? "点击下方按钮运行脚本" : "点击右上角「运行脚本」或在参数框按 Enter 执行"
+                text: root.cardMode || !root.showHeaderRunButton ? "点击下方按钮运行脚本" : "点击右上角「运行脚本」或在参数框按 Enter 执行"
                 color: _visualPalette.consoleMuted
                 opacity: 0.78
                 font.pixelSize: Theme.fontSmall

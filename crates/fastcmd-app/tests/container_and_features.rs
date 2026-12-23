@@ -99,14 +99,13 @@ async fn composition_restores_playlists_and_groups_and_shutdown_releases_resourc
             .is_some_and(|t| t.executor.command == d.command));
     }
     app.launcher.set_visible(true)?;
+    // Both styles use the shared edge-drawer geometry; only Card can expand.
     let mut positions = vec![];
-    for style in [
-        LauncherStyle::Default,
-        LauncherStyle::Decade,
-        LauncherStyle::Zio,
-    ] {
+    for style in [LauncherStyle::Card, LauncherStyle::Panel] {
         app.launcher.set_strategy(style)?;
         assert_eq!(app.launcher.state().style, style);
+        app.launcher.set_expanded(true)?;
+        assert_eq!(app.launcher.state().expanded, style == LauncherStyle::Card);
         positions.push(
             app.launcher
                 .geometry(
@@ -118,8 +117,11 @@ async fn composition_restores_playlists_and_groups_and_shutdown_releases_resourc
                 .0,
         );
     }
-    assert!(positions.windows(2).all(|p| p[0] != p[1]));
+    assert_eq!(positions.len(), 2);
+    assert_eq!(positions[0], positions[1]);
+    app.launcher.set_strategy(LauncherStyle::Card)?;
     app.launcher.set_expanded(true)?;
+    assert!(app.launcher.state().expanded);
     if let Some(change) = desktop.changed.lock().as_ref() {
         change(ForegroundWindowInfo {
             pid: 1,
@@ -129,9 +131,9 @@ async fn composition_restores_playlists_and_groups_and_shutdown_releases_resourc
     }
     assert!(!app.launcher.state().expanded);
     app.launcher.open_card("window-1")?;
-    app.launcher.return_card("window-1")?;
-    assert!(app.launcher.state().returning_cards.contains("window-1"));
+    assert!(app.launcher.state().open_cards.contains("window-1"));
     app.launcher.close_card("window-1")?;
+    assert!(!app.launcher.state().open_cards.contains("window-1"));
     let g = app.terminal.create_group("Group".into(), "blue".into())?;
     let g2 = app.terminal.create_group("Two".into(), "teal".into())?;
     app.terminal
@@ -207,7 +209,7 @@ async fn composition_restores_playlists_and_groups_and_shutdown_releases_resourc
     assert!(app.video_preview.seek(0.0).is_err());
     drop(app);
     let app = build(temp.path(), Arc::default())?;
-    assert_eq!(app.launcher.state().style, LauncherStyle::Zio);
+    assert_eq!(app.launcher.state().style, LauncherStyle::Card);
     assert_eq!(
         app.video_preview.playlist().selected,
         Some(strip_verbatim_prefix(b.canonicalize()?))

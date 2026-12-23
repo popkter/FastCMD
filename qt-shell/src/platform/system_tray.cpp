@@ -115,6 +115,7 @@ SystemTrayController::SystemTrayController(QApplication *app, QObject *parent)
 #endif
     m_tray->setToolTip(QStringLiteral("FastCmd"));
     m_menu->addAction(QStringLiteral("显示主界面"), this, &SystemTrayController::show_window);
+    m_paletteAction = m_menu->addAction(QStringLiteral("自定义脚本"), this, &SystemTrayController::commandPaletteRequested);
     m_menu->addMenu(m_presetMenu);
     m_menu->addMenu(m_recentMenu);
     m_menu->addSeparator();
@@ -138,6 +139,14 @@ SystemTrayController::~SystemTrayController() {
 
 void SystemTrayController::setAppController(AppController *controller) { m_controller = controller; }
 void SystemTrayController::setMainWindow(QWindow *window) { m_window = window; }
+
+void SystemTrayController::setPaletteShortcutHint(const QString &shortcut) {
+    if (!m_paletteAction) return;
+    const QString trimmed = shortcut.trimmed();
+    m_paletteAction->setText(trimmed.isEmpty()
+        ? QStringLiteral("自定义脚本")
+        : QStringLiteral("自定义脚本 (%1)").arg(trimmed));
+}
 
 void SystemTrayController::show_window() {
     if (!m_window || m_quitting) return;

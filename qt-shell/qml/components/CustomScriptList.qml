@@ -12,25 +12,12 @@ Item {
     required property var controller
     required property var listModel
     property string searchQuery: ""
-    property string kindFilter: "all"
     property bool quickLaunch: false
     property bool showSearchAndFilters: true
-    property bool showKindFilters: true
-    onShowSearchAndFiltersChanged: if (!showSearchAndFilters) kindFilter = "all"
-    onShowKindFiltersChanged: if (!showKindFilters) kindFilter = "all"
-    property alias cardStore: sharedCards
-    property bool continuousRecall: false
-    property real deckCardWidth: 0
-    readonly property bool deckMode: quickLaunch && LauncherStyle.decade
-    readonly property bool modernDrawer: quickLaunch && !LauncherStyle.mechanical
-    readonly property bool layoutSettling: collectionView ? collectionView.settling : false
-    readonly property int pendingLaunchCount: collectionView ? collectionView.pendingLaunchCount : 0
-    readonly property ScriptCollectionView collectionView: viewLoader.item as ScriptCollectionView
+    readonly property bool modernDrawer: quickLaunch
+    readonly property StandardScriptList collectionView: viewLoader.item as StandardScriptList
     readonly property bool menuOpen: sortButton.menuOpen
-    readonly property int visibleCount: {
-        const count = listModel.count;
-        return listModel.countForKind(kindFilter);
-    }
+    readonly property int visibleCount: listModel ? listModel.count : 0
     signal searchEdited(string query)
     signal toolActivated(string toolId)
     signal toolActivatedAt(string toolId, rect sourceRect)
@@ -38,39 +25,12 @@ Item {
     signal reorderFailed()
     signal searchSubmitRequested()
 
-    // Keep face ownership outside the replaceable view, including while a card
-    // is in a native execution window or the user switches themes.
-    ScriptCardStore {
-        id: sharedCards
-    }
-    function takeCardFace(id) {
-        return sharedCards.borrow(id);
-    }
-    function cancelCardLaunch(id) {
-        sharedCards.unlend(id);
-    }
-    function returnCardRect(id) {
-        return collectionView ? collectionView.returnCardRect(id) : Qt.rect(0, 0, 0, 0);
-    }
-    function dockCardFace(id, face) {
-        if (!face)
-            return;
-        sharedCards.accept(id, face);
-        controller.setCardOpen(id, false);
-        if (collectionView) collectionView.dockCardFace(id, face);
-    }
-    function activateTool(id, row) {
-        collectionView.activateTool(id, row);
-    }
-    function cancelPendingLaunches() {
-        if (collectionView) collectionView.cancelPendingLaunches();
-    }
-    function closeMenus() {
-        sortButton.closeMenu();
-    }
     function focusSearch() {
         searchField.forceActiveFocus();
         searchField.selectAll();
+    }
+    function closeMenus() {
+        sortButton.closeMenu();
     }
     function navigateTo(id) {
         if (quickLaunch)
@@ -78,24 +38,13 @@ Item {
         else
             toolActivated(id);
     }
+
     Component {
         id: standardView
         StandardScriptList {
             controller: root.controller
             listModel: root.listModel
-            kindFilter: root.kindFilter
             quickLaunch: root.quickLaunch
-        }
-    }
-    Component {
-        id: decadeView
-        DecadeScriptDeck {
-            cardWidthLimit: root.deckCardWidth
-            controller: root.controller
-            listModel: root.listModel
-            kindFilter: root.kindFilter
-            cardStore: sharedCards
-            continuousRecall: root.continuousRecall
         }
     }
     Connections {
@@ -146,14 +95,16 @@ Item {
                     root.collectionView.selectAdjacent(1)
                 }
             }
-            Keys.onReturnPressed: function(event) {
+            function submitSearch(event) {
+                event.accepted = false
+                if (inputMethodComposing || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier)
+                    return
                 event.accepted = true
-                root.searchSubmitRequested()
+                if (!event.isAutoRepeat)
+                    root.searchSubmitRequested()
             }
-            Keys.onEnterPressed: function(event) {
-                event.accepted = true
-                root.searchSubmitRequested()
-            }
+            Keys.onReturnPressed: function(event) { submitSearch(event) }
+            Keys.onEnterPressed: function(event) { submitSearch(event) }
             background: Rectangle {
                 radius: Theme.radiusSmall
                 color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
@@ -171,122 +122,18 @@ Item {
             }
         }
 
-        Item {
-            id: filterStrip
-            property bool pointerSelecting: false
-            visible: root.showSearchAndFilters && root.showKindFilters
-            Layout.fillWidth: true
-            implicitHeight: filterOptions.implicitHeight
-
-            Item { id: filterBaseLayer; anchors.fill: parent }
-
-            SlidingSelection {
-                id: filterSelection
-                objectName: "scriptFilterSelectionBackground"
-                currentItem: filterOptions.children.find(item => item.filterValue === root.kindFilter) ?? null
-                animateChange: filterStrip.pointerSelecting
-                radius: currentItem?.cornerRadius ?? Theme.radiusSmall
-                color: !root.modernDrawer && _visualPalette.glassMode ? "transparent" : _visualPalette.primaryContainer
-                border.color: root.modernDrawer ? _visualPalette.primary : _visualPalette.listSelected
-                GlassSurface {
-                    anchors.fill: parent
-                    cornerRadius: filterSelection.radius
-                    visible: !root.modernDrawer && _visualPalette.glassMode
-                    tintColor: _visualPalette.primaryContainer
-                }
-            }
-
-            Flow {
-                id: filterOptions
-                width: parent.width
-                spacing: 6
-                Repeater {
-                    model: [
-                        { label: "全部", value: "all", width: 52 },
-                        { label: "ADB", value: "batch", width: 54 },
-                        { label: "PowerShell", value: "powershell", width: 95 },
-                        { label: "Python", value: "python", width: 69 }
-                    ]
-                    delegate: Item {
-                        id: filterChip
-                        required property var modelData
-                        readonly property string filterValue: modelData.value
-                        readonly property real cornerRadius: root.modernDrawer ? height / 2 : Theme.radiusSmall
-                        objectName: "scriptFilter_" + filterValue
-                        width: root.modernDrawer ? Math.ceil(labelMetrics.advanceWidth) + 18 : modelData.width
-                        height: root.modernDrawer ? 24 : 28
-
-                        TextMetrics {
-                            id: labelMetrics
-                            text: filterLabel.text
-                            font.pixelSize: Theme.fontCaption
-                            font.weight: Font.DemiBold
-                        }
-                        Rectangle {
-                            parent: filterBaseLayer
-                            x: filterChip.x; y: filterChip.y
-                            width: filterChip.width; height: filterChip.height
-                            radius: filterChip.cornerRadius
-                            color: root.modernDrawer ? (filterMouse.containsMouse ? _visualPalette.surfaceContainer : "transparent")
-                                : _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
-                            border.color: root.modernDrawer ? _visualPalette.outlineVariant : _visualPalette.outline
-                            GlassSurface {
-                                anchors.fill: parent; cornerRadius: filterChip.cornerRadius
-                                visible: !root.modernDrawer && _visualPalette.glassMode
-                                tintColor: _visualPalette.surfaceContainerLow
-                            }
-                        }
-                        Text {
-                            id: filterLabel
-                            anchors.centerIn: parent
-                            text: filterChip.modelData.label
-                            color: filterSelection.covers(filterChip)
-                                ? (root.modernDrawer ? _visualPalette.primaryText : _visualPalette.primary) : _visualPalette.textSecondary
-                            font.weight: root.modernDrawer && root.kindFilter === filterChip.filterValue ? Font.DemiBold : Font.Normal
-                            font.pixelSize: Theme.fontCaption
-                        }
-                        MouseArea {
-                            id: filterMouse
-                            hoverEnabled: root.modernDrawer
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                filterStrip.pointerSelecting = true
-                                root.kindFilter = filterChip.filterValue
-                                filterStrip.pointerSelecting = false
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         RowLayout {
-            visible: !root.deckMode
             Layout.fillWidth: true
             Layout.preferredHeight: 24
             Layout.topMargin: 3
-            Row {
-                visible: root.deckMode
-                spacing: 2
-                Repeater {
-                    model: 7
-                    Rectangle {
-                        required property int index
-                        width: index % 3 === 0 ? 3 : 1
-                        height: 11
-                        color: index % 3 === 0 ? _visualPalette.primary : _visualPalette.primaryText
-                    }
-                }
-            }
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.leftMargin: 0
                 text: root.collectionView ? root.collectionView.headingText : ""
-                color: root.deckMode ? LauncherStyle.decadePackText : _visualPalette.textSecondary
+                color: _visualPalette.textSecondary
                 font.pixelSize: Theme.fontCaption
-                font.weight: root.deckMode ? Font.DemiBold : Font.Normal
+                font.weight: Font.Normal
             }
             ToolSortButton {
                 id: sortButton
@@ -298,7 +145,7 @@ Item {
                 objectName: "scriptListSort"
                 backgroundColor: "transparent"
                 border.width: 0
-                radius: root.deckMode ? Theme.radiusTiny : Theme.radiusSmall
+                radius: Theme.radiusSmall
             }
         }
 
@@ -306,12 +153,11 @@ Item {
             id: viewLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
-            sourceComponent: root.deckMode ? decadeView : standardView
+            sourceComponent: standardView
         }
         Rectangle {
-            visible: !root.deckMode
             Layout.fillWidth: true
-            Layout.preferredHeight: root.deckMode ? 24 : footerRow.implicitHeight
+            Layout.preferredHeight: footerRow.implicitHeight
             color: "transparent"
             radius: Theme.radiusTiny
             RowLayout {
@@ -320,16 +166,12 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: root.visibleCount + (root.collectionView ? root.collectionView.countSuffix : "")
-                    color: root.deckMode ? LauncherStyle.decadePackText : _visualPalette.textSecondary
+                    color: _visualPalette.textSecondary
                     font.pixelSize: Theme.fontCaption
-                }
-                MaterialIcon {
-                    visible: root.deckMode
-                    icon: "north_west"; iconSize: 13; color: _visualPalette.primaryText
                 }
                 Text {
                     text: root.collectionView ? root.collectionView.actionText : ""
-                    color: root.deckMode ? _visualPalette.primaryText : _visualPalette.textSecondary
+                    color: _visualPalette.textSecondary
                     font.pixelSize: Theme.fontCaption
                 }
             }

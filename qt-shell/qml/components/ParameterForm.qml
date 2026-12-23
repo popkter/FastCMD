@@ -12,8 +12,6 @@ Column {
     required property var controller
     required property var parameterValues
     property bool compactLayout: false
-    property bool decadeCardLayout: false
-    property bool cardTypography: decadeCardLayout
     property bool inlineLabels: true
     property bool submitOnEnter: false
     property var missingParameterIds: []
@@ -124,15 +122,13 @@ Column {
                     objectName: "customParameterLabelCell_" + parameterItem.modelData.id
                     x: 1
                     y: 1
-                    width: root.decadeCardLayout ? Math.max(0, (parameterRow.width - 2) * 0.30)
-                        : root.compactLayout && parameterRow.width < 360 ? Math.max(78, Math.min(108, (parameterRow.width - 2) * 0.30))
+                    width: root.compactLayout && parameterRow.width < 360 ? Math.max(78, Math.min(108, (parameterRow.width - 2) * 0.30))
                         : Math.max(108, Math.min(136, (parameterRow.width - 2) * (root.compactLayout ? 0.34 : 0.24)))
                     height: parameterInput.height
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: 1
                         radius: Theme.radiusTiny
-                        visible: !root.decadeCardLayout
                         color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainer
                     }
                     MouseArea {
@@ -170,8 +166,8 @@ Column {
                             anchors.fill: parent
                             text: parameterItem.modelData.label
                             color: _visualPalette.textPrimary
-                            font.pixelSize: root.cardTypography ? LauncherStyle.decadeCardTextSize : Theme.fontCaption
-                            font.weight: _visualPalette.glassMode && root.cardTypography ? Font.Bold : Font.DemiBold
+                            font.pixelSize: Theme.fontCaption
+                            font.weight: Font.DemiBold
                             elide: Text.ElideRight
                         }
                     }
@@ -180,7 +176,7 @@ Column {
                         x: parameterLabelCell.labelMargin + Math.min(parameterLabelText.implicitWidth,
                             Math.max(0, parent.width - parameterLabelCell.labelMargin - Theme.space8 - width - Theme.space4)) + Theme.space4
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: !!parameterItem.modelData.required && !root.decadeCardLayout
+                        visible: !!parameterItem.modelData.required
                         width: requiredText.implicitWidth + 8
                         height: requiredText.implicitHeight + 4
                         radius: height / 2
@@ -188,7 +184,7 @@ Column {
                         Text {
                             id: requiredText
                             anchors.centerIn: parent
-                            text: root.compactLayout && !root.decadeCardLayout && parameterRow.width < 340 ? "*" : "必填"
+                            text: root.compactLayout && parameterRow.width < 340 ? "*" : "必填"
                             color: _visualPalette.errorColor
                             font.pixelSize: Theme.fontSmall
                         }
@@ -206,7 +202,7 @@ Column {
                 }
 
                 Rectangle {
-                    visible: root.inlineLabels && !root.decadeCardLayout
+                    visible: root.inlineLabels
                     x: parameterInput.x + 1
                     y: 2
                     width: Math.max(0, parameterInput.width - 3)
@@ -226,7 +222,6 @@ Column {
                     parameterValues: root.parameterValues
                     framed: !root.inlineLabels
                     submitOnEnter: root.submitOnEnter
-                    decadeCardLayout: root.decadeCardLayout
                     onSubmitRequested: root.submitRequested()
                     onValueEdited: parameterId => {
                         root.parameterValues[parameterId] = parameterInput.parameterValues[parameterId]

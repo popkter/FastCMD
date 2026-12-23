@@ -21,7 +21,6 @@ Rectangle {
     property bool overlaysVisible: false
     property bool deviceInTitleBar: false
     property string pendingRunToolId: ""
-    property alias kindFilter: mainScriptList.kindFilter
     readonly property bool drawerVisible: false
     readonly property bool popupVisible: false
     color: "transparent"

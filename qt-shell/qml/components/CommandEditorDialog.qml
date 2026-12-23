@@ -110,6 +110,9 @@ AppDialog {
         }
     }
 
+    // Pinned target of openForEdit. Keeps saving address the exact tool the
+    // dialog was opened for even if the main selection moves meanwhile.
+    property string editingToolId: ""
     property string selectedIcon: "terminal"
     property string androidDetectionText: ""
     property string saveError: ""
@@ -344,7 +347,10 @@ AppDialog {
     }
 
     function openForCreate(command, kind) {
+        if (visible)
+            return
         saveError = ""
+        editingToolId = ""
         resetEditorPresentation()
         editMode = false
         titleField.text = ""
@@ -360,10 +366,17 @@ AppDialog {
         titleField.forceActiveFocus()
     }
 
-    function openForEdit() {
+    function openForEdit(toolId) {
+        if (visible)
+            return
         saveError = ""
+        editingToolId = (toolId && String(toolId).length > 0) ? String(toolId)
+            : (controller && controller.selectedTool && controller.selectedTool.id
+               ? String(controller.selectedTool.id) : "")
         resetEditorPresentation()
-        var tool = controller.selectedTool
+        var tool = (editingToolId.length > 0
+                    && typeof controller.toolData === "function")
+            ? controller.toolData(editingToolId) : controller.selectedTool
         editMode = true
         titleField.text = tool.title || ""
         descriptionField.text = tool.description || ""
@@ -393,10 +406,17 @@ AppDialog {
             return
         saveError = ""
         try {
+            // Edit mode pins the exact toolId captured in openForEdit; the
+            // fallback keeps QML mock controllers without saveTool working.
             var saved = editMode
-                ? controller.saveSelected(titleField.text, descriptionField.text,
-                                          kindBox.currentValue, commandArea.text,
-                                          selectedIcon, androidModeBox.currentValue)
+                ? (editingToolId.length > 0 && typeof controller.saveTool === "function"
+                   ? controller.saveTool(editingToolId, titleField.text,
+                                         descriptionField.text, kindBox.currentValue,
+                                         commandArea.text, selectedIcon,
+                                         androidModeBox.currentValue)
+                   : controller.saveSelected(titleField.text, descriptionField.text,
+                                             kindBox.currentValue, commandArea.text,
+                                             selectedIcon, androidModeBox.currentValue))
                 : controller.createCommand(titleField.text, descriptionField.text,
                                            kindBox.currentValue, commandArea.text,
                                            selectedIcon, androidModeBox.currentValue)

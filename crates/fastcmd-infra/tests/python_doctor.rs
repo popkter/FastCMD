@@ -45,3 +45,26 @@ print("from fake import fake"); raise RuntimeError()
     );
     Ok(())
 }
+
+#[test]
+fn finds_wexpect_in_source_with_future_imports_regexes_and_f_strings() {
+    let source = r#"
+from __future__ import annotations
+import os
+import re
+from pathlib import Path
+import wexpect
+
+pattern = re.compile(r"\bimport fake_regex\b")
+message = f"import fake_string: {Path(os.getcwd())}"
+"#;
+    assert_eq!(PythonDoctor::inspect_source(source), ["wexpect"]);
+}
+
+#[test]
+fn maps_python_compatibility_modules_to_pip_requirements() {
+    assert_eq!(PythonDoctor::pip_package("pkg_resources"), "setuptools<82");
+    assert_eq!(PythonDoctor::pip_package("distutils"), "setuptools");
+    assert_eq!(PythonDoctor::pip_package("win32process"), "pywin32");
+    assert_eq!(PythonDoctor::pip_package("pywintypes"), "pywin32");
+}

@@ -20,9 +20,8 @@ pub enum ThemeMode {
 #[serde(rename_all = "snake_case")]
 pub enum LauncherStyle {
     #[default]
-    Default,
-    Decade,
-    Zio,
+    Panel,
+    Card,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,17 +167,154 @@ pub struct FloatingLauncherConfig {
     pub enabled: bool,
     pub style: LauncherStyle,
     pub position: FloatingPositionConfig,
-    pub dock_screen: String,
+    pub hotkey_enabled: bool,
+    pub global_hotkey: String,
 }
 
 impl Default for FloatingLauncherConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            style: LauncherStyle::Default,
+            style: LauncherStyle::Panel,
             position: FloatingPositionConfig::default(),
-            dock_screen: String::new(),
+            hotkey_enabled: true,
+            global_hotkey: DEFAULT_GLOBAL_HOTKEY.into(),
         }
+    }
+}
+
+/// The fallback global hotkey for the floating launcher.
+pub const DEFAULT_GLOBAL_HOTKEY: &str = "Ctrl+Alt+K";
+
+/// Normalize a global hotkey chord into canonical `Ctrl+Alt+Shift+Win+<Key>` form.
+///
+/// Tokens are split on `+` and trimmed. Modifiers are matched case-insensitively
+/// (`ctrl`/`control`, `alt`, `shift`, `win`/`meta`/`super`), deduplicated and
+/// emitted in canonical order. Exactly one primary key is required. Reserved
+/// system combinations are rejected.
+pub fn normalize_global_hotkey(raw: &str) -> Result<String, DomainError> {
+    let tokens: Vec<&str> = raw.split('+').map(str::trim).collect();
+    if tokens.iter().any(|token| token.is_empty()) {
+        return Err(DomainError::Validation("快捷键不能包含空片段".into()));
+    }
+    let (mut ctrl, mut alt, mut shift, mut win) = (false, false, false, false);
+    let mut primaries: Vec<String> = Vec::new();
+    for token in tokens {
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            "win" | "meta" | "super" => win = true,
+            _ => primaries.push(token.to_ascii_lowercase()),
+        }
+    }
+    if primaries.len() != 1 {
+        return Err(DomainError::Validation("快捷键必须包含一个主键".into()));
+    }
+    if !(ctrl || alt || shift || win) {
+        return Err(DomainError::Validation(
+            "快捷键至少需要一个修饰键（Ctrl/Alt/Shift/Win）".into(),
+        ));
+    }
+    let primary_raw = primaries.remove(0);
+    let modifiers = (ctrl, alt, shift, win);
+    // Canonicalize the primary key BEFORE the reserved check so aliases such as
+    // `del` -> `Delete` or `f04` -> `F4` cannot bypass the reservation on the
+    // first pass and then fail when the stored value is re-normalized.
+    let Some(primary) = normalize_primary_key(&primary_raw) else {
+        return Err(DomainError::Validation(format!(
+            "无法识别的快捷键主键：{primary_raw}"
+        )));
+    };
+    if is_reserved_combination(modifiers, &primary.to_ascii_lowercase()) {
+        return Err(DomainError::Validation(format!(
+            "保留的系统组合键，不能用作全局快捷键：{raw}"
+        )));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    if win {
+        parts.push("Win");
+    }
+    parts.push(&primary);
+    Ok(parts.join("+"))
+}
+
+/// Map a lowercased primary key token to its canonical name.
+fn normalize_primary_key(token: &str) -> Option<String> {
+    let named = |canonical: &str| Some(canonical.to_string());
+    match token {
+        "space" => named("Space"),
+        "tab" => named("Tab"),
+        "enter" | "return" => named("Enter"),
+        "backquote" | "`" | "~" => named("Backquote"),
+        "minus" | "-" => named("Minus"),
+        "equal" | "=" => named("Equal"),
+        "bracketleft" | "[" => named("BracketLeft"),
+        "bracketright" | "]" => named("BracketRight"),
+        "backslash" | "\\" => named("Backslash"),
+        "semicolon" | ";" => named("Semicolon"),
+        "quote" | "'" => named("Quote"),
+        "comma" | "," => named("Comma"),
+        "period" | "." => named("Period"),
+        "slash" | "/" => named("Slash"),
+        "insert" => named("Insert"),
+        "delete" | "del" => named("Delete"),
+        "home" => named("Home"),
+        "end" => named("End"),
+        "pageup" | "pgup" => named("PageUp"),
+        "pagedown" | "pgdown" => named("PageDown"),
+        "up" => named("Up"),
+        "down" => named("Down"),
+        "left" => named("Left"),
+        "right" => named("Right"),
+        _ => {
+            let bytes = token.as_bytes();
+            if bytes.len() == 1 {
+                let byte = bytes[0];
+                if byte.is_ascii_lowercase() {
+                    return Some((byte as char).to_ascii_uppercase().to_string());
+                }
+                if byte.is_ascii_digit() {
+                    return Some(token.to_string());
+                }
+            }
+            if let Some(rest) = token.strip_prefix('f') {
+                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(number) = rest.parse::<u32>() {
+                        if (1..=24).contains(&number) {
+                            return Some(format!("F{number}"));
+                        }
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Reject combinations the operating system or common editing shortcuts own.
+fn is_reserved_combination(modifiers: (bool, bool, bool, bool), primary: &str) -> bool {
+    match (modifiers, primary) {
+        // Ctrl+Alt+Delete
+        ((true, true, false, false), "delete") => true,
+        // Alt+Tab / Alt+F4
+        ((false, true, false, false), "tab" | "f4") => true,
+        // Win+L
+        ((false, false, false, true), "l") => true,
+        // Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z / Ctrl+A / Ctrl+S
+        ((true, false, false, false), "c" | "v" | "x" | "z" | "a" | "s") => true,
+        // Ctrl+Shift+Esc
+        ((true, false, true, false), "esc") => true,
+        _ => false,
     }
 }
 
@@ -368,7 +504,6 @@ fn migrate_v1(sections: &mut Map<String, Value>) {
         ("floating_launcher_enabled", "enabled"),
         ("floating_launcher_style", "style"),
         ("floating_launcher_position", "position"),
-        ("floating_dock_screen", "dock_screen"),
     ];
     let update = [
         "skipped_update_version",
@@ -404,12 +539,6 @@ fn migrate_v1(sections: &mut Map<String, Value>) {
             if appearance.get("theme_mode").and_then(Value::as_str) == Some(style) {
                 appearance.insert("theme_mode".into(), "dark".into());
             }
-        }
-        if let Some(launcher) = sections
-            .get_mut("floating_launcher")
-            .and_then(Value::as_object_mut)
-        {
-            launcher.entry("style").or_insert_with(|| style.into());
         }
     }
     if let Some(android) = sections.get_mut("android").and_then(Value::as_object_mut) {
@@ -487,14 +616,25 @@ fn nonnegative(value: &Value) -> Option<f64> {
 
 fn read_launcher(value: &Value) -> FloatingLauncherConfig {
     let pos = &value["position"];
+    // Legacy values: "card"/"default" were card flights, "decade"/"zio" and
+    // anything unknown fall back to the panel drawer. `dock_screen` is ignored.
+    let style = match value["style"].as_str() {
+        Some("card" | "default") => LauncherStyle::Card,
+        _ => LauncherStyle::Panel,
+    };
+    let global_hotkey = value["global_hotkey"]
+        .as_str()
+        .and_then(|raw| normalize_global_hotkey(raw).ok())
+        .unwrap_or_else(|| DEFAULT_GLOBAL_HOTKEY.into());
     FloatingLauncherConfig {
         enabled: field(value, "enabled", true),
-        style: field(value, "style", LauncherStyle::Default),
+        style,
         position: FloatingPositionConfig {
             screen: field(pos, "screen", String::new()),
             vertical_ratio: nonnegative(&pos["vertical_ratio"]).unwrap_or(0.5).min(1.0),
         },
-        dock_screen: field(value, "dock_screen", String::new()),
+        hotkey_enabled: field(value, "hotkey_enabled", true),
+        global_hotkey,
     }
 }
 
@@ -669,6 +809,202 @@ mod tests {
         // Older workspaces may include command history. Ignore it on load and save.
         let saved = json!(valid.workspace);
         assert!(saved.get("recent_command_ids").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn floating_launcher_defaults_use_panel_and_the_default_hotkey() {
+        let defaults = FloatingLauncherConfig::default();
+        assert!(defaults.enabled);
+        assert_eq!(defaults.style, LauncherStyle::Panel);
+        assert_eq!(defaults.position, FloatingPositionConfig::default());
+        assert!(defaults.hotkey_enabled);
+        assert_eq!(defaults.global_hotkey, DEFAULT_GLOBAL_HOTKEY);
+        assert_eq!(defaults.global_hotkey, "Ctrl+Alt+K");
+    }
+
+    #[test]
+    fn legacy_launcher_styles_migrate_and_dock_screen_is_ignored() -> Result<(), DomainError> {
+        let read_style = |style: &str| {
+            AppConfigSchema::from_json_value(json!({
+                "schema_version": 2,
+                "floating_launcher": {"style": style, "dock_screen": "secondary"}
+            }))
+            .map(|config| config.floating_launcher)
+        };
+        assert_eq!(read_style("card")?.style, LauncherStyle::Card);
+        assert_eq!(read_style("default")?.style, LauncherStyle::Card);
+        assert_eq!(read_style("panel")?.style, LauncherStyle::Panel);
+        assert_eq!(read_style("decade")?.style, LauncherStyle::Panel);
+        assert_eq!(read_style("zio")?.style, LauncherStyle::Panel);
+        assert_eq!(read_style("unknown")?.style, LauncherStyle::Panel);
+        assert_eq!(
+            read_style("card")?.position,
+            FloatingPositionConfig::default()
+        );
+
+        let v1 = AppConfigSchema::from_json_value(json!({
+            "schema_version": 1,
+            "app": {
+                "theme": "decade",
+                "floating_launcher_enabled": false,
+                "floating_launcher_style": "decade",
+                "floating_launcher_position": {"screen": "external", "vertical_ratio": 0.3},
+                "floating_dock_screen": "external"
+            }
+        }))?;
+        assert!(!v1.floating_launcher.enabled);
+        assert_eq!(v1.floating_launcher.style, LauncherStyle::Panel);
+        assert_eq!(v1.floating_launcher.position.screen, "external");
+        assert_eq!(v1.floating_launcher.position.vertical_ratio, 0.3);
+        assert_eq!(v1.appearance.theme_mode, ThemeMode::Dark);
+        let persisted = json!(v1.floating_launcher);
+        assert!(persisted.get("dock_screen").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn normalize_global_hotkey_canonicalizes_valid_chords() -> Result<(), DomainError> {
+        for (raw, expected) in [
+            ("Ctrl+Alt+K", "Ctrl+Alt+K"),
+            (" ctrl +alt+k ", "Ctrl+Alt+K"),
+            ("ALT+SHIFT+SPACE", "Alt+Shift+Space"),
+            ("Win+Control+F12", "Ctrl+Win+F12"),
+            ("super + META + F1", "Win+F1"),
+            ("Shift+9", "Shift+9"),
+            ("ctrl+Return", "Ctrl+Enter"),
+            ("Alt+`", "Alt+Backquote"),
+            ("Alt+~", "Alt+Backquote"),
+            ("Ctrl+PgDown", "Ctrl+PageDown"),
+            ("Ctrl+Del", "Ctrl+Delete"),
+            ("Ctrl+'", "Ctrl+Quote"),
+            ("Alt+B", "Alt+B"),
+            ("Ctrl+Ctrl+K", "Ctrl+K"),
+            ("ctrl+CONTROL+k", "Ctrl+K"),
+        ] {
+            assert_eq!(normalize_global_hotkey(raw)?, expected, "{raw}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn normalize_global_hotkey_rejects_malformed_chords() {
+        for raw in [
+            "",
+            "   ",
+            "Ctrl+",
+            "+K",
+            "Ctrl++",
+            "K",
+            "Ctrl",
+            "Ctrl+Alt",
+            "Ctrl+K+J",
+            "Ctrl+Ab",
+            "Ctrl+F0",
+            "Ctrl+F25",
+            "Ctrl+Esc",
+            "Ctrl+Hello",
+        ] {
+            assert!(normalize_global_hotkey(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn normalize_global_hotkey_rejects_reserved_system_combinations() -> Result<(), DomainError> {
+        for raw in [
+            "Alt+Tab",
+            "Alt+F4",
+            "Ctrl+Alt+Delete",
+            "Win+L",
+            "Ctrl+C",
+            "Ctrl+V",
+            "Ctrl+X",
+            "Ctrl+Z",
+            "Ctrl+A",
+            "Ctrl+S",
+        ] {
+            match normalize_global_hotkey(raw) {
+                Err(DomainError::Validation(message)) => {
+                    assert!(message.contains("保留"), "{raw}: {message}");
+                }
+                _ => panic!("{raw} should be a reserved combination"),
+            }
+        }
+        // `esc`/`escape` is not a supported primary key, so Ctrl+Shift+Esc is
+        // rejected as an unrecognized primary before the reserved check runs.
+        assert!(normalize_global_hotkey("Ctrl+Shift+Esc").is_err());
+        // Extra modifiers free the chord from the exact reservation.
+        assert_eq!(normalize_global_hotkey("Ctrl+Alt+C")?, "Ctrl+Alt+C");
+        Ok(())
+    }
+
+    #[test]
+    fn normalize_global_hotkey_rejects_reserved_alias_combinations() {
+        // Aliases must not bypass the reserved check: on a second
+        // normalization pass the canonical name would trip the reservation.
+        for raw in [
+            "Ctrl+Alt+Del",
+            "Control+Alt+Del",
+            "Alt+F04",
+            "alt+tab",
+            "CTRL+c",
+            "win+l",
+        ] {
+            match normalize_global_hotkey(raw) {
+                Err(DomainError::Validation(message)) => {
+                    assert!(message.contains("保留"), "{raw}: {message}");
+                }
+                _ => panic!("{raw} should be a reserved combination"),
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_global_hotkey_is_idempotent() -> Result<(), DomainError> {
+        for raw in [
+            "Ctrl+Alt+K",
+            " ctrl +alt+k ",
+            "ALT+SHIFT+SPACE",
+            "Win+Control+F12",
+            "super + META + F1",
+            "Shift+9",
+            "ctrl+Return",
+            "Alt+`",
+            "Alt+~",
+            "Ctrl+PgDown",
+            "Ctrl+Del",
+            "Ctrl+PgUp",
+            "Ctrl+Quote",
+            "Alt+B",
+            "Ctrl+Ctrl+K",
+            "ctrl+CONTROL+k",
+            "Ctrl+Alt+C",
+        ] {
+            let once = normalize_global_hotkey(raw)?;
+            let twice = normalize_global_hotkey(&once)?;
+            assert_eq!(twice, once, "{raw} -> {once} -> {twice}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_global_hotkey_recovers_to_the_default() -> Result<(), DomainError> {
+        for raw in ["Ctrl+Shift+Esc", "", "Win+L", "not a hotkey"] {
+            let config = AppConfigSchema::from_json_value(json!({
+                "schema_version": 2,
+                "floating_launcher": {"global_hotkey": raw, "hotkey_enabled": false}
+            }))?;
+            assert_eq!(
+                config.floating_launcher.global_hotkey,
+                DEFAULT_GLOBAL_HOTKEY
+            );
+            assert!(!config.floating_launcher.hotkey_enabled);
+        }
+        let config = AppConfigSchema::from_json_value(json!({
+            "schema_version": 2,
+            "floating_launcher": {"global_hotkey": " win + d "}
+        }))?;
+        assert_eq!(config.floating_launcher.global_hotkey, "Win+D");
         Ok(())
     }
 }

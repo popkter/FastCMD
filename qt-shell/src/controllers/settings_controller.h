@@ -4,6 +4,7 @@
 #include <QVariant>
 class RustBridge;
 class PluginController;
+class GlobalHotkeyManager;
 class SettingsController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject* pluginManager READ pluginManager NOTIFY pluginsChanged)
@@ -19,6 +20,11 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool terminalEnabled READ terminalEnabled NOTIFY terminalEnabledChanged)
     Q_PROPERTY(bool floatingLauncherEnabled READ floatingLauncherEnabled NOTIFY floatingLauncherEnabledChanged)
     Q_PROPERTY(QString floatingLauncherStyle READ floatingLauncherStyle NOTIFY floatingLauncherStyleChanged)
+    Q_PROPERTY(bool globalHotkeyEnabled READ globalHotkeyEnabled NOTIFY globalHotkeyChanged)
+    Q_PROPERTY(QString globalHotkey READ globalHotkey NOTIFY globalHotkeyChanged)
+    Q_PROPERTY(bool globalHotkeyRegistered READ globalHotkeyRegistered NOTIFY globalHotkeyStatusChanged)
+    Q_PROPERTY(bool globalHotkeyConflict READ globalHotkeyConflict NOTIFY globalHotkeyStatusChanged)
+    Q_PROPERTY(QString globalHotkeyStatus READ globalHotkeyStatus NOTIFY globalHotkeyStatusChanged)
     Q_PROPERTY(bool userGuideSeen READ userGuideSeen NOTIFY userGuideSeenChanged)
     Q_PROPERTY(QVariantList userGuideSections READ userGuideSections CONSTANT)
     Q_PROPERTY(bool darkTheme READ darkTheme NOTIFY darkThemeChanged)
@@ -57,9 +63,22 @@ public:
     bool workspaceOrientationLocked() const;
     QString workspaceOrientation() const;
     void setStatus(const QString &status);
+    void setGlobalHotkeyManager(GlobalHotkeyManager *manager);
+    bool globalHotkeyEnabled() const;
+    QString globalHotkey() const;
+    bool globalHotkeyRegistered() const;
+    bool globalHotkeyConflict() const;
+    QString globalHotkeyStatus() const;
     Q_INVOKABLE bool openRuntimeDirectory(const QString &name);
     Q_INVOKABLE bool saveFloatingLauncherStyle(const QString &style);
     Q_INVOKABLE bool saveFloatingLauncherEnabled(bool enabled);
+    Q_INVOKABLE bool saveGlobalHotkeyEnabled(bool enabled);
+    Q_INVOKABLE bool saveGlobalHotkey(const QString &hotkey);
+    Q_INVOKABLE bool resetGlobalHotkey();
+    // Suspends the OS hotkey registration while the Settings key recorder is
+    // capturing a new chord, so the raw key press reaches the recorder.
+    Q_INVOKABLE void setGlobalHotkeyRecording(bool recording);
+    Q_INVOKABLE QString formatRecordedHotkey(int key, int modifiers) const;
     Q_INVOKABLE QVariantMap previewGuideTemplate(const QString &text, const QVariantMap &values) const;
     Q_INVOKABLE void copyGuideText(const QString &text);
     Q_INVOKABLE QString chooseGuidePath(const QString &kind) const;
@@ -92,6 +111,8 @@ signals:
     void terminalEnabledChanged();
     void floatingLauncherEnabledChanged();
     void floatingLauncherStyleChanged();
+    void globalHotkeyChanged();
+    void globalHotkeyStatusChanged();
     void userGuideSeenChanged();
     void navMergedChanged();
     void workspacePortraitRatioChanged();
@@ -105,9 +126,12 @@ private:
     bool themeSupportsDarkMode(const QString &style) const;
     QJsonValue field(const QString &section,const QString &key) const;
     bool saveFields(const QString &section,const QJsonObject &fields);
+    bool writeFields(const QString &section, const QJsonObject &fields, QJsonObject &saved);
+    bool activateGlobalHotkey(const QString &hotkey);
     void applyConfig(const QJsonObject &config);
     RustBridge *m_bridge;
     PluginController *m_plugin;
+    GlobalHotkeyManager *m_hotkeyManager = nullptr;
     QJsonObject m_config,m_info;
     QVariantList m_themes,m_guide;
     QString m_status;

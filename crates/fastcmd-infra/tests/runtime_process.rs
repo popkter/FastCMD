@@ -155,7 +155,7 @@ async fn custom_runtime_requires_an_external_absolute_path_and_a_matching_versio
 ) -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempdir()?;
     let paths = AppPaths::new(directory.path().join("workspace"));
-    paths.ensure()?;
+    fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
     let runtime = RuntimeEnvironment::new(
         paths.clone(),
         create_platform_integration().process_terminator(),

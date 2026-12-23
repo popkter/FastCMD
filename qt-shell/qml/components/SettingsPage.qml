@@ -323,19 +323,210 @@ Rectangle {
                     }
                     SettingRow {
                         objectName: "launcherStyleRow"
-                        label: "悬浮窗样式"
+                        label: "悬浮窗模式"
                         stacked: true
                         SettingsChoiceGroup {
                             currentValue: root.controller.floatingLauncherEnabled ? root.controller.floatingLauncherStyle : "off"
                             optionNamePrefix: "launcherStyleChoice_"
-                            accessibleSuffix: "悬浮窗样式"
+                            accessibleSuffix: "悬浮窗模式"
                             options: [
-                                {label: "关闭", value: "off", icon: "block"},
-                                {label: "默认", value: "default", icon: "widgets"},
-                                {label: "Decade", value: "decade", icon: "style"},
-                                {label: "ZIO", value: "zio", icon: "watch"}
+                                {label: "关闭悬浮窗", value: "off", icon: "block"},
+                                {label: "卡片悬浮窗", value: "card", icon: "style"},
+                                {label: "面板悬浮窗", value: "panel", icon: "widgets"}
                             ]
                             onChoiceSelected: function(value) { root.controller.saveFloatingLauncherStyle(value) }
+                        }
+                    }
+                    ToggleRow {
+                        id: globalHotkeyToggle
+                        objectName: "globalHotkeyToggle"
+                        property string saveError: ""
+                        label: "全局快捷键呼出悬浮窗"
+                        description: saveError
+                        checked: root.controller.globalHotkeyEnabled
+                        onToggled: function(value) {
+                            if (root.controller.saveGlobalHotkeyEnabled(value)) {
+                                saveError = ""
+                            } else {
+                                // The switch already changed internally. Restore its
+                                // binding and keep the recorder available for retry.
+                                checked = Qt.binding(() => root.controller.globalHotkeyEnabled)
+                                saveError = root.controller.configurationStatus || "快捷键设置保存失败"
+                            }
+                        }
+                    }
+                    SettingRow {
+                        objectName: "globalHotkeyRow"
+                        label: "全局快捷键"
+                        stacked: true
+                        visible: root.controller.globalHotkeyEnabled || globalHotkeyToggle.saveError.length > 0
+                        description: !root.controller.globalHotkeyEnabled ? "录入新的组合键后将自动启用。" : ""
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 40
+
+                            RowLayout {
+                                id: hotkeyControls
+                                anchors.fill: parent
+                                spacing: Theme.space8
+                                // Both conflicts and generic registration failures
+                                // highlight the status badge in error colors.
+                                readonly property bool hasError: root.controller.globalHotkeyConflict
+                                    || (root.controller.globalHotkeyEnabled && !root.controller.globalHotkeyRegistered)
+
+                                Rectangle {
+                                    id: hotkeyRecorder
+                                    objectName: "globalHotkeyRecorder"
+                                    property bool recording: false
+                                    property bool showError: false
+                                    readonly property alias statusText: recorderLabel.text
+                                    Layout.preferredWidth: 180
+                                    Layout.preferredHeight: 34
+                                    radius: Theme.radiusSmall
+                                    color: root._visualPalette.glassMode ? "transparent" : root._visualPalette.surfaceContainer
+                                    border.width: hotkeyRecorder.activeFocus ? 2 : 1
+                                    border.color: hotkeyRecorder.showError
+                                        ? root._visualPalette.errorColor
+                                        : hotkeyRecorder.activeFocus
+                                          ? root._visualPalette.primary : root._visualPalette.inputBorder
+                                    Accessible.role: Accessible.EditableText
+                                    Accessible.name: "全局快捷键"
+                                    Accessible.onPressAction: hotkeyRecorder.startRecording()
+
+                                    function startRecording() {
+                                        showError = false
+                                        recording = true
+                                        forceActiveFocus()
+                                    }
+                                    // Clicking away cleanly cancels recording.
+                                    onActiveFocusChanged: if (!activeFocus && recording) {
+                                        recording = false
+                                        showError = false
+                                    }
+                                    // While recording, the recorder claims every
+                                    // key chord: window shortcuts (Ctrl+K etc.)
+                                    // must never swallow the combination being
+                                    // captured.
+                                    Keys.onShortcutOverride: function(event) {
+                                        if (hotkeyRecorder.recording)
+                                            event.accepted = true
+                                    }
+                                    // Suspend the active global hotkey for the
+                                    // duration of the recording (e.g. so pressing
+                                    // the current chord does not toggle windows).
+                                    onRecordingChanged: {
+                                        if (root.controller && typeof root.controller.setGlobalHotkeyRecording === "function")
+                                            root.controller.setGlobalHotkeyRecording(recording)
+                                    }
+                                    Component.onDestruction: {
+                                        if (recording && root.controller
+                                                && typeof root.controller.setGlobalHotkeyRecording === "function")
+                                            root.controller.setGlobalHotkeyRecording(false)
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: Theme.space12
+                                        anchors.rightMargin: Theme.space12
+                                        spacing: Theme.space8
+                                        MaterialIcon {
+                                            icon: hotkeyRecorder.recording ? "keyboard" : "bolt"
+                                            iconSize: 18
+                                            color: hotkeyRecorder.activeFocus
+                                                ? root._visualPalette.primary : root._visualPalette.textSecondary
+                                        }
+                                        Text {
+                                            id: recorderLabel
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            text: hotkeyRecorder.showError
+                                                ? (root.controller.configurationStatus || "不支持该快捷键组合")
+                                                : hotkeyRecorder.recording
+                                                  ? "请按下组合键（Esc 取消）..."
+                                                  : root.controller.globalHotkey
+                                            color: hotkeyRecorder.showError
+                                                ? root._visualPalette.errorColor : root._visualPalette.textPrimary
+                                            font.pixelSize: Theme.fontSupporting
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: hotkeyRecorder.startRecording()
+                                    }
+                                    Keys.onPressed: function(event) {
+                                        if (!hotkeyRecorder.recording) {
+                                            event.accepted = false
+                                            return
+                                        }
+                                        event.accepted = true
+                                        if (event.key === Qt.Key_Escape) {
+                                            hotkeyRecorder.recording = false
+                                            hotkeyRecorder.showError = false
+                                            return
+                                        }
+                                        const recorded = root.controller.formatRecordedHotkey(event.key, event.modifiers)
+                                        if (!recorded)
+                                            return
+                                        const ok = root.controller.saveGlobalHotkey(recorded)
+                                        if (ok) {
+                                            globalHotkeyToggle.saveError = ""
+                                            hotkeyRecorder.recording = false
+                                            hotkeyRecorder.showError = false
+                                        } else {
+                                            hotkeyRecorder.showError = true
+                                            hotkeyRecorder.recording = true
+                                        }
+                                    }
+                                    Timer {
+                                        id: recorderErrorReset
+                                        interval: 3200
+                                        onTriggered: hotkeyRecorder.showError = false
+                                    }
+                                    Connections {
+                                        target: hotkeyRecorder
+                                        function onShowErrorChanged() {
+                                            if (hotkeyRecorder.showError) recorderErrorReset.restart()
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: hotkeyStatusBadge
+                                    objectName: "globalHotkeyStatusBadge"
+                                    visible: root.controller.globalHotkeyStatus.length > 0
+                                    Layout.preferredWidth: statusText.implicitWidth + Theme.space16
+                                    Layout.preferredHeight: 24
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: height / 2
+                                    color: hotkeyControls.hasError
+                                        ? root._visualPalette.errorContainer : root._visualPalette.successContainer
+                                    Text {
+                                        id: statusText
+                                        objectName: "globalHotkeyStatusText"
+                                        anchors.centerIn: parent
+                                        text: root.controller.globalHotkeyStatus
+                                        color: hotkeyControls.hasError
+                                            ? root._visualPalette.errorColor : root._visualPalette.success
+                                        font.pixelSize: Theme.fontSmall
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                SettingsAction {
+                                    objectName: "globalHotkeyResetButton"
+                                    text: "恢复默认"
+                                    iconName: "restart_alt"
+                                    enabled: root.controller.globalHotkey !== "Ctrl+Alt+K"
+                                    onClicked: {
+                                        globalHotkeyToggle.saveError = root.controller.resetGlobalHotkey()
+                                            ? "" : (root.controller.configurationStatus || "快捷键设置保存失败")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

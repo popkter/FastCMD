@@ -1,4 +1,5 @@
 //! Native desktop integration and logical-coordinate window placement.
+pub mod encoding;
 pub mod error;
 pub mod geometry;
 pub mod traits;

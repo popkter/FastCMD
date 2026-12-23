@@ -415,7 +415,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = strip_verbatim_prefix(temp.path().canonicalize()?);
         let paths = AppPaths::new(&root);
-        paths.ensure()?;
+        fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
         let runtime = RuntimeEnvironment::new(
             paths.clone(),
             create_platform_integration().process_terminator(),
@@ -492,7 +492,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = strip_verbatim_prefix(temp.path().canonicalize()?);
         let paths = AppPaths::new(&root);
-        paths.ensure()?;
+        fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
         let runtime = RuntimeEnvironment::new(
             paths.clone(),
             create_platform_integration().process_terminator(),
@@ -561,7 +561,7 @@ mod tests {
     fn inline_shell_flags_match_v1() -> AppResult<()> {
         let temp = tempfile::tempdir()?;
         let paths = AppPaths::new(temp.path());
-        paths.ensure()?;
+        fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
         let runtime = RuntimeEnvironment::new(
             paths.clone(),
             create_platform_integration().process_terminator(),

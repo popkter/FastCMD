@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QRectF>
+#include <QSet>
 #include <QSize>
 #include <QStringList>
 #include <deque>
@@ -96,6 +97,8 @@ public:
     Q_INVOKABLE void setCardOpen(const QString &toolId, bool open);
     Q_INVOKABLE bool isCustomScript(const QString &id) const;
     Q_INVOKABLE QObject *createToolSession(const QString &toolId);
+    // Populates the per-tool console cache without changing the selection.
+    void ensureToolConsoleLoaded(const QString &toolId);
     Q_INVOKABLE void openRecentToolFromTray(const QString &id);
     Q_INVOKABLE void openPresetToolFromTray(const QString &id);
     Q_INVOKABLE bool setToolSortMode(const QString &mode);
@@ -110,6 +113,8 @@ public:
     Q_INVOKABLE void appendConsoleMessage(const QString &text);
     Q_INVOKABLE void updateScrcpyGeometry(int x, int y, int width, int height, bool visible, bool inputBlocked = false);
     Q_INVOKABLE bool saveSelected(const QString &title, const QString &description, const QString &kind,
+        const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
+    Q_INVOKABLE bool saveTool(const QString &toolId, const QString &title, const QString &description, const QString &kind,
         const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
     Q_INVOKABLE bool createCommand(const QString &title, const QString &description, const QString &kind,
         const QString &command, const QString &icon = QString(), const QString &mode = QStringLiteral("auto"));
@@ -128,6 +133,8 @@ public:
     Q_INVOKABLE bool installPythonDependencies(const QString &packages);
     Q_INVOKABLE void cancelPythonDependencyInstall();
     Q_INVOKABLE bool deleteSelected();
+    Q_INVOKABLE bool deleteTool(const QString &toolId);
+    bool checkPythonDependenciesFor(const QString &toolId);
     Q_INVOKABLE QString previewAndroidDetection(const QString &kind, const QString &command, const QString &mode) const;
     Q_INVOKABLE void confirmExecutionReplacement();
     Q_INVOKABLE void cancelExecutionReplacement();
@@ -135,8 +142,14 @@ public:
     QString consoleFor(const QString &id) const;
     Q_INVOKABLE QString statusFor(const QString &id) const;
     Q_INVOKABLE bool runningFor(const QString &id) const;
+    // Shared read-only state for sibling controllers (command palette, floating
+    // launcher): zero additional FFI calls, kept in sync by toolsChanged() and
+    // runningToolsChanged(). The snapshot contains the processed tool maps
+    // (including uses_android_device and the other derived ADB fields).
+    QVariantList customToolsSnapshot() const;
+    const QSet<QString> &runningToolIds() const { return m_running; }
     int usageFor(const QString &id) const;
-    Q_INVOKABLE bool runTool(const QString &id, const QVariantMap &values);
+    Q_INVOKABLE bool runTool(const QString &id, const QVariantMap &values, quint32 expectedRevision = 0);
     void setMainWindow(QWindow *window);
     Q_INVOKABLE void stopTool(const QString &id);
     void clearToolConsole(const QString &id);
@@ -166,8 +179,19 @@ signals:
     void pythonDependencyInstallStatus(const QString &message);
     void executionCapacityRequested(const QString &victimTitle, const QString &requestedTitle);
     void recentToolDialogRequested(const QString &toolId);
+    void presetToolFromTrayRequested(const QString &toolId);
+    void paletteToolRequested(const QString &toolId);
     void toolParameterValuesChanged(const QString &toolId);
     void toolConsoleChanged(const QString &toolId);
+    // Structured console increment: `reset` replaces the text with
+    // `appendedText`; otherwise `trimmedLines` lines leave the head of the
+    // current text and `appendedText` is appended at the tail. Replaying these
+    // deltas reproduces consoleFor(toolId) byte for byte.
+    void toolConsoleDelta(const QString &toolId, bool reset, int trimmedLines, const QString &appendedText);
+    // Selected-tool projection of toolConsoleDelta (emitted when toolId == m_selected).
+    void consoleDelta(bool reset, int trimmedLines, const QString &appendedText);
+    // Emitted whenever the running tool id set changes (reload or execution events).
+    void runningToolsChanged();
     void toolStatusChanged(const QString &toolId);
     void toolUsageChanged(const QString &toolId);
     void commandSaveFailed(const QString &message);
@@ -178,6 +202,10 @@ private:
         qsizetype characters = 0;
         qint64 lastSeq = -1;
         qsizetype locallyEvicted = 0;
+        // Incremental text cache: stays equal to the concatenation of `lines`
+        // while clean; O(delta) appends while no head eviction has occurred.
+        mutable QString cachedText;
+        mutable bool cacheDirty = false;
     };
     void refreshParameterValues(const QString &toolId);
     void refreshModel();
@@ -185,7 +213,7 @@ private:
     void loadConsole(const QString &id);
     void appendToolConsoleMessage(const QString &toolId, const QString &text);
     void applyConsoleDelta(const QJsonObject &delta);
-    void appendLine(Console &console, const QString &line, bool fromRust = true);
+    qsizetype appendLine(Console &console, const QString &line, bool fromRust = true);
     void selectionChanged();
     void setToolStatus(const QString &id, const QString &status);
     QString fillAndroidDeviceParameters(const QString &toolId, QJsonObject &inputs) const;
@@ -220,6 +248,7 @@ private:
     QJsonObject m_metadata;
     QString m_section = QStringLiteral("custom"), m_selected, m_sort = QStringLiteral("added_time");
     QString m_importText, m_importId;
+    QJsonObject m_lastDoctorArgs;
     bool m_pythonInstalling = false, m_pythonBusy = false, m_pythonChecking = false;
     bool m_ready = false;
     bool m_applyingProjection = false;
@@ -234,10 +263,6 @@ class ToolSessionController : public QObject {
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QString consoleText READ consoleText NOTIFY consoleTextChanged)
     Q_PROPERTY(int usageCount READ usageCount NOTIFY usageCountChanged)
-    Q_PROPERTY(QObject* scrcpyDisplays READ scrcpyDisplays CONSTANT)
-    Q_PROPERTY(bool scrcpyBackingActive READ scrcpyBackingActive NOTIFY scrcpyBackingChanged)
-    Q_PROPERTY(QString scrcpyBackingImageUrl READ scrcpyBackingImageUrl NOTIFY scrcpyBackingChanged)
-    Q_PROPERTY(QRectF scrcpyBackingRect READ scrcpyBackingRect NOTIFY scrcpyBackingChanged)
 public:
     explicit ToolSessionController(AppController *backend, const QString &id);
     QString toolId() const { return m_id; }
@@ -246,15 +271,13 @@ public:
     QString statusText() const { return m_backend->statusFor(m_id); }
     QString consoleText() const { return m_backend->consoleFor(m_id); }
     int usageCount() const { return m_backend->usageFor(m_id); }
-    QObject *scrcpyDisplays() const { return m_backend->scrcpyDisplays(); }
-    bool scrcpyBackingActive() const { return m_backend->scrcpyBackingActive(); }
-    QString scrcpyBackingImageUrl() const { return m_backend->scrcpyBackingImageUrl(); }
-    QRectF scrcpyBackingRect() const { return m_backend->scrcpyBackingRect(); }
     Q_INVOKABLE QVariantMap parameterValues() { return m_backend->parameterValuesFor(m_id); }
     Q_INVOKABLE void updateParameterValue(const QString &id, const QVariant &value, bool immediate = false) { m_backend->setParameterValueFor(m_id,id,value,immediate); }
     Q_INVOKABLE bool resetParameterValue(const QString &id) { return m_backend->resetParameterValueFor(m_id,id); }
     Q_INVOKABLE bool resetParameterValues() { return m_backend->resetParameterValuesFor(m_id); }
-    Q_INVOKABLE bool runSelected(const QVariantMap &values) { return m_backend->runTool(m_id, values); }
+    Q_INVOKABLE bool runSelected(const QVariantMap &values, quint32 expectedRevision = 0) {
+        return m_backend->runTool(m_id, values, expectedRevision);
+    }
     Q_INVOKABLE void stopExecution() { m_backend->stopTool(m_id); }
     Q_INVOKABLE bool copyTextToClipboard(const QString &text) const { return m_backend->copyTextToClipboard(text); }
     Q_INVOKABLE void clearConsole() { m_backend->clearToolConsole(m_id); }
@@ -268,13 +291,6 @@ public:
     }
     Q_INVOKABLE void attachWindow(QObject *window);
     Q_INVOKABLE void placeWindow(const QString &layout = QStringLiteral("standard"));
-    Q_INVOKABLE QVariantMap prepareCardFlight(const QRectF &source, bool preserve = false,
-        const QString &layout = QStringLiteral("decade"), const QRectF &dock = QRectF());
-    Q_INVOKABLE QVariantMap prepareCardReturn(const QRectF &source, bool preserve = false,
-        const QString &layout = QStringLiteral("decade"));
-    Q_INVOKABLE void placeZioCard(const QRectF &source, const QRectF &dock = QRectF());
-    Q_INVOKABLE void moveCard(qreal x,qreal y,const QRectF &pack,const QRectF &opening);
-    Q_INVOKABLE void setCardFlightLayer(bool flying);
     Q_INVOKABLE void dispose() { deleteLater(); }
 signals:
     void selectedToolChanged();
@@ -282,9 +298,11 @@ signals:
     void runningChanged();
     void statusTextChanged();
     void consoleTextChanged();
+    // Selected-tool projection of AppController::toolConsoleDelta: replaying
+    // these deltas reproduces consoleText() byte for byte.
+    void consoleDelta(bool reset, int trimmedLines, const QString &appendedText);
     void usageCountChanged();
     void parameterValuesChanged();
-    void scrcpyBackingChanged();
 private:
     AppController *m_backend;
     QString m_id;

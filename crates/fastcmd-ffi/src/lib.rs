@@ -112,7 +112,7 @@ pub unsafe extern "C" fn fastcmd_create(
             unsafe { read_string(data_dir, "data_dir")? }
         };
         let paths = if data.is_empty() {
-            AppPaths::from_environment()?
+            fastcmd_infra::storage::workspace_paths::resolve_app_paths_from_environment()?
         } else {
             AppPaths::new(data)
         };

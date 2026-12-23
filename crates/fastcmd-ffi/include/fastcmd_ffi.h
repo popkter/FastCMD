@@ -16,7 +16,10 @@ typedef void (*FastCmdEventCallback)(void *user_data, const char *event_json);
 
 /// Create and initialize the Rust ApplicationContainer + Tokio runtime.
 /// `resources_dir` must be a UTF-8 path to the `resources/` directory.
-/// `data_dir` may be NULL or empty to use `AppPaths::from_environment()`.
+/// `data_dir` may be NULL or empty to resolve the workspace from the process
+/// environment (`FASTCMD_DATA_DIR` / `POPTOOLS_DATA_DIR` override, otherwise the
+/// per-user local data directory), as implemented by `fastcmd-infra`'s
+/// `resolve_app_paths_from_environment()`.
 /// On failure, returns NULL and writes a heap-allocated UTF-8 error message to `*error_out`
 /// (caller frees with `fastcmd_free_string`).
 FastCmdHandle *fastcmd_create(

@@ -1,5 +1,6 @@
 #include "settings_controller.h"
 #include "plugin_controller.h"
+#include "../platform/global_hotkey.h"
 #include "../rust_bridge.h"
 #include <QClipboard>
 #include <cmath>
@@ -33,7 +34,21 @@ QString SettingsController::themeMode() const { return field(QStringLiteral("app
 QString SettingsController::themeStyle() const { return field(QStringLiteral("appearance"),QStringLiteral("theme_style")).toString(QStringLiteral("material3")); }
 bool SettingsController::terminalEnabled() const { return field(QStringLiteral("terminal"),QStringLiteral("enabled")).toBool(); }
 bool SettingsController::floatingLauncherEnabled() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("enabled")).toBool(true); }
-QString SettingsController::floatingLauncherStyle() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("style")).toString(QStringLiteral("default")); }
+QString SettingsController::floatingLauncherStyle() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("style")).toString(QStringLiteral("panel")); }
+bool SettingsController::globalHotkeyEnabled() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("hotkey_enabled")).toBool(true); }
+QString SettingsController::globalHotkey() const { return field(QStringLiteral("floating_launcher"),QStringLiteral("global_hotkey")).toString(QStringLiteral("Ctrl+Alt+K")); }
+bool SettingsController::globalHotkeyRegistered() const { return m_hotkeyManager && m_hotkeyManager->registered(); }
+bool SettingsController::globalHotkeyConflict() const { return m_hotkeyManager && m_hotkeyManager->conflict(); }
+QString SettingsController::globalHotkeyStatus() const { return m_hotkeyManager ? m_hotkeyManager->statusText() : QString(); }
+void SettingsController::setGlobalHotkeyManager(GlobalHotkeyManager *manager) {
+    if (m_hotkeyManager == manager) return;
+    m_hotkeyManager = manager;
+    if (manager) {
+        connect(manager, &GlobalHotkeyManager::stateChanged, this, &SettingsController::globalHotkeyStatusChanged);
+        manager->applyBinding(globalHotkeyEnabled(), globalHotkey());
+    }
+    emit globalHotkeyStatusChanged();
+}
 bool SettingsController::userGuideSeen() const { return field(QStringLiteral("appearance"),QStringLiteral("user_guide_seen")).toBool(); }
 namespace {
 double normalizeWorkspaceRatio(double ratio) {
@@ -72,8 +87,10 @@ void SettingsController::setStatus(const QString &status) {
 void SettingsController::applyConfig(const QJsonObject &config) {
     const auto oldMode=themeMode(),oldStyle=themeStyle(),oldLauncherStyle=floatingLauncherStyle();
     const auto oldOrientation=workspaceOrientation();
+    const auto oldHotkey=globalHotkey();
     const bool oldDark=darkTheme(),oldTerminal=terminalEnabled(),oldLauncher=floatingLauncherEnabled(),oldGuide=userGuideSeen();
     const bool oldNavMerged=navMerged(),oldOrientationLocked=workspaceOrientationLocked();
+    const bool oldHotkeyEnabled=globalHotkeyEnabled();
     const double oldPortraitRatio=workspacePortraitRatio(),oldLandscapeRatio=workspaceLandscapeRatio();
     const int oldConcurrency=customScriptConcurrency();
     m_config=config;
@@ -83,6 +100,10 @@ void SettingsController::applyConfig(const QJsonObject &config) {
     if (oldTerminal!=terminalEnabled()) emit terminalEnabledChanged();
     if (oldLauncher!=floatingLauncherEnabled()) emit floatingLauncherEnabledChanged();
     if (oldLauncherStyle!=floatingLauncherStyle()) emit floatingLauncherStyleChanged();
+    if (oldHotkeyEnabled!=globalHotkeyEnabled() || oldHotkey!=globalHotkey()) {
+        emit globalHotkeyChanged();
+        if (m_hotkeyManager) m_hotkeyManager->applyBinding(globalHotkeyEnabled(),globalHotkey());
+    }
     if (oldGuide!=userGuideSeen()) emit userGuideSeenChanged();
     if (oldConcurrency!=customScriptConcurrency()) emit customScriptConcurrencyChanged();
     if (oldNavMerged!=navMerged()) emit navMergedChanged();
@@ -92,6 +113,12 @@ void SettingsController::applyConfig(const QJsonObject &config) {
     if (oldOrientation!=workspaceOrientation()) emit workspaceOrientationChanged();
 }
 bool SettingsController::saveFields(const QString &section,const QJsonObject &fields) {
+    QJsonObject saved;
+    if (!writeFields(section, fields, saved)) return false;
+    applyConfig(saved);
+    return true;
+}
+bool SettingsController::writeFields(const QString &section, const QJsonObject &fields, QJsonObject &saved) {
     const auto latest=m_bridge->invoke(QStringLiteral("get_config"));
     if (!latest.ok) { setStatus(latest.errorMessage); return false; }
     auto config=latest.object(); auto part=config.value(section).toObject();
@@ -100,7 +127,7 @@ bool SettingsController::saveFields(const QString &section,const QJsonObject &fi
     const auto result=m_bridge->invoke(QStringLiteral("save_config"),{{QStringLiteral("config"),config}});
     if (!result.ok) { setStatus(result.errorMessage); return false; }
     const auto loaded=m_bridge->invoke(QStringLiteral("get_config"));
-    applyConfig(loaded.ok?loaded.object():config);
+    saved = loaded.ok ? loaded.object() : config;
     return true;
 }
 bool SettingsController::saveThemeMode(const QString &mode) {
@@ -128,10 +155,54 @@ bool SettingsController::saveWorkspaceOrientation(const QString &orientation) {
 }
 bool SettingsController::saveFloatingLauncherStyle(const QString &style) {
     if (style==QStringLiteral("off")) return saveFloatingLauncherEnabled(false);
-    if (style!=QStringLiteral("default") && style!=QStringLiteral("decade") && style!=QStringLiteral("zio")) return false;
-    return saveFields(QStringLiteral("floating_launcher"),{{QStringLiteral("style"),style},{QStringLiteral("enabled"),true}});
+    QString normalized;
+    if (style==QStringLiteral("default")) normalized=QStringLiteral("card"); // legacy callers
+    else if (style==QStringLiteral("card") || style==QStringLiteral("panel")) normalized=style;
+    else return false;
+    return saveFields(QStringLiteral("floating_launcher"),
+        {{QStringLiteral("style"),normalized},{QStringLiteral("enabled"),true}});
 }
 bool SettingsController::saveFloatingLauncherEnabled(bool enabled) { return saveFields(QStringLiteral("floating_launcher"),{{QStringLiteral("enabled"),enabled}}); }
+bool SettingsController::saveGlobalHotkeyEnabled(bool enabled) {
+    if (enabled) return activateGlobalHotkey(globalHotkey());
+    return saveFields(QStringLiteral("floating_launcher"),{{QStringLiteral("hotkey_enabled"),enabled}});
+}
+bool SettingsController::activateGlobalHotkey(const QString &hotkey) {
+    QJsonObject saved;
+    const auto persist = [&] {
+        return writeFields(QStringLiteral("floating_launcher"),
+            {{QStringLiteral("global_hotkey"), hotkey}, {QStringLiteral("hotkey_enabled"), true}}, saved);
+    };
+    const bool savedBinding = m_hotkeyManager
+        ? m_hotkeyManager->applyBinding(true, hotkey, persist) : persist();
+    if (!savedBinding) {
+        if (m_hotkeyManager && !m_hotkeyManager->lastError().isEmpty())
+            setStatus(m_hotkeyManager->lastError());
+        return false;
+    }
+    applyConfig(saved);
+    setStatus({});
+    return true;
+}
+bool SettingsController::saveGlobalHotkey(const QString &hotkey) {
+    const auto r=m_bridge->invoke(QStringLiteral("validate_global_hotkey"),{{QStringLiteral("hotkey"),hotkey}});
+    if (!r.ok) { setStatus(r.errorMessage); return false; }
+    const auto result=r.object();
+    if (!result.value(QStringLiteral("valid")).toBool()) {
+        setStatus(result.value(QStringLiteral("error")).toString());
+        return false;
+    }
+    return activateGlobalHotkey(result.value(QStringLiteral("normalized")).toString());
+}
+bool SettingsController::resetGlobalHotkey() {
+    return saveGlobalHotkey(QStringLiteral("Ctrl+Alt+K"));
+}
+void SettingsController::setGlobalHotkeyRecording(bool recording) {
+    if (m_hotkeyManager) m_hotkeyManager->setSuspended(recording);
+}
+QString SettingsController::formatRecordedHotkey(int key,int modifiers) const {
+    return GlobalHotkeyManager::formatKeyEvent(key,Qt::KeyboardModifiers(modifiers));
+}
 bool SettingsController::saveCustomScriptConcurrency(int value) {
     if (value<1 || value>5) return false;
     return saveFields(QStringLiteral("execution"),{{QStringLiteral("custom_script_concurrency"),value}});
