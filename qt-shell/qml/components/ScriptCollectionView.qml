@@ -10,7 +10,6 @@ ListView {
     id: root
     required property var controller
     required property var listModel
-    property string kindFilter: "all"
     property string headingText: "脚本名称"
     property string countSuffix: " 个脚本"
     property string actionText: ""
@@ -18,10 +17,9 @@ ListView {
     property bool reordering: false
     property int pendingLaunchCount: 0
     property string emptyText: listModel.totalCount === 0 ? "暂无自定义脚本" : "没有匹配的脚本"
-    readonly property int visibleCount: {
-        const count = listModel.count;
-        return listModel.countForKind(kindFilter);
-    }
+    // Reactive through ToolListModel::countChanged: the empty-state text and
+    // footer counters must update immediately when filtering empties the list.
+    readonly property int visibleCount: listModel ? listModel.count : 0
     readonly property bool needsVerticalScroll: contentHeight > height + 0.5
     readonly property real scrollGutter: verticalBar.width + Theme.space8
     property alias verticalScrollBar: verticalBar
@@ -56,7 +54,7 @@ ListView {
         return index >= 0 ? itemAtIndex(index) : null;
     }
     function selectAdjacent(direction) {
-        const id = listModel.adjacentToolId(direction, kindFilter);
+        const id = listModel.adjacentToolId(direction, "all");
         if (id.length > 0)
             navigationRequested(id);
     }
@@ -66,7 +64,7 @@ ListView {
     // after model notifications and delegate creation have finished instead.
     function revealSelection() {
         if (reordering) return;
-        const index = listModel.indexOfTool(listModel.selectedToolId, kindFilter);
+        const index = listModel.indexOfTool(listModel.selectedToolId, "all");
         if (index >= 0) {
             cancelFlick();
             positionViewAtIndex(index, ListView.Contain);
@@ -84,7 +82,7 @@ ListView {
     Component.onCompleted: Qt.callLater(root.revealSelection)
     function activateSelection() {
         const id = listModel.selectedToolId;
-        if (listModel.indexOfTool(id, kindFilter) >= 0)
+        if (listModel.indexOfTool(id, "all") >= 0)
             activationRequested(id, null);
     }
     Keys.onUpPressed: selectAdjacent(-1)

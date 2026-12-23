@@ -2,8 +2,8 @@ use crate::FastCmdHandle;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fastcmd_app::{AppError, AppResult, ApplicationContainer};
 use fastcmd_domain::{
-    synchronize_parameters, ConfigRepository, ParameterDefinition, PluginKind, ThemeCatalogPort,
-    ToolSection,
+    normalize_global_hotkey, synchronize_parameters, ConfigRepository, ParameterDefinition,
+    PluginKind, ThemeCatalogPort, ToolSection, ToolSortMode,
 };
 use fastcmd_infra::{
     runtime::{
@@ -96,6 +96,55 @@ pub(super) async fn dispatch(
             value(tools)
         }
         "get_tool" => value(c.scripts.resolve(&a.take::<String>("tool_id")?)?),
+        // Batched catalog query: one round trip returns the tool list (each entry
+        // carrying its `adb_analysis`), the custom_tools metadata, the running set
+        // and optionally the effective parameter values for cached tools.
+        "get_tool_catalog" => {
+            let mode: Option<ToolSortMode> = a.optional("mode")?;
+            let section: Option<ToolSection> = a.optional("section")?;
+            let parameter_tool_ids: Option<Vec<String>> = a.optional("parameter_tool_ids")?;
+            let config = c.config_repo.load()?;
+            let effective_mode = mode.unwrap_or(config.custom_tools.sort_mode);
+            let mut tools = c.scripts.list_tools("", Some(effective_mode))?;
+            if let Some(section) = section {
+                tools.retain(|tool| tool.section == section);
+            }
+            let mut tool_entries = Vec::with_capacity(tools.len());
+            for tool in &tools {
+                let analysis = c.scripts.analysis.analyze(tool);
+                let mut entry = match serde_json::to_value(tool)? {
+                    Value::Object(map) => map,
+                    _ => {
+                        return Err(AppError::Invalid(format!(
+                            "tool {} did not serialize to an object",
+                            tool.id
+                        )))
+                    }
+                };
+                // Identical shape to the `analyze_tool_adb` response.
+                entry.insert("adb_analysis".into(), serde_json::to_value(&*analysis)?);
+                tool_entries.push(Value::Object(entry));
+            }
+            let running = c.execution.running();
+            let mut parameter_values = Map::new();
+            if let Some(ids) = parameter_tool_ids {
+                for id in ids {
+                    // Unknown IDs are skipped instead of failing the batch.
+                    if let Ok(values) = c.parameter_state.effective_values(&id) {
+                        parameter_values.insert(id, serde_json::to_value(values)?);
+                    }
+                }
+            }
+            let mut result = Map::new();
+            result.insert(
+                "custom_tools".into(),
+                serde_json::to_value(config.custom_tools)?,
+            );
+            result.insert("running_tools".into(), serde_json::to_value(running)?);
+            result.insert("tools".into(), Value::Array(tool_entries));
+            result.insert("parameter_values".into(), Value::Object(parameter_values));
+            Ok(Value::Object(result))
+        }
         "create_custom_tool" => value(c.scripts.create(a.take("tool")?)?),
         "update_custom_tool" => value(c.scripts.update(a.take("tool")?)?),
         "delete_custom_tool" => value(c.scripts.delete(&a.take::<String>("tool_id")?)?),
@@ -131,7 +180,12 @@ pub(super) async fn dispatch(
         }
         "run_tool" => {
             let id: String = a.take("tool_id")?;
-            value(c.execution.start_tool(&id, a.take("values")?).await?)
+            let expected_revision = a.optional("expected_revision")?;
+            value(
+                c.execution
+                    .start_tool_with_revision(&id, a.take("values")?, expected_revision)
+                    .await?,
+            )
         }
         "stop_tool" => value(c.execution.stop(&a.take::<String>("tool_id")?).await),
         "running_tools" => value(c.execution.running()),
@@ -447,7 +501,6 @@ pub(super) async fn dispatch(
             c.scripts.resolve(&id)?;
             value(c.launcher.open_card(&id)?)
         }
-        "launcher_return_card" => value(c.launcher.return_card(&a.take::<String>("tool_id")?)?),
         "launcher_close_card" => value(c.launcher.close_card(&a.take::<String>("tool_id")?)?),
         "launcher_compute_geometry" => value(c.launcher.geometry(
             a.take("area")?,
@@ -455,6 +508,21 @@ pub(super) async fn dispatch(
             a.take("expanded")?,
             a.take("ratio")?,
         )),
+        "validate_global_hotkey" => {
+            let hotkey: String = a.take("hotkey")?;
+            value(match normalize_global_hotkey(&hotkey) {
+                Ok(normalized) => json!({
+                    "valid": true,
+                    "normalized": normalized,
+                    "error": "",
+                }),
+                Err(error) => json!({
+                    "valid": false,
+                    "normalized": "",
+                    "error": error.to_string(),
+                }),
+            })
+        }
         _ => Err(AppError::NotFound(format!("RPC method: {method}"))),
     }
 }

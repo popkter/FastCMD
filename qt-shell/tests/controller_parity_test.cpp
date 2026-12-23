@@ -1,14 +1,17 @@
 #include "rust_bridge.h"
 #include "controllers/android_controller.h"
 #include "controllers/app_controller.h"
+#include "controllers/command_palette_controller.h"
 #include "controllers/developer_console_controller.h"
 #include "controllers/floating_launcher_controller.h"
 #include "controllers/plugin_controller.h"
 #include "controllers/preset_controller.h"
 #include "controllers/settings_controller.h"
 #include "controllers/scrcpy_display_controller.h"
+#include "controllers/tool_list_model.h"
 #include "controllers/update_controller.h"
 #include "controllers/video_preview_controller.h"
+#include "platform/global_hotkey.h"
 #include "platform/single_instance.h"
 #include "platform/window_chrome.h"
 
@@ -22,7 +25,10 @@
 #include <QFile>
 #include <QKeyEvent>
 #include <QProcess>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QQuickImageProvider>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScopeGuard>
@@ -37,6 +43,9 @@
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 struct AndroidControllerTestAccess {
     static void discover(AndroidController &controller, const QStringList &serials) {
@@ -46,6 +55,15 @@ struct AndroidControllerTestAccess {
         controller.reconcileSelection();
         emit controller.stateChanged();
     }
+};
+
+struct AppControllerTestAccess {
+    static void finishRecheck(AppController &app, const RustResult &result) {
+        // Exercise the real post-install callback without running pip.
+        app.m_pythonInstalling = true;
+        app.finishPythonDoctorCheck(result);
+    }
+    static QJsonObject doctorArgs(const AppController &app) { return app.m_lastDoctorArgs; }
 };
 
 struct UpdateControllerTestAccess {
@@ -605,6 +623,236 @@ void primaryNavigation() {
     app.navigate("preset");
     CHECK(selectedId(app) == ids.last());
 }
+// Reconstructs the console exactly like the QML console does: reset replaces
+// the text, otherwise N lines leave the head and the chunk is appended. The
+// reconstruction must stay byte-identical to AppController::consoleFor().
+void consoleDeltaParity() {
+    Workspace w;
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    app.navigate("custom");
+    CHECK(app.createCommand("Delta fixture", "", "batch", "echo delta"));
+    const auto id = selectedId(app);
+
+    // Mirrors the QML console: head removals commute with tail appends, so a
+    // delta is applied as "append then trim" — this round's evictions happen
+    // while the lines are appended and can exceed the old text's line count.
+    const auto trimLines = [](QString &text, int trimmedLines) {
+        for (int removed = 0; removed < trimmedLines; ++removed) {
+            const auto newline = text.indexOf(QLatin1Char('\n'));
+            if (newline < 0) { text.clear(); return; }
+            text.remove(0, newline + 1);
+        }
+    };
+    QString rebuilt, sessionRebuilt, selectedRebuilt;
+    int resetDeltas = 0, deltaCount = 0;
+    QObject::connect(&app, &AppController::toolConsoleDelta, &app,
+        [&](const QString &toolId, bool reset, int trimmedLines, const QString &appended) {
+            if (toolId != id) return;
+            ++deltaCount;
+            if (reset) { rebuilt.clear(); ++resetDeltas; }
+            rebuilt += appended;
+            if (!reset) trimLines(rebuilt, trimmedLines);
+        });
+    // The selected-tool projection must mirror the per-tool stream.
+    QObject::connect(&app, &AppController::consoleDelta, &app,
+        [&](bool reset, int trimmedLines, const QString &appended) {
+            if (reset) selectedRebuilt.clear();
+            selectedRebuilt += appended;
+            if (!reset) trimLines(selectedRebuilt, trimmedLines);
+        });
+
+    const auto pushDelta = [&](const QString &toolId, bool reset, int trimmed,
+                               const QStringList &lines, qint64 baseSeq) {
+        QJsonArray appended;
+        for (int i = 0; i < lines.size(); ++i)
+            appended.append(QJsonObject{{"seq", baseSeq + i}, {"stream", "stdout"}, {"text", lines.at(i)}});
+        w.bridge.appEventReceived(QStringLiteral("console_delta"), QJsonObject{
+            {"tool_id", toolId}, {"reset", reset}, {"trimmed_count", trimmed}, {"appended", appended}});
+    };
+
+    // Regular increments and a multi-line batch.
+    pushDelta(id, false, 0, {"first", "second"}, 1);
+    CHECK(app.consoleFor(id) == QStringLiteral("first\nsecond\n"));
+    pushDelta(id, false, 0, {"third"}, 3);
+    CHECK(rebuilt == app.consoleFor(id) && selectedRebuilt == app.consoleFor(id));
+    // A fully stale replay changes nothing and emits nothing.
+    const auto deltasBefore = deltaCount;
+    pushDelta(id, false, 0, {"stale"}, 3);
+    CHECK(deltaCount == deltasBefore && rebuilt == app.consoleFor(id));
+
+    // Head trimming driven by the backend trimmed_count.
+    pushDelta(id, false, 2, {"after-trim"}, 10);
+    CHECK(rebuilt == app.consoleFor(id));
+    CHECK(app.consoleFor(id) == QStringLiteral("third\nafter-trim\n"));
+
+    // Local append messages (UI diagnostics) go through the same delta stream.
+    app.appendConsoleMessage(QStringLiteral("local diagnostic\n"));
+    CHECK(rebuilt == app.consoleFor(id));
+
+    // Local cap eviction: both the 10k-line and the 200KB limits must report
+    // the evicted lines through trimmedLines.
+    QStringList bulk;
+    for (int i = 0; i < 10050; ++i) bulk.append(QStringLiteral("line-%1").arg(i));
+    pushDelta(id, false, 0, bulk, 100);
+    CHECK(rebuilt == app.consoleFor(id));
+    CHECK(rebuilt == bulk.last(10000).join(QLatin1Char('\n')) + QLatin1Char('\n'));
+    QStringList wide;
+    for (int i = 0; i < 2100; ++i) wide.append(QString(100, QLatin1Char('w')));
+    pushDelta(id, false, 0, wide, 12000);
+    CHECK(rebuilt == app.consoleFor(id));
+    CHECK(rebuilt == wide.last(200000 / 101).join(QLatin1Char('\n')) + QLatin1Char('\n'));
+    CHECK(selectedRebuilt == rebuilt);
+
+    // Reset replaces the whole buffer.
+    pushDelta(id, true, 0, {"fresh-start"}, 20000);
+    CHECK(app.consoleFor(id) == QStringLiteral("fresh-start\n"));
+    CHECK(rebuilt == app.consoleFor(id) && resetDeltas == 1);
+
+    // The session controller forwards the same stream for its own tool. Like
+    // the QML card console, a late listener starts from a full snapshot.
+    auto *session = qobject_cast<ToolSessionController *>(app.createToolSession(id));
+    CHECK(session);
+    sessionRebuilt = session->consoleText();
+    QObject::connect(session, &ToolSessionController::consoleDelta, session,
+        [&](bool reset, int trimmedLines, const QString &appended) {
+            if (reset) sessionRebuilt.clear();
+            sessionRebuilt += appended;
+            if (!reset) trimLines(sessionRebuilt, trimmedLines);
+        });
+    pushDelta(id, false, 1, {"session-visible"}, 30000);
+    CHECK(sessionRebuilt == session->consoleText() && sessionRebuilt == app.consoleFor(id));
+
+    // A lazily loaded tool reports its full snapshot as a reset delta even
+    // when the delta itself carried appended lines. Created outside the
+    // AppController so no selection ever loads its console eagerly.
+    const QString lazy = QStringLiteral("custom.delta-lazy");
+    w.call("create_custom_tool", {{"tool", QJsonObject{
+        {"id", lazy}, {"section", "custom"}, {"title", "Delta lazy"},
+        {"executor", QJsonObject{{"kind", "batch"}, {"command", "echo lazy"}}}}}});
+    pushDelta(lazy, false, 0, {"lazy-line"}, 1);
+    CHECK(app.consoleFor(lazy).isEmpty()); // The snapshot is authoritative.
+    CHECK(rebuilt == app.consoleFor(id)); // Unrelated tool: untouched.
+
+    // The real clear_console round trip resets through the Rust event.
+    app.selectTool(id);
+    app.clearConsole();
+    WAIT(app.consoleText().isEmpty());
+    CHECK(rebuilt.isEmpty() && sessionRebuilt.isEmpty());
+    CHECK(rebuilt == app.consoleFor(id));
+
+    // ── Performance: 2000 high-frequency batches on the main thread.
+    qint64 deltaNanos = 0, readNanos = 0;
+    {
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 2000; ++i)
+            pushDelta(id, false, 0, {QStringLiteral("perf-%1").arg(i)}, 40000 + i);
+        deltaNanos = timer.nsecsElapsed();
+        timer.restart();
+        QString text;
+        for (int i = 0; i < 100; ++i) text = app.consoleText();
+        readNanos = timer.nsecsElapsed();
+        CHECK(text == app.consoleFor(id));
+        CHECK(rebuilt == app.consoleFor(id));
+    }
+    std::fprintf(stderr, "console delta perf: 2000 batches in %lld ms (%.1f us/batch), "
+        "100 consoleText() reads in %lld ms\n", deltaNanos / 1000000,
+        deltaNanos / 2000.0 / 1000.0, readNanos / 1000000);
+    // Generous regression guard: the incremental cache keeps a batch at
+    // microsecond scale; a full O(N) re-concatenation per batch is ~100x this.
+    CHECK(deltaNanos < 2000000000);
+    CHECK(readNanos < 2000000000);
+    session->dispose();
+}
+void toolCatalogSharedState() {
+    Workspace w;
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    app.navigate("custom");
+
+    // reloadTools() fills the ADB annotations, sort mode and batched parameter
+    // values through the single get_tool_catalog round trip.
+    CHECK(app.createCommand("Catalog plain", "", "batch", "echo plain ${Name:seed}"));
+    const auto plain = selectedId(app);
+    CHECK(app.createCommand("Catalog adb", "", "batch", "adb -s emulator-5554 shell getprop"));
+    const auto adbTool = selectedId(app);
+    CHECK(app.toolData(plain).value("uses_android_device").toBool() == false);
+    CHECK(app.toolData(adbTool).value("uses_android_device").toBool() == true);
+    CHECK(app.toolData(adbTool).value("android_explicit_target").toBool() == true);
+    CHECK(!app.toolData(adbTool).value("android_detection_reason").toString().isEmpty());
+
+    app.selectTool(plain);
+    w.call("set_parameter_values", {{"tool_id", plain}, {"values", QJsonObject{{"Name", "batched"}}}});
+    app.reloadTools();
+    // The selected tool's values came back with the catalog batch.
+    CHECK(app.parameterValuesFor(plain).value("Name").toString() == QStringLiteral("batched"));
+    CHECK(app.toolSortMode() == QStringLiteral("added_time"));
+    CHECK(app.runningToolIds().isEmpty());
+
+    // Sibling controllers consume the shared snapshot without extra FFI calls.
+    PluginController plugins(&w.bridge);
+    SettingsController settings(&w.bridge, &plugins);
+    CommandPaletteController palette(&w.bridge, &app);
+    FloatingLauncherController launcher(&w.bridge, &app, &settings);
+    const auto paletteCount = palette.toolsModel()->count();
+    CHECK(paletteCount == 2);
+    CHECK(paletteCount == static_cast<int>(app.customToolsSnapshot().size()));
+    // The snapshot rows carry the derived ADB fields the palette QML consumes.
+    const auto paletteSelected = palette.selectedTool();
+    CHECK(!paletteSelected.isEmpty());
+    CHECK(paletteSelected.contains(QStringLiteral("uses_android_device")));
+    CHECK(paletteSelected.contains(QStringLiteral("requires_android_device")));
+    // Sort transitions propagate through the shared state.
+    CHECK(app.setToolSortMode(QStringLiteral("name")));
+    WAIT(palette.toolsModel()->count() == 2 && launcher.toolSortMode() == QStringLiteral("name")
+        && palette.toolsModel()->data(palette.toolsModel()->index(0), ToolListModel::IdRole) == adbTool);
+    CHECK(palette.toolsModel()->data(palette.toolsModel()->index(1), ToolListModel::IdRole) == plain);
+
+    // Running-state transitions fan out through runningToolsChanged.
+    w.bridge.appEventReceived(QStringLiteral("execution_state_changed"), QJsonObject{
+        {"tool_id", plain}, {"running", true}, {"exit_code", 0}, {"status", "running"}});
+    WAIT(app.runningToolIds().contains(plain));
+    WAIT(launcher.runningScriptCount() == 1);
+    WAIT(palette.runningFor(plain));
+    w.bridge.appEventReceived(QStringLiteral("execution_state_changed"), QJsonObject{
+        {"tool_id", plain}, {"running", false}, {"exit_code", 0}, {"status", "completed"}});
+    WAIT(!app.runningToolIds().contains(plain));
+    WAIT(launcher.runningScriptCount() == 0);
+    WAIT(!palette.runningFor(plain));
+
+    // Equal usage falls back to name. Running the second script must reorder
+    // all three unfiltered views without changing their selections.
+    auto *drawer = qobject_cast<ToolListModel *>(launcher.toolsModel());
+    CHECK(drawer);
+    CHECK(app.setToolSortMode(QStringLiteral("usage")));
+    const auto plainAt = [&](int index) {
+        return app.toolsModel()->indexOfTool(plain) == index
+            && palette.toolsModel()->indexOfTool(plain) == index
+            && drawer->indexOfTool(plain) == index;
+    };
+    WAIT(plainAt(1));
+    palette.selectTool(adbTool);
+    CHECK(app.runTool(plain, {}));
+    WAIT(app.usageFor(plain) == 1 && !app.runningFor(plain) && plainAt(0));
+    CHECK(selectedId(app) == plain && palette.selectedToolId() == adbTool);
+    CHECK(app.parameterValuesFor(plain).value("Name").toString() == QStringLiteral("batched"));
+    palette.setToolSearchQuery(QStringLiteral("Catalog"));
+    CHECK(plainAt(0));
+    palette.setToolSearchQuery(QString());
+    CHECK(plainAt(0));
+
+    // Tool deletion shrinks the shared snapshot everywhere.
+    CHECK(app.deleteTool(adbTool));
+    WAIT(palette.toolsModel()->count() == 1);
+    CHECK(static_cast<int>(app.customToolsSnapshot().size()) == 1);
+    palette.shutdown();
+    launcher.shutdown();
+}
 void scripts() {
     Workspace w;
     AndroidController appAndroid(&w.bridge);
@@ -748,6 +996,32 @@ void scripts() {
         run->clearConsole();
         WAIT(run->consoleText().isEmpty());
     }
+
+    // Audit #1: saveTool/deleteTool address an explicit toolId instead of
+    // silently targeting the current selection.
+    CHECK(app.createCommand(QStringLiteral("测试脚本"), QString(), QStringLiteral("batch"), QStringLiteral("echo chinese")));
+    const auto auditA = selectedId(app);
+    CHECK(app.createCommand(QStringLiteral("beta"), QString(), QStringLiteral("batch"), QStringLiteral("echo beta")));
+    const auto auditB = selectedId(app);
+    app.selectTool(auditB);
+    CHECK(selectedId(app) == auditB);
+    CHECK(app.saveTool(auditA, QStringLiteral("alpha edited"), QString(), QStringLiteral("batch"), QStringLiteral("echo alpha")));
+    CHECK(app.toolData(auditA).value(QStringLiteral("title")).toString() == QStringLiteral("alpha edited"));
+    CHECK(app.toolData(auditA).value(QStringLiteral("executor")).toMap().value(QStringLiteral("command")).toString()
+        == QStringLiteral("echo alpha"));
+    CHECK(app.toolData(auditB).value(QStringLiteral("title")).toString() == QStringLiteral("beta"));
+    CHECK(app.toolData(auditB).value(QStringLiteral("executor")).toMap().value(QStringLiteral("command")).toString()
+        == QStringLiteral("echo beta"));
+    // saveTool re-selects the edited tool; move the selection back to B.
+    app.selectTool(auditB);
+    CHECK(app.deleteTool(auditA));
+    CHECK(app.toolData(auditA).value(QStringLiteral("id")).toString().isEmpty());
+    CHECK(selectedId(app) == auditB);
+    CHECK(app.toolData(auditB).value(QStringLiteral("title")).toString() == QStringLiteral("beta"));
+    CHECK(app.toolData(auditB).value(QStringLiteral("executor")).toMap().value(QStringLiteral("command")).toString()
+        == QStringLiteral("echo beta"));
+    CHECK(!app.deleteTool(auditA)); // already deleted
+    CHECK(selectedId(app) == auditB);
 }
 void androidDeviceStartup() {
     Workspace w;
@@ -947,6 +1221,61 @@ void settingsAndPlugins() {
     CHECK_INFO(report.value("error").toString().isEmpty(), report.value("error").toString());
     CHECK(report.value("missing").toStringList() == QStringList{missing});
     plugins.shutdown();
+}
+void pythonDoctor() {
+    Workspace w;
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    app.navigate("custom");
+    const QString missing = "fastcmd_parity_nonexistent_7462";
+    CHECK(app.createCommand("Doctor", "", "python", "import " + missing));
+    const auto script = selectedId(app);
+    app.navigate("preset");
+    const auto mainSelection = selectedId(app);
+
+    QWindow mainWindow, paletteWindow;
+    CommandPaletteController palette(&w.bridge, &app);
+    palette.setMainWindow(&mainWindow);
+    palette.attachWindow(&paletteWindow);
+    palette.openFromBackground(script);
+    palette.togglePinned();
+    CHECK(palette.visible() && !mainWindow.isVisible());
+    QStringList suggestions;
+    QObject::connect(&app, &AppController::pythonDoctorInstallSuggestion, &app,
+        [&](const QString &packages) { suggestions.append(packages); });
+    CHECK(palette.checkSelectedPythonDependencies());
+    WAIT(!app.pythonDoctorChecking());
+    CHECK(suggestions == QStringList{missing});
+    CHECK(!palette.visible() && mainWindow.isVisible());
+    CHECK(selectedId(app) == mainSelection);
+
+    const auto args = AppControllerTestAccess::doctorArgs(app);
+    CHECK(args.value("source").toString() == "import " + missing);
+    QList<bool> results;
+    QString status;
+    QObject::connect(&app, &AppController::pythonDependencyInstallFinished, &app,
+        [&](bool success, const QString &message) { results.append(success); status = message; });
+    const auto recheck = [&](const RustResult &result, bool success) {
+        const auto previous = results.size();
+        AppControllerTestAccess::finishRecheck(app, result);
+        CHECK(!app.pythonDependencyInstalling());
+        CHECK(results.size() == previous + 1 && results.last() == success);
+        CHECK(AppControllerTestAccess::doctorArgs(app) == (success ? QJsonObject{} : args));
+    };
+    recheck({false, {}, "io", "script unreadable"}, false);
+    CHECK(status.contains("script unreadable"));
+    recheck({true, QJsonObject{{"error", "probe failed"}, {"missing", QJsonArray{}}}}, false);
+    CHECK(status.contains("probe failed"));
+    recheck({true, QJsonObject{}}, false);
+    CHECK(suggestions.size() == 1);
+    recheck({true, QJsonObject{{"missing", QJsonArray{missing}}}}, false);
+    CHECK(suggestions.size() == 2 && suggestions.last() == missing);
+    recheck({true, QJsonObject{{"missing", QJsonArray{"transitive"}}}}, false);
+    CHECK(suggestions.size() == 3 && suggestions.last() == "transitive");
+    recheck({true, QJsonObject{{"missing", QJsonArray{}}}}, true);
+    CHECK(suggestions.size() == 3);
 }
 void videoMissingPlugin() {
     Workspace w(QStringLiteral(FASTCMD_TEST_RESOURCES), true);
@@ -1194,7 +1523,20 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
         CHECK(installation->sawProgress);
     }
     WAIT(controller.mediaAvailable() && !controller.mediaInstalling());
-    WAIT(controller.loaded() && !controller.busy()); // Bundled opens immediately; other editions retry the same selection.
+    const auto verifyVideoOpened = [&](const QString &stage) {
+        const auto details = [&] {
+            return QStringLiteral("%1 file=%2 loaded=%3 busy=%4 available=%5 installing=%6 message=%7")
+                .arg(stage, controller.fileName()).arg(controller.loaded()).arg(controller.busy())
+                .arg(controller.mediaAvailable()).arg(controller.mediaInstalling()).arg(controller.message());
+        };
+        // FFprobe has its own 30 s deadline. The first frame decoder starts
+        // only after it succeeds and has a separate 15 s deadline.
+        CHECK_INFO(waitFor([&] { return controller.loaded(); }, 30000), details());
+        CHECK_INFO(waitFor([&] { return !controller.busy(); }), details());
+        CHECK_INFO(controller.loaded() && !controller.frameSource().isEmpty()
+            && controller.message().isEmpty(), details());
+    };
+    verifyVideoOpened(QStringLiteral("initial open"));
     CHECK(controller.fileName() == selectedBeforeInstall);
     const auto runtime = w.call("get_media_runtime").toObject();
     const auto ffmpegPath = runtime.value("ffmpeg").toString();
@@ -1372,7 +1714,7 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
         w.call("install_plugin", installArgs);
         plugins.refresh();
         controller.addFiles({input});
-        WAIT(controller.loaded() && !controller.busy());
+        verifyVideoOpened(QStringLiteral("reinstall"));
         // Wait for this install's final Rust event, then drain the zero-delay
         // refresh it queued. A previous uninstall's complete is not this barrier.
         WAIT(installEventsDelivered);
@@ -1395,7 +1737,7 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     mutateAfterMediaJobs("install_plugin", installArgs); // Repair the recorded but incomplete pair.
     plugins.refresh();
     CHECK(controller.mediaAvailable() && QFileInfo(w.call("get_media_runtime").toObject().value("ffprobe").toString()).isFile());
-    WAIT(controller.loaded() && !controller.busy());
+    verifyVideoOpened(QStringLiteral("repair"));
     controller.clearPlaylist();
     mutateAfterMediaJobs("uninstall_plugin", {{"kind", "ffmpeg"}});
     plugins.refresh();
@@ -1476,6 +1818,537 @@ void videoYcgco() {
     controller.shutdown();
     plugins.shutdown();
 }
+void globalHotkeys() {
+    // Static parsing and formatting helpers, independent of any workspace.
+    unsigned int modifiers = 0, vk = 0;
+    CHECK(GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+Alt+K"), &modifiers, &vk));
+    CHECK(vk == 'K');
+    CHECK(modifiers == (0x0002u | 0x0001u));
+    CHECK(GlobalHotkeyManager::parseHotkey(QStringLiteral("Alt+Space"), &modifiers, &vk));
+    CHECK(vk == 0x20 && modifiers == 0x0001u);
+    CHECK(GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+Shift+F12"), &modifiers, &vk));
+    CHECK(vk == 0x7B && modifiers == (0x0002u | 0x0004u));
+    CHECK(GlobalHotkeyManager::parseHotkey(QStringLiteral("Win+BracketLeft"), &modifiers, &vk));
+    CHECK(vk == 0xDB && modifiers == 0x0008u);
+    CHECK(GlobalHotkeyManager::parseHotkey(QStringLiteral("ctrl+alt+shift+win+PageDown"), &modifiers, &vk));
+    CHECK(vk == 0x22 && modifiers == (0x0001u | 0x0002u | 0x0004u | 0x0008u));
+    CHECK(!GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+Alt"), &modifiers, &vk)); // modifier-only
+    CHECK(!GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl"), &modifiers, &vk));
+    CHECK(!GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+K+J"), &modifiers, &vk)); // two primaries
+    CHECK(!GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+"), &modifiers, &vk));
+    CHECK(!GlobalHotkeyManager::parseHotkey(QString(), &modifiers, &vk));
+    CHECK(!GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+F25"), &modifiers, &vk));
+    CHECK(!GlobalHotkeyManager::parseHotkey(QStringLiteral("Ctrl+Paragraph"), &modifiers, &vk));
+
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_K, Qt::ControlModifier | Qt::AltModifier)
+        == QStringLiteral("Ctrl+Alt+K"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Space, Qt::AltModifier) == QStringLiteral("Alt+Space"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_F12, Qt::ShiftModifier | Qt::ControlModifier)
+        == QStringLiteral("Ctrl+Shift+F12"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_F13, Qt::ControlModifier) == QStringLiteral("Ctrl+F13"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_L, Qt::MetaModifier) == QStringLiteral("Win+L"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_BracketLeft, Qt::MetaModifier) == QStringLiteral("Win+BracketLeft"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Z,
+        Qt::ControlModifier | Qt::MetaModifier | Qt::AltModifier | Qt::ShiftModifier)
+        == QStringLiteral("Ctrl+Alt+Shift+Win+Z"));
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_A, Qt::NoModifier).isEmpty());
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Control, Qt::ControlModifier).isEmpty());
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Shift, Qt::ShiftModifier).isEmpty());
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Alt, Qt::AltModifier).isEmpty());
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Meta, Qt::MetaModifier).isEmpty());
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_Escape, Qt::ControlModifier).isEmpty());
+    CHECK(GlobalHotkeyManager::formatKeyEvent(Qt::Key_unknown, Qt::ControlModifier).isEmpty());
+
+    // Offscreen registration is simulated: tests never collide with a running
+    // FastCmd instance that owns the same hotkey on the developer's desktop.
+    Workspace w;
+    PluginController plugins(&w.bridge);
+    SettingsController settings(&w.bridge, &plugins);
+    CHECK(settings.globalHotkeyEnabled());
+    CHECK(settings.globalHotkey() == QStringLiteral("Ctrl+Alt+K"));
+    GlobalHotkeyManager manager;
+    settings.setGlobalHotkeyManager(&manager);
+    CHECK(manager.enabled() && manager.registered() && !manager.conflict());
+    CHECK(manager.statusText() == QStringLiteral("已生效"));
+    CHECK(manager.hotkey() == QStringLiteral("Ctrl+Alt+K"));
+    CHECK(settings.globalHotkeyRegistered() && !settings.globalHotkeyConflict());
+    CHECK(settings.globalHotkeyStatus() == QStringLiteral("已生效"));
+    CHECK(settings.formatRecordedHotkey(static_cast<int>(Qt::Key_J), static_cast<int>(Qt::ControlModifier))
+        == QStringLiteral("Ctrl+J"));
+
+    CHECK(settings.saveGlobalHotkey(QStringLiteral(" ctrl+alt+p ")));
+    CHECK(settings.globalHotkey() == QStringLiteral("Ctrl+Alt+P"));
+    CHECK(manager.hotkey() == QStringLiteral("Ctrl+Alt+P") && manager.registered());
+    // Invalid and reserved chords are rejected without touching the config.
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Alt+Tab")));
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Alt+F4")));
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Ctrl+Alt+Delete")));
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Win+L")));
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Ctrl+C")));
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("P")));
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Ctrl+F25")));
+    CHECK(settings.globalHotkey() == QStringLiteral("Ctrl+Alt+P"));
+    CHECK(!settings.configurationStatus().isEmpty());
+    CHECK(settings.saveGlobalHotkeyEnabled(false));
+    CHECK(!settings.globalHotkeyEnabled());
+    CHECK(!manager.enabled());
+    CHECK(manager.statusText() == QStringLiteral("已关闭"));
+    CHECK(settings.saveGlobalHotkeyEnabled(true));
+    CHECK(manager.enabled() && manager.registered());
+    CHECK(settings.resetGlobalHotkey());
+    CHECK(settings.globalHotkey() == QStringLiteral("Ctrl+Alt+K"));
+    CHECK(manager.hotkey() == QStringLiteral("Ctrl+Alt+K") && manager.registered());
+    CHECK(w.call("get_config").toObject()["floating_launcher"].toObject()["global_hotkey"].toString()
+        == QStringLiteral("Ctrl+Alt+K"));
+
+    // Audit #7: a failed registration rolls back atomically. The persisted
+    // config keeps the previous chord and the old binding stays registered.
+    manager.setSimulatedConflictForTesting(true);
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Alt+F9")));
+    CHECK(settings.globalHotkey() == QStringLiteral("Ctrl+Alt+K"));
+    CHECK(w.call("get_config").toObject()["floating_launcher"].toObject()["global_hotkey"].toString()
+        == QStringLiteral("Ctrl+Alt+K"));
+    CHECK(manager.registered());
+    CHECK(manager.hotkey() == QStringLiteral("Ctrl+Alt+K"));
+    CHECK(manager.statusText() == QStringLiteral("已生效"));
+    CHECK(settings.configurationStatus().contains(QStringLiteral("占用")));
+    manager.setSimulatedConflictForTesting(false);
+    CHECK(settings.saveGlobalHotkey(QStringLiteral("Alt+F9")));
+    CHECK(settings.globalHotkey() == QStringLiteral("Alt+F9"));
+    CHECK(manager.hotkey() == QStringLiteral("Alt+F9") && manager.registered());
+
+#ifdef Q_OS_WIN
+    // Deny replacement of this isolated config file, while allowing reads.
+    // Both changing an active chord and enabling a disabled chord must be atomic.
+    const auto denyConfigReplacement = [&](auto save) {
+        const auto config = w.directory.filePath(QStringLiteral("config.json"));
+        const auto file = CreateFileW(reinterpret_cast<LPCWSTR>(config.utf16()), GENERIC_READ,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(file != INVALID_HANDLE_VALUE);
+        const auto release = qScopeGuard([file] { CloseHandle(file); });
+        CHECK(!save());
+        CHECK(!settings.configurationStatus().isEmpty());
+    };
+    denyConfigReplacement([&] { return settings.saveGlobalHotkey(QStringLiteral("Ctrl+Alt+U")); });
+    CHECK(manager.hotkey() == QStringLiteral("Alt+F9") && manager.registered());
+    CHECK(settings.globalHotkey() == manager.hotkey());
+    CHECK(w.call("get_config")["floating_launcher"]["global_hotkey"].toString() == manager.hotkey());
+    CHECK(settings.saveGlobalHotkeyEnabled(false));
+    denyConfigReplacement([&] { return settings.saveGlobalHotkeyEnabled(true); });
+    CHECK(!manager.registered() && !manager.enabled() && !settings.globalHotkeyEnabled());
+    CHECK(!w.call("get_config")["floating_launcher"]["hotkey_enabled"].toBool());
+#endif
+    CHECK(settings.saveGlobalHotkeyEnabled(false));
+    manager.setSimulatedConflictForTesting(true);
+    CHECK(!settings.saveGlobalHotkeyEnabled(true));
+    CHECK(!settings.globalHotkeyEnabled() && !manager.enabled() && !manager.registered());
+    CHECK(settings.configurationStatus().contains(QStringLiteral("占用")));
+    manager.setSimulatedConflictForTesting(false);
+    CHECK(settings.saveGlobalHotkey(QStringLiteral("Alt+F9")));
+    settings.setGlobalHotkeyRecording(true);
+    CHECK(!manager.registered());
+    manager.setSimulatedConflictForTesting(true);
+    CHECK(!settings.saveGlobalHotkey(QStringLiteral("Alt+F10")));
+    CHECK(!manager.registered() && manager.hotkey() == QStringLiteral("Alt+F9"));
+    manager.setSimulatedConflictForTesting(false);
+    settings.setGlobalHotkeyRecording(false);
+    CHECK(manager.registered() && manager.hotkey() == QStringLiteral("Alt+F9"));
+
+    // Chords persist across a settings reload.
+    CHECK(settings.saveGlobalHotkey(QStringLiteral("Alt+Space")));
+    SettingsController reloaded(&w.bridge, &plugins);
+    CHECK(reloaded.globalHotkey() == QStringLiteral("Alt+Space"));
+    CHECK(reloaded.globalHotkeyEnabled());
+    manager.shutdown();
+    CHECK(!manager.enabled() && !manager.registered());
+    plugins.shutdown();
+}
+void commandPalette() {
+    Workspace w;
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    app.navigate("custom");
+    CHECK(app.createCommand("Palette alpha", "", "batch", "echo alpha ${name:one}"));
+    const auto alpha = selectedId(app);
+    CHECK(app.createCommand("Palette beta", "", "batch", "echo beta"));
+    const auto beta = selectedId(app);
+    CHECK(app.createCommand(QStringLiteral("测试脚本"), QString(), QStringLiteral("batch"),
+        QStringLiteral("echo chinese")));
+    const auto chinese = selectedId(app);
+    // Move the main window selection away from the custom section.
+    app.navigate("preset");
+    app.selectTool("preset.colors");
+    const auto appSelection = selectedId(app);
+    CHECK(app.section() == QStringLiteral("preset"));
+
+    CommandPaletteController palette(&w.bridge, &app);
+    QWindow window;
+    palette.attachWindow(&window);
+    CHECK(!palette.visible());
+    CHECK(palette.toolsModel()->count() == 3);
+    // The palette auto-selects the first custom script on construction and
+    // never leaks that selection into the main app controller.
+    CHECK(!palette.selectedToolId().isEmpty());
+    CHECK(palette.selectedToolId()
+        == palette.toolsModel()->data(palette.toolsModel()->index(0), ToolListModel::IdRole).toString());
+    CHECK(palette.selectedTool().value("id").toString() == palette.selectedToolId());
+    CHECK(selectedId(app) == appSelection);
+
+    // Decoupled selection: never touches AppController's section or selection.
+    palette.selectTool(beta);
+    CHECK(palette.selectedToolId() == beta);
+    CHECK(palette.selectedTool().value("id").toString() == beta);
+    CHECK(palette.selectedTool().value("title").toString().contains(QStringLiteral("beta")));
+    CHECK(selectedId(app) == appSelection);
+    CHECK(app.section() == QStringLiteral("preset"));
+    CHECK(!palette.running());
+    CHECK(palette.statusText() == QStringLiteral("就绪"));
+    CHECK(!palette.isCustomScript(QStringLiteral("preset.colors")));
+    CHECK(palette.isCustomScript(beta));
+
+    // Decoupled search filtering.
+    palette.setToolSearchQuery(QStringLiteral("alpha"));
+    CHECK(palette.customScriptSearchQuery() == QStringLiteral("alpha"));
+    CHECK(palette.toolsModel()->count() == 1);
+    CHECK(palette.toolsModel()->data(palette.toolsModel()->index(0), ToolListModel::IdRole) == alpha);
+    CHECK(app.customScriptSearchQuery().isEmpty());
+    palette.setToolSearchQuery(QStringLiteral("no_such_palette_tool"));
+    CHECK(palette.toolsModel()->count() == 0);
+    palette.setToolSearchQuery(QString());
+    CHECK(palette.toolsModel()->count() == 3);
+
+    // Audit #6: the palette delegates matching to the Rust list_tools query,
+    // so pinyin initials and full pinyin spellings match Chinese titles and
+    // executor kinds match exactly like the main window search.
+    palette.setToolSearchQuery(QStringLiteral("csjb"));
+    CHECK(palette.toolsModel()->count() == 1);
+    CHECK(palette.toolsModel()->data(palette.toolsModel()->index(0), ToolListModel::IdRole) == chinese);
+    palette.setToolSearchQuery(QStringLiteral("ceshijiaoben"));
+    CHECK(palette.toolsModel()->count() == 1);
+    CHECK(palette.toolsModel()->data(palette.toolsModel()->index(0), ToolListModel::IdRole) == chinese);
+    palette.setToolSearchQuery(QStringLiteral("batch"));
+    const auto rustBatch = w.call("list_tools", {{QStringLiteral("query"), QStringLiteral("batch")},
+        {QStringLiteral("mode"), app.toolSortMode()}, {QStringLiteral("section"), QStringLiteral("custom")}}).toArray();
+    CHECK(rustBatch.size() == 3);
+    CHECK(palette.toolsModel()->count() == rustBatch.size());
+    palette.setToolSearchQuery(QStringLiteral("nonexistent_xyz_123"));
+    CHECK(palette.toolsModel()->count() == 0);
+    CHECK(palette.selectedToolId().isEmpty());
+    palette.setToolSearchQuery(QString());
+    CHECK(palette.toolsModel()->count() == 3);
+
+    // Decoupled parameter editing shares the per-tool value cache.
+    palette.selectTool(alpha);
+    CHECK(palette.selectedParameterValues().value("name").toString() == QStringLiteral("one"));
+    palette.updateParameterValue("name", "two", true);
+    CHECK(palette.parameterValuesFor(alpha).value("name").toString() == QStringLiteral("two"));
+    CHECK(app.parameterValuesFor(alpha).value("name").toString() == QStringLiteral("two"));
+    CHECK(selectedId(app) == appSelection);
+    CHECK(palette.resetParameterValue("name"));
+    CHECK(palette.parameterValuesFor(alpha).value("name").toString() == QStringLiteral("one"));
+    CHECK(palette.renderToolCommand(alpha, {}) == QStringLiteral("echo alpha one"));
+
+    // Decoupled execution and console output.
+    CHECK(palette.runSelected({}));
+    WAIT(!palette.running());
+    WAIT(palette.consoleText().contains(QStringLiteral("alpha")));
+    CHECK(selectedId(app) == appSelection);
+    CHECK(app.consoleText() != palette.consoleText());
+    palette.clearConsole();
+    WAIT(palette.consoleText().isEmpty());
+    CHECK(!palette.runningFor(alpha));
+    CHECK(!palette.statusFor(alpha).isEmpty());
+
+    // Window state machine (offscreen focus handling is simulated).
+    palette.openFromBackground();
+    CHECK(palette.visible() && palette.backgroundMode());
+    palette.togglePinned();
+    CHECK(palette.pinned());
+    palette.togglePinned();
+    CHECK(!palette.pinned());
+    palette.closePalette(false);
+    CHECK(!palette.visible());
+    palette.toggleFromMainWindow();
+    CHECK(palette.visible() && !palette.backgroundMode());
+    palette.closePalette(true);
+    CHECK(!palette.visible());
+    palette.toggleFromGlobal();
+    CHECK(palette.visible());
+    palette.closePalette(true);
+    CHECK(!palette.visible());
+
+    // Panel floating icon click toggles: while visible but not yet focused it
+    // raises the window back; once focused the next click dismisses.
+    palette.openFromBackground();
+    CHECK(palette.visible() && palette.backgroundMode());
+    palette.openFromBackground();
+    CHECK(palette.visible());
+    WAIT(window.isActive());
+    palette.openFromBackground();
+    CHECK(!palette.visible());
+
+    // Opening with a preselected tool clears a hiding search filter.
+    palette.setToolSearchQuery(QStringLiteral("beta"));
+    palette.openFromBackground(alpha);
+    CHECK(palette.visible());
+    CHECK(palette.selectedToolId() == alpha);
+    CHECK(palette.customScriptSearchQuery().isEmpty());
+    palette.closePalette(false);
+
+    // openMainWindow syncs the selection into the main AppController.
+    palette.selectTool(alpha);
+    int mainRequests = 0;
+    QString requestedTool;
+    QObject::connect(&palette, &CommandPaletteController::showMainWindowRequested, &palette,
+        [&](const QString &toolId) { ++mainRequests; requestedTool = toolId; });
+    palette.openMainWindow();
+    CHECK(mainRequests == 1 && requestedTool == alpha);
+    CHECK(!palette.visible());
+    CHECK(selectedId(app) == alpha);
+    CHECK(app.section() == QStringLiteral("custom"));
+
+    // Export delegates per-tool, independent of the app selection.
+    CHECK(palette.exportSelectedScriptToClipboard());
+    const auto exported = QGuiApplication::clipboard()->text();
+    CHECK(w.call("inspect_clipboard_import", {{"text", exported}})["tool"]["id"] == alpha);
+    // Tray actions route preset tools and recent custom scripts separately.
+    int presetRequests = 0, paletteToolRequests = 0;
+    QString presetTool, paletteTool;
+    QObject::connect(&app, &AppController::presetToolFromTrayRequested, &app,
+        [&](const QString &toolId) { ++presetRequests; presetTool = toolId; });
+    QObject::connect(&app, &AppController::paletteToolRequested, &app,
+        [&](const QString &toolId) { ++paletteToolRequests; paletteTool = toolId; });
+    app.openPresetToolFromTray("preset.colors");
+    CHECK(presetRequests == 1 && presetTool == "preset.colors");
+    app.openPresetToolFromTray("missing.preset");
+    CHECK(presetRequests == 1);
+    app.openRecentToolFromTray(alpha);
+    CHECK(paletteToolRequests == 1 && paletteTool == alpha);
+    app.openRecentToolFromTray("preset.colors");
+    CHECK(paletteToolRequests == 1);
+
+    // ── Joint C++/QML regression: load the REAL CommandPaletteWindow.qml on a
+    // fresh engine, bound to these real controllers (Audit #3, #6, #9). The QML
+    // window's bindings must reactively follow controller state transitions.
+    {
+        qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(
+            QStringLiteral(FASTCMD_QML_DIR) + QStringLiteral("/components/CommandPaletteWindow.qml")));
+        if (component.status() != QQmlComponent::Ready) {
+            QString details;
+            for (const auto &error : component.errors())
+                details += error.toString() + QLatin1Char('\n');
+            CHECK_INFO(component.status() == QQmlComponent::Ready, details);
+        }
+        std::unique_ptr<QQuickWindow> paletteWindow(qobject_cast<QQuickWindow *>(
+            component.createWithInitialProperties({
+                {"controller", QVariant::fromValue(&palette)},
+                {"terminalPluginInstalled", false}})));
+        CHECK(paletteWindow);
+        QWindow mainWindow;
+        palette.setMainWindow(&mainWindow);
+        mainWindow.show();
+        mainWindow.requestActivate();
+        WAIT(mainWindow.isActive());
+        CHECK(paletteWindow->setProperty("secondaryDialogOpen", true));
+        CHECK(palette.mainDialogOpen());
+        palette.toggleFromGlobal();
+        CHECK(!palette.visible());
+        palette.toggleFromMainWindow();
+        CHECK(!palette.visible() && !palette.prepareManagement());
+        CHECK(paletteWindow->setProperty("secondaryDialogOpen", false));
+        palette.toggleFromMainWindow();
+        palette.togglePinned();
+        mainWindow.hide();
+        CHECK(palette.visible() && palette.pinned() && !mainWindow.isVisible());
+        CHECK(palette.prepareManagement());
+        CHECK(!palette.visible() && mainWindow.isVisible());
+        CHECK(selectedId(app) == alpha);
+        const auto qmlSelectedRunning = [&] {
+            return paletteWindow->property("selectedRunning").toBool();
+        };
+        // A long-running tool makes the running transitions observable: the
+        // Rust execution events only arrive through the event loop.
+        CHECK(app.createCommand("Palette longrun", "", "batch",
+            "ping -n 30 127.0.0.1"));
+        const auto longrun = selectedId(app);
+        SettingsController settings(&w.bridge, nullptr);
+        CHECK(settings.saveCustomScriptConcurrency(1));
+        // Audit #3: the reactive binding observes CommandPaletteController::
+        // running (NOTIFY runningChanged) instead of a one-shot
+        // runningFor(selectedToolId) snapshot.
+        palette.selectTool(longrun);
+        CHECK(!qmlSelectedRunning());
+        CHECK(palette.runSelected({}));
+        WAIT(qmlSelectedRunning());
+        // Hide the window with an outstanding replacement, then run again.
+        // The backend should offer a fresh replacement instead of blocking.
+        auto *capacity = paletteWindow->findChild<QObject *>("paletteExecutionCapacityDialog");
+        CHECK(capacity);
+        palette.openFromBackground(beta);
+        WAIT(paletteWindow->isActive());
+        CHECK(palette.runSelected({}));
+        WAIT(capacity->property("pending").toBool());
+        palette.toggleFromGlobal();
+        CHECK(!palette.visible() && !capacity->property("pending").toBool());
+        WAIT(!capacity->property("visible").toBool());
+        palette.openFromBackground(beta);
+        CHECK(palette.runSelected({}));
+        WAIT(capacity->property("pending").toBool());
+        palette.closePalette(false);
+        CHECK(!capacity->property("pending").toBool());
+        WAIT(!capacity->property("visible").toBool());
+
+        // An edit during a capacity prompt must leave the victim and its status intact.
+        palette.openFromBackground(beta);
+        CHECK(palette.runSelected({}));
+        WAIT(capacity->property("opened").toBool());
+        CHECK(app.saveTool(beta, "Palette beta", "", "batch", "echo changed"));
+        app.selectTool(longrun);
+        const auto originalStatus = app.statusFor(longrun);
+        QString replacementError;
+        const auto connection = QObject::connect(&palette, &CommandPaletteController::toastRequested,
+            &palette, [&](const QString &message, bool error) { if (error) replacementError = message; });
+        auto *replace = capacity->findChild<QObject *>("confirmReplacementButton");
+        CHECK(replace && QMetaObject::invokeMethod(replace, "clicked"));
+        QObject::disconnect(connection);
+        CHECK(replacementError.contains(QStringLiteral("重新确认")));
+        CHECK(app.statusFor(beta) == replacementError && app.statusFor(longrun) == originalStatus);
+        WAIT(!capacity->property("visible").toBool());
+        CHECK(app.runningFor(longrun) && !app.runningFor(beta));
+        palette.closePalette(false);
+        palette.selectTool(longrun);
+        palette.stopExecution();
+        WAIT(!qmlSelectedRunning());
+
+        // Audit #6 & #9: the real ScriptCollectionView visibleCount tracks
+        // ToolListModel::count (NOTIFY countChanged) — pinyin-initial search
+        // narrows it to the Chinese tool, a dead query empties the list and
+        // clears the QML selection exactly like the controller.
+        auto *collectionView = paletteWindow->findChild<QObject *>(QStringLiteral("sharedScriptList"));
+        CHECK(collectionView);
+        WAIT(collectionView->property("visibleCount").toInt() == 4);
+        palette.setToolSearchQuery(QStringLiteral("csjb"));
+        WAIT(collectionView->property("visibleCount").toInt() == 1);
+        CHECK(collectionView->property("visibleCount").toInt() == 1);
+        palette.setToolSearchQuery(QStringLiteral("no_match_zzz"));
+        WAIT(collectionView->property("visibleCount").toInt() == 0);
+        CHECK(paletteWindow->property("selectedToolId").toString().isEmpty());
+        palette.setToolSearchQuery(QString());
+        WAIT(collectionView->property("visibleCount").toInt() == 4);
+
+        // Exercise Qt's actual key events and the controller's separate
+        // selection and data notifications for a same-ID command edit.
+        QJsonObject confirmedTool;
+        for (const auto &entry : w.call("list_tools").toArray()) {
+            if (entry.toObject()["id"].toString() == beta) confirmedTool = entry.toObject();
+        }
+        CHECK(!confirmedTool.isEmpty());
+        auto presentation = confirmedTool["presentation"].toObject();
+        presentation["confirm_before_run"] = true;
+        confirmedTool["presentation"] = presentation;
+        w.call("update_custom_tool", {{"tool", confirmedTool}});
+        app.reloadTools();
+        palette.openFromBackground(beta);
+        auto *search = paletteWindow->findChild<QObject *>("scriptListSearch");
+        auto *confirmation = paletteWindow->findChild<QObject *>("paletteConfirmRunDialog");
+        CHECK(search && confirmation);
+        WAIT(search->property("activeFocus").toBool());
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"), true);
+        QCoreApplication::sendEvent(paletteWindow.get(), &repeat);
+        CHECK(!confirmation->property("visible").toBool());
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+        QCoreApplication::sendEvent(paletteWindow.get(), &enter);
+        WAIT(confirmation->property("opened").toBool());
+        const auto revision = app.toolData(beta).value("revision").toUInt();
+        CHECK(revision && confirmation->property("targetRevision").toUInt() == revision);
+        palette.setToolSearchQuery(QStringLiteral("beta"));
+        CHECK(confirmation->property("opened").toBool() && !confirmation->property("closing").toBool());
+        CHECK(app.saveTool(beta, "Palette beta", "", "batch", "echo updated"));
+        WAIT(!confirmation->property("visible").toBool());
+        CHECK(palette.selectedToolId() == beta && !palette.running());
+        CHECK(!palette.runTool(beta, {}, revision));
+        CHECK(!palette.running());
+        auto *run = paletteWindow->findChild<QObject *>("paletteRunScriptButton");
+        auto *proceed = confirmation->findChild<QObject *>("confirmRunContinueButton");
+        CHECK(run && proceed && QMetaObject::invokeMethod(run, "clicked"));
+        WAIT(confirmation->property("opened").toBool());
+        CHECK(confirmation->property("targetRevision").toUInt() > revision);
+        CHECK(QMetaObject::invokeMethod(proceed, "clicked"));
+        WAIT(!palette.running() && palette.consoleText().contains("updated"));
+        palette.closePalette(false);
+    }
+    palette.shutdown();
+    CHECK(!palette.visible());
+}
+void floatingLauncher() {
+    Workspace w;
+    PluginController plugins(&w.bridge);
+    SettingsController settings(&w.bridge, &plugins);
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    QWindow main, notch, panel;
+    FloatingLauncherController launcher(&w.bridge, &app, &settings);
+    launcher.setMainWindow(&main);
+    launcher.attachWindows(&notch, &panel, 44, 108, 360, 480);
+
+    // The floating edge icon is visible in BOTH modes whenever the launcher
+    // is enabled and the main window is hidden/inactive — the pre-refactor
+    // rule that must survive desktop notification states like QUNS_BUSY.
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("panel")));
+    launcher.reconcile();
+    CHECK(launcher.visible());
+    CHECK(!launcher.isMainWindowActive());
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("card")));
+    launcher.reconcile();
+    CHECK(launcher.visible());
+
+    int searchFocusRequests = 0;
+    QObject::connect(&launcher, &FloatingLauncherController::searchFocusRequested,
+        &launcher, [&] { ++searchFocusRequests; });
+
+    // Global hotkey in panel mode is a no-op: the palette handles it instead.
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("panel")));
+    launcher.toggleFromGlobal();
+    CHECK(searchFocusRequests == 0);
+    CHECK(!launcher.expanded());
+    CHECK(launcher.visible());
+
+    // Card mode: the hotkey expands the drawer and focuses its search input.
+    // The main window is shown to approximate pressing the hotkey while the
+    // main window is the active window (e.g. right after first launch).
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("card")));
+    main.show();
+    launcher.toggleFromGlobal();
+    CHECK(launcher.visible());
+    CHECK(launcher.expanded());
+    CHECK(searchFocusRequests == 1);
+    // Reconcile must not collapse or hide the freshly raised drawer while
+    // m_hotkeyActivating shields the SetForegroundWindow focus transfer —
+    // even when the main window is currently active.
+    launcher.reconcile();
+    CHECK(launcher.visible());
+    CHECK(launcher.expanded());
+    // The next hotkey press collapses it while the icon stays visible.
+    launcher.toggleFromGlobal();
+    CHECK(!launcher.expanded());
+    CHECK(launcher.visible());
+    CHECK(searchFocusRequests == 1);
+
+    // A disabled launcher never responds to the global hotkey.
+    CHECK(settings.saveFloatingLauncherEnabled(false));
+    CHECK(!launcher.visible());
+    launcher.toggleFromGlobal();
+    CHECK(!launcher.expanded());
+    CHECK(searchFocusRequests == 1);
+    launcher.shutdown();
+    CHECK(!launcher.visible());
+}
 void presetsLauncherUpdate() {
     Workspace w;
     PresetController preset(&w.bridge, nullptr);
@@ -1500,11 +2373,49 @@ void presetsLauncherUpdate() {
     FloatingLauncherController launcher(&w.bridge, &app, &settings);
     launcher.setMainWindow(&main);
     launcher.attachWindows(&notch, &panel, 44, 108, 360, 480);
-    for (const auto &style : {"default", "decade", "zio"}) {
-        CHECK(settings.saveFloatingLauncherStyle(style));
-        CHECK(launcher.style() == style);
-    }
-    CHECK(settings.saveFloatingLauncherEnabled(true));
+    // Only "panel" and "card" remain visible styles; "off" disables the launcher.
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("card")));
+    CHECK(settings.floatingLauncherStyle() == QStringLiteral("card"));
+    CHECK(launcher.style() == QStringLiteral("card"));
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("panel")));
+    CHECK(settings.floatingLauncherStyle() == QStringLiteral("panel"));
+    CHECK(launcher.style() == QStringLiteral("panel"));
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("default"))); // legacy alias
+    CHECK(settings.floatingLauncherStyle() == QStringLiteral("card"));
+    CHECK(launcher.style() == QStringLiteral("card"));
+    CHECK(!settings.saveFloatingLauncherStyle(QStringLiteral("decade")));
+    CHECK(!settings.saveFloatingLauncherStyle(QStringLiteral("zio")));
+    CHECK(!settings.saveFloatingLauncherStyle(QStringLiteral("bogus")));
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("off")));
+    CHECK(!settings.floatingLauncherEnabled());
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("panel")));
+    CHECK(settings.floatingLauncherEnabled());
+    launcher.reconcile();
+    CHECK(launcher.visible());
+
+    int paletteRequests = 0, recalls = 0, mainWindowRequests = 0;
+    QObject::connect(&launcher, &FloatingLauncherController::paletteRequested, &launcher,
+        [&] { ++paletteRequests; });
+    QObject::connect(&launcher, &FloatingLauncherController::recallAllCardsRequested, &launcher,
+        [&] { ++recalls; });
+    QObject::connect(&launcher, &FloatingLauncherController::showMainWindowRequested, &launcher,
+        [&] { ++mainWindowRequests; });
+    // Panel mode: the notch only toggles the command palette.
+    launcher.toggleExpanded();
+    CHECK(paletteRequests == 1);
+    CHECK(!launcher.expanded());
+    launcher.openPalette();
+    CHECK(paletteRequests == 2);
+    launcher.showMainWindow();
+    CHECK(mainWindowRequests == 1);
+    CHECK(launcher.runningScriptCount() == 0);
+    launcher.hideFloatingLauncher();
+    CHECK(!settings.floatingLauncherEnabled());
+    CHECK(!launcher.visible());
+
+    // Card mode keeps the classic drawer and card tracking.
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("card")));
+    CHECK(launcher.style() == QStringLiteral("card"));
     launcher.reconcile();
     CHECK(launcher.visible());
     const bool pinned = launcher.pinned();
@@ -1514,16 +2425,27 @@ void presetsLauncherUpdate() {
     CHECK(launcher.expanded());
     launcher.collapse();
     CHECK(!launcher.expanded());
-    launcher.attachDockWindow(&notch, 360, 64);
-    CHECK(launcher.dockLaunchOrigin().isValid());
     launcher.setCardOpen(id, true);
     CHECK(launcher.isCardOpen(id));
-    CHECK(launcher.beginCardReturn(id));
-    CHECK(launcher.returningCardIds().contains(id));
     launcher.setCardOpen(id, false);
     CHECK(!launcher.isCardOpen(id));
+    launcher.recallAllCards();
+    CHECK(recalls == 1);
+    // Leaving card mode recalls every open script card.
+    launcher.setCardOpen(id, true);
+    CHECK(launcher.isCardOpen(id));
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("panel")));
+    CHECK(launcher.style() == QStringLiteral("panel"));
+    CHECK(recalls == 2);
+    CHECK(!launcher.expanded());
+    // Disabling the launcher while cards are open also recalls them.
+    CHECK(settings.saveFloatingLauncherStyle(QStringLiteral("card")));
+    CHECK(launcher.style() == QStringLiteral("card"));
+    launcher.setCardOpen(id, true);
+    CHECK(launcher.isCardOpen(id));
     CHECK(settings.saveFloatingLauncherEnabled(false));
-    CHECK(!launcher.visible());
+    CHECK(!settings.floatingLauncherEnabled());
+    CHECK(recalls == 3);
     launcher.shutdown();
 
     const auto lock = w.directory.filePath("parity.lock");
@@ -1717,7 +2639,11 @@ int main(int argc, char **argv) {
         {"terminal", terminal}, {"terminalRuntimeRefresh", terminalRuntimeRefresh},
         {"terminalPersistence", terminalPersistence},
         {"scripts", scripts}, {"rememberedParameters", rememberedParameters}, {"settingsAndPlugins", settingsAndPlugins},
+        {"consoleDeltaParity", consoleDeltaParity}, {"toolCatalogSharedState", toolCatalogSharedState},
+        {"pythonDoctor", pythonDoctor},
         {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"videoYcgco", videoYcgco},
+        {"globalHotkeys", globalHotkeys}, {"commandPalette", commandPalette},
+        {"floatingLauncher", floatingLauncher},
         {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
         if (argc > 1 && QString::fromLocal8Bit(argv[1]) != QString::fromLatin1(name)) continue;
         ran = true;

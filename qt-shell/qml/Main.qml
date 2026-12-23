@@ -65,31 +65,21 @@ ApplicationWindow {
                 window.restorePageFromWorkspace()
             } else if (settingsController.navMerged
                        && (window.developerSelected
-                           || (!window.settingsSelected && !window.paletteHoldingPreset && appController.section === "custom")
+                           || (!window.settingsSelected && appController.section === "custom")
                            || window.scrcpyPageActive)) {
                 window.openWorkspacePage()
             }
         }
     }
 
-
-    Binding { target: LauncherStyle; property: "style"; value: settingsController.floatingLauncherStyle }
-
     property var parameterValues: ({})
     property bool workspaceSelected: settingsController.navMerged
     property bool developerSelected: false
-    // The palette borrows the controller's custom selection while the preset stays on screen.
-    property string paletteReturnPresetId: ""
-    readonly property bool paletteHoldingPreset: paletteReturnPresetId.length > 0
-    // Keep the view pinned across the synchronous section/selection signals from selectTool().
-    readonly property string pinnedPresetId: paletteHoldingPreset ? paletteReturnPresetId : commandPaletteDialog.restoreId
     readonly property var videoBackend: typeof videoPreviewController !== "undefined" ? videoPreviewController : null
     property var pendingDroppedVideos: []
-    readonly property bool videoSelected: pinnedPresetId
-        ? pinnedPresetId === "preset.video_preview"
-        : !settingsSelected && !developerSelected && !workspaceSelected
-            && appController.section === "preset" && !!appController.selectedTool.executor
-            && appController.selectedTool.executor.command === "video_preview"
+    readonly property bool videoSelected: !settingsSelected && !developerSelected && !workspaceSelected
+        && appController.section === "preset" && !!appController.selectedTool.executor
+        && appController.selectedTool.executor.command === "video_preview"
     onVideoSelectedChanged: if (!videoSelected && videoBackend) videoBackend.pause()
     ApplicationVideoDropArea {
         parent: Overlay.overlay
@@ -121,10 +111,8 @@ ApplicationWindow {
     readonly property bool compactHeight: height < 620
     readonly property bool scrcpySelected:
         appController.selectedTool.workspace === "scrcpy"
-    readonly property bool scrcpyPageActive: pinnedPresetId
-        ? pinnedPresetId === "preset.android.scrcpy"
-        : !settingsSelected && !developerSelected && !workspaceSelected
-            && appController.section === "preset" && scrcpySelected
+    readonly property bool scrcpyPageActive: !settingsSelected && !developerSelected && !workspaceSelected
+        && appController.section === "preset" && scrcpySelected
     readonly property bool modalDialogVisible:
         titleBar.systemMenuVisible || executionCapacityDialog.visible
         || customScriptImportDialog.visible
@@ -136,8 +124,7 @@ ApplicationWindow {
         || (confirmRunDialogLoader.item && confirmRunDialogLoader.item.visible)
         || (pythonDoctorDialogLoader.item && pythonDoctorDialogLoader.item.visible)
         || (userGuideDialogLoader.item && userGuideDialogLoader.item.visible)
-    readonly property bool applicationOverlayVisible:
-        modalDialogVisible || commandPaletteDialog.visible
+    readonly property bool applicationOverlayVisible: modalDialogVisible
 
     Shortcut {
         sequence: "Ctrl+F"
@@ -149,7 +136,6 @@ ApplicationWindow {
         onActivated: customScriptsPage.focusSearch()
     }
     function openWorkspacePage() {
-        window.paletteReturnPresetId = ""
         if (!developerConsoleController.pluginInstalled) {
             window.terminalOpenPending = true
             window.requestTerminalEnable()
@@ -162,7 +148,6 @@ ApplicationWindow {
     }
 
     function openTerminalPage() {
-        window.paletteReturnPresetId = ""
         if (!developerConsoleController.pluginInstalled) {
             window.terminalOpenPending = true
             window.requestTerminalEnable()
@@ -175,7 +160,6 @@ ApplicationWindow {
     }
 
     function openCustomScriptsPage() {
-        window.paletteReturnPresetId = ""
         appController.navigate("custom")
         window.workspaceSelected = false
         window.developerSelected = false
@@ -183,24 +167,42 @@ ApplicationWindow {
     }
 
     function openPresetTool(toolId) {
-        window.paletteReturnPresetId = ""
         appController.selectTool(toolId)
         window.workspaceSelected = false
         window.developerSelected = false
         window.settingsSelected = false
     }
 
-    function executePaletteScript(tool, values, renderedCommand) {
+    function canRunScriptInTerminal(tool, command) {
+        const kind = tool && tool.executor && tool.executor.kind
+            ? String(tool.executor.kind).toLowerCase() : ""
+        return developerConsoleController.pluginInstalled
+            && (kind === "powershell" || kind === "batch" || kind === "process")
+            && command.trim().length > 0 && !/[\r\n]/.test(command)
+    }
+
+    function withAndroidSerial(command, serial) {
+        const adb = /^adb(?:\.exe)?\s+/i.exec(command)
+        if (adb && !/[;&|\n\r]/.test(command) && !/\s-[sde](?:\s|$)/.test(command)) {
+            const escaped = serial.replace(/[`"$]/g, "`$&")
+            return 'adb -s "' + escaped + '" ' + command.slice(adb[0].length)
+        }
+        return "& { $__fc_s=$env:ANDROID_SERIAL; $env:ANDROID_SERIAL='" + serial.replace(/'/g, "''")
+            + "'; try { " + command + " } finally { if ($null -eq $__fc_s) { "
+            + "Remove-Item Env:ANDROID_SERIAL -ErrorAction SilentlyContinue"
+            + " } else { $env:ANDROID_SERIAL=$__fc_s } } }"
+    }
+
+    function executePaletteScriptInTerminal(tool, values, renderedCommand) {
         if (!tool || !tool.id)
             return
         const command = String(renderedCommand || "")
-        const canWriteToPty = commandPaletteDialog.canRunInTerminal(tool, command)
-        if (canWriteToPty) {
+        if (canRunScriptInTerminal(tool, command)) {
             let cmd = command.trim()
             if (tool.uses_android_device && !tool.android_explicit_target) {
                 const serial = androidController.availableDeviceForTool(tool.id)
                 if (serial.length > 0) {
-                    cmd = commandPaletteDialog.withAndroidSerial(cmd, serial)
+                    cmd = window.withAndroidSerial(cmd, serial)
                 } else if (tool.requires_android_device) {
                     // The device may have disconnected while awaiting confirmation.
                     customTransferToast.showMessage("请先连接并选择目标 Android 设备", true)
@@ -208,8 +210,14 @@ ApplicationWindow {
                 }
             }
             developerConsoleController.ensureStarted()
-            developerConsoleController.writeInput(cmd + "\r")
-            customTransferToast.showMessage("已在终端运行“" + (tool.title || tool.id) + "”", false)
+            const written = developerConsoleController.writeInput(cmd + "\r")
+            if (written) {
+                customTransferToast.showMessage("已在终端运行“" + (tool.title || tool.id) + "”", false)
+            } else if (!developerConsoleController.pluginInstalled) {
+                customTransferToast.showMessage("终端不可用，请先安装 PowerShell 终端插件", true)
+            } else {
+                customTransferToast.showMessage("终端写入失败，请检查当前终端会话状态", true)
+            }
             return
         }
         const started = appController.runTool(tool.id, values || ({}))
@@ -222,26 +230,10 @@ ApplicationWindow {
         }
     }
 
-    function toggleCommandPalette() {
-        if (commandPaletteDialog.openState) {
-            commandPaletteDialog.close()
-        } else {
-            if (!window.settingsSelected && !window.workspaceSelected && !window.developerSelected
-                    && appController.section === "preset" && appController.selectedTool.id)
-                window.paletteReturnPresetId = String(appController.selectedTool.id)
-            commandPaletteDialog.openPalette(false)
-        }
-    }
-
     function restorePageFromWorkspace() {
         const target = fusionWorkspace.activeFocusTarget()
-        const paletteToolId = commandPaletteDialog.openState ? commandPaletteDialog.currentToolId() : ""
-        if (commandPaletteDialog.openState)
-            commandPaletteDialog.close()
         if (target === "custom") {
             window.openCustomScriptsPage()
-            if (paletteToolId.length > 0)
-                appController.selectTool(paletteToolId)
         } else if (target === "scrcpy") {
             window.openPresetTool("preset.android.scrcpy")
         } else if (developerConsoleController.pluginInstalled) {
@@ -253,7 +245,7 @@ ApplicationWindow {
 
     function mergeNavigationToWorkspace() {
         const wasMergedTarget = window.developerSelected
-            || (!window.settingsSelected && !window.paletteHoldingPreset && appController.section === "custom")
+            || (!window.settingsSelected && appController.section === "custom")
             || window.scrcpyPageActive
         settingsController.saveNavMerged(true)
         if (wasMergedTarget && !window.workspaceSelected) {
@@ -267,8 +259,6 @@ ApplicationWindow {
         settingsController.saveNavMerged(false)
         if (wasWorkspace && window.workspaceSelected) {
             window.restorePageFromWorkspace()
-        } else if (commandPaletteDialog.openState) {
-            commandPaletteDialog.close()
         }
         customTransferToast.showMessage("已拆分为独立页面", false)
     }
@@ -276,11 +266,10 @@ ApplicationWindow {
     // Workspace action shortcuts (navigation uses Ctrl+digit on the rail)
     Shortcut {
         sequence: "Ctrl+K"
-        // The modal popup owns key delivery while its search field has focus.
-        context: commandPaletteDialog.openState ? Qt.ApplicationShortcut : Qt.WindowShortcut
+        context: Qt.WindowShortcut
         autoRepeat: false
-        enabled: !window.modalDialogVisible && (!commandPaletteDialog.openState || window.active)
-        onActivated: window.toggleCommandPalette()
+        enabled: !window.modalDialogVisible
+        onActivated: commandPaletteController.toggleFromMainWindow()
     }
     Shortcut {
         sequence: "Ctrl+Shift+R"
@@ -301,7 +290,6 @@ ApplicationWindow {
     }
 
     function openSettingsDialog() {
-        window.paletteReturnPresetId = ""
         settingsSelected = true
         developerSelected = false
         workspaceSelected = false
@@ -316,12 +304,14 @@ ApplicationWindow {
         openPreparedDialog(commandEditorDialogLoader, function(dialog) { dialog.openForCreate(command, kind) })
     }
 
-    function openCommandEditorForEdit() {
-        openPreparedDialog(commandEditorDialogLoader, function(dialog) { dialog.openForEdit() })
+    function openCommandEditorForEdit(toolId) {
+        const id = toolId || appController.selectedTool.id
+        openPreparedDialog(commandEditorDialogLoader, function(dialog) { dialog.openForEdit(id) })
     }
 
-    function openDeleteCommandDialog() {
-        openPreparedDialog(deleteCommandDialogLoader, function(dialog) { dialog.open() })
+    function openDeleteCommandDialog(toolId) {
+        const id = toolId || appController.selectedTool.id
+        openPreparedDialog(deleteCommandDialogLoader, function(dialog) { dialog.openForTool(id) })
     }
 
     function openPreparedDialog(loader, callback) {
@@ -358,7 +348,12 @@ ApplicationWindow {
     }
 
     function openConfirmRunDialog(values, callback) {
-        openPreparedDialog(confirmRunDialogLoader, function(dialog) { dialog.openForRun(values, callback) })
+        const tool = appController.selectedTool
+        const id = tool.id, title = tool.title, revision = tool.revision
+        const inputs = Object.assign({}, values)
+        openPreparedDialog(confirmRunDialogLoader, function(dialog) {
+            dialog.openForRun(inputs, callback, id, title, revision)
+        })
     }
 
     function openUserGuideDialog() {
@@ -428,6 +423,8 @@ ApplicationWindow {
     onVisibleChanged: {
         if (!visible && videoBackend) videoBackend.pause()
         if (!visible) {
+            if (executionCapacityDialog.visible)
+                executionCapacityDialog.close()
             hideScrcpyWindow()
             Qt.callLater(function () { window.releaseResources() })
         }
@@ -442,6 +439,20 @@ ApplicationWindow {
 
         function onSelectedToolChanged() {
             window.syncParameters()
+        }
+
+        // The palette window hosts the replacement confirmation itself while
+        // it is visible; otherwise restore the main window and host it here.
+        function onExecutionCapacityRequested(victimTitle, requestedTitle) {
+            if (commandPaletteWindow.visible)
+                return
+            trayController.show_window()
+            executionCapacityDialog.openForCapacity(victimTitle, requestedTitle)
+        }
+
+        function onExecutionReplacementFailed(message) {
+            if (!commandPaletteWindow.visible)
+                customTransferToast.showMessage(message, true)
         }
 
         function onPythonDoctorWarning(message) {
@@ -591,19 +602,16 @@ ApplicationWindow {
             onWorkspaceToggleCastRequested: fusionWorkspace.toggleCast()
             onToastRequested: function(message, error) { customTransferToast.showMessage(message, error) }
             scriptActionsVisible: !window.settingsSelected && !window.developerSelected && !window.workspaceSelected
-                && !window.pinnedPresetId && appController.section === "custom"
+                && appController.section === "custom"
             scriptActionsEnabled: !window.applicationOverlayVisible
             scriptSelected: !!appController.selectedTool.id
             scriptEditable: !!appController.selectedTool.editable
             scriptRunning: appController.running
-            presetActionsVisible: window.pinnedPresetId
-                ? window.scrcpyPageActive || recordingSelected
-                : !window.settingsSelected && !window.developerSelected && !window.workspaceSelected
-                    && appController.section === "preset" && (window.scrcpySelected || recordingSelected)
+            presetActionsVisible: !window.settingsSelected && !window.developerSelected && !window.workspaceSelected
+                && appController.section === "preset" && (window.scrcpySelected || recordingSelected)
             presetActionsEnabled: !window.applicationOverlayVisible
-            recordingSelected: window.pinnedPresetId
-                ? window.pinnedPresetId === "preset.android.recording"
-                : !!appController.selectedTool.executor && appController.selectedTool.executor.command === "recording"
+            recordingSelected: !!appController.selectedTool.executor
+                && appController.selectedTool.executor.command === "recording"
             presetToolController: appController
             recordingController: presetController
             videoController: window.videoBackend
@@ -643,7 +651,6 @@ ApplicationWindow {
                 activePage: window.settingsSelected ? "settings"
                     : window.workspaceSelected ? "workspace"
                     : window.developerSelected ? "terminal"
-                    : window.pinnedPresetId ? window.pinnedPresetId
                     : appController.section === "custom" ? "custom"
                     : appController.selectedTool.id || ""
                 presetItems: appController.presetNavigationItems
@@ -681,8 +688,7 @@ ApplicationWindow {
                     anchors.fill: parent
                     currentIndex: window.settingsSelected ? 3
                         : (window.workspaceSelected || window.developerSelected || window.scrcpyPageActive) ? 2
-                        : window.pinnedPresetId ? 1
-                        : (appController.section === "custom" ? 0 : 1)
+                        : appController.section === "custom" ? 0 : 1
 
                     CustomScriptsPage {
                         id: customScriptsPage
@@ -718,7 +724,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         toolController: appController
-                        pinnedPresetId: window.pinnedPresetId
+                        pinnedPresetId: ""
                         utilities: presetController
                         androidBackend: androidController
                         videoBackend: window.videoBackend
@@ -744,7 +750,8 @@ ApplicationWindow {
                         altHeld: !!window.chromeController?.altHeld
                         shortcutsEnabled: !window.applicationOverlayVisible
                         overlaysVisible: false
-                        paletteOpen: commandPaletteDialog.openState
+                        paletteOpen: commandPaletteController.visible
+                            && !commandPaletteController.backgroundMode
                         projectionPickerVisible: titleBar.deviceOverlayVisible
                             || navigationRail.hintsVisible
                             || customTransferToast.visible
@@ -760,7 +767,7 @@ ApplicationWindow {
                         onToastRequested: function(message, error) {
                             customTransferToast.showMessage(message, error)
                         }
-                        onOpenCommandPaletteRequested: window.toggleCommandPalette()
+                        onOpenCommandPaletteRequested: commandPaletteController.toggleFromMainWindow()
                     }
 
                     SettingsPage {
@@ -793,48 +800,52 @@ ApplicationWindow {
         }
     }
 
-    CommandPaletteOverlay {
-        id: commandPaletteDialog
-        property string restoreId: ""
-        controller: appController
-        parameterValues: window.parameterValues
+    CommandPaletteWindow {
+        id: commandPaletteWindow
+        controller: commandPaletteController
         androidBackend: androidController
         terminalPluginInstalled: developerConsoleController.pluginInstalled
         secondaryDialogOpen: window.modalDialogVisible
         onImportRequested: window.importCustomScriptFromClipboard()
         onCreateRequested: window.openCommandEditorForCreate()
-        onEditRequested: window.openCommandEditorForEdit()
-        onShareRequested: customScriptsPage.shareSelectedTool()
-        onDeleteRequested: window.openDeleteCommandDialog()
-        onToastRequested: function(message, error) { customTransferToast.showMessage(message, error) }
-        onConfirmRunRequested: function(tool, values, renderedCommand) {
-            window.openConfirmRunDialog(values, function() {
-                commandPaletteDialog.close()
-                window.executePaletteScript(tool, values, renderedCommand)
-                if (window.workspaceSelected || window.developerSelected)
-                    Qt.callLater(function() { fusionWorkspace.focusTerminal() })
-            })
-        }
-        onExecuteRequested: function(tool, values, renderedCommand) {
-            window.executePaletteScript(tool, values, renderedCommand)
-            if (window.workspaceSelected || window.developerSelected)
-                Qt.callLater(function() { fusionWorkspace.focusTerminal() })
-        }
-        onDismissed: {
-            if (window.paletteHoldingPreset) {
-                restoreId = window.paletteReturnPresetId
-                window.paletteReturnPresetId = ""
-                appController.selectTool(restoreId)
-                restoreId = ""
+        onEditRequested: function(toolId) { window.openCommandEditorForEdit(toolId) }
+        onDeleteRequested: function(toolId) { window.openDeleteCommandDialog(toolId) }
+        onSendToTerminalRequested: function(tool, values, renderedCommand) {
+            if (!window.workspaceSelected && !window.developerSelected) {
+                if (settingsController.navMerged)
+                    window.openWorkspacePage()
+                else
+                    window.openTerminalPage()
+            } else if (window.settingsSelected) {
+                window.settingsSelected = false
             }
-            if ((window.workspaceSelected || window.developerSelected) && !window.modalDialogVisible)
-                Qt.callLater(function() { fusionWorkspace.focusTerminal() })
+            trayController.show_window()
+            window.executePaletteScriptInTerminal(tool, values, renderedCommand)
+            Qt.callLater(function() { fusionWorkspace.focusTerminal() })
+        }
+    }
+
+    Connections {
+        target: commandPaletteController
+        function onShowMainWindowRequested(toolId) {
+            if (!window.workspaceSelected) {
+                window.openCustomScriptsPage()
+                if (toolId)
+                    appController.selectTool(toolId)
+            } else if (toolId) {
+                appController.selectTool(toolId)
+            }
+            trayController.show_window()
         }
     }
 
     ExecutionCapacityDialog {
         id: executionCapacityDialog
         controller: appController
+        // Opened explicitly by the handler below: when the command palette is
+        // visible it hosts the replacement confirmation in its own window
+        // instead (Fix #5).
+        autoOpen: false
     }
 
     CustomScriptImportDialog {
@@ -924,6 +935,7 @@ ApplicationWindow {
         sourceComponent: ConfirmRunDialog {
             controller: appController
             parentWindow: window
+            onTargetInvalidated: customTransferToast.showMessage("脚本已变更，请重新确认运行。", true)
         }
     }
     Loader {
@@ -958,92 +970,28 @@ ApplicationWindow {
     Component {
         id: recentToolWindowComponent
         RecentToolDialog {
-            presetUtilities: presetController
             deviceController: androidController
         }
     }
 
     property var recentToolWindows: ({})
-    property var pendingToolWindows: ({})
-    property var queuedToolWindows: ({})
-    property var retiredToolWindows: []
-    function cancelToolIncubations() {
-        queuedToolWindows = ({})
-        for (const id in pendingToolWindows)
-            if (floatingLauncherLoader.item) floatingLauncherLoader.item.cancelCardLaunch(id)
-        pendingToolWindows = ({})
-    }
-    function retireToolWindow(card) {
-        retiredToolWindows.push(card)
-        cardCleanup.start()
-    }
-    Timer {
-        id: cardCleanup
-        interval: 32
-        repeat: true
-        onTriggered: {
-            if (cardRecallQueue.running || Object.keys(window.pendingToolWindows).length > 0
-                    || Object.values(window.recentToolWindows).some(card =>
-                        card.entryAnimationRunning || card.activationAnimationRunning
-                        || card.recycleAnimationRunning || card.focusScanRunning))
-                return
-            const card = window.retiredToolWindows.shift()
-            if (card) card.destroy()
-            if (window.retiredToolWindows.length === 0) stop()
-        }
-    }
-    property string lastRequestedToolWindow: ""
-    property string lastActivatedToolWindow: ""
-    CardRecallQueue { id: cardRecallQueue }
-    ZioCardCoordinator {
-        id: zioCards
-        objectName: "zioCardCoordinator"
-        active: LauncherStyle.zio
-        windows: window.recentToolWindows
-        launchOrigin: function(id) {
-            return floatingLauncherLoader.item ? floatingLauncherLoader.item.cardOrigin(id) : Qt.rect(0, 0, 0, 0)
-        }
-        dockBounds: function() {
-            return floatingLauncherLoader.item ? floatingLauncherLoader.item.dockBounds() : Qt.rect(0, 0, 0, 0)
-        }
-        onLaunchRequested: function(id) { toolWindowRequests.openToolWindow(id) }
-    }
-    Connections {
-        target: settingsController
-        function onThemeChanged() {
-            window.cancelToolIncubations()
-            if (LauncherStyle.zio) Qt.callLater(zioCards.normalize)
-        }
-        function onFloatingLauncherStyleChanged() {
-            window.cancelToolIncubations()
-            if (LauncherStyle.zio) Qt.callLater(zioCards.normalize)
-        }
-    }
-    Connections {
-        target: typeof floatingController !== "undefined" ? floatingController : null
-        function onDockScreenChanged() { if (LauncherStyle.zio) Qt.callLater(zioCards.settleScreen) }
-    }
 
     function closeRecentToolWindows() {
-        zioCards.clear()
-        cancelToolIncubations()
-        cardRecallQueue.clear()
-        var opened = recentToolWindows
-        for (var toolId in opened)
+        const opened = recentToolWindows
+        for (const toolId in opened)
             opened[toolId].dismissCard()
     }
 
-    Component.onDestruction: {
-        closeRecentToolWindows()
-        for (let card of retiredToolWindows) if (card) card.destroy()
-        retiredToolWindows = []
-    }
+    Component.onDestruction: closeRecentToolWindows()
 
     Connections {
         target: trayController
         function onQuittingChanged() {
-            if (trayController.quitting)
+            if (trayController.quitting) {
+                commandPaletteWindow.quitting = true
+                commandPaletteWindow.close()
                 window.closeRecentToolWindows()
+            }
         }
     }
 
@@ -1052,7 +1000,6 @@ ApplicationWindow {
         active: typeof floatingController !== "undefined"
         sourceComponent: FloatingLauncher {
             controller: floatingController
-            continuousRecall: LauncherStyle.decade && cardRecallQueue.running
         }
     }
 
@@ -1063,9 +1010,7 @@ ApplicationWindow {
             trayController.show_window()
         }
         function onRecallAllCardsRequested() {
-            zioCards.clear()
-            window.cancelToolIncubations()
-            cardRecallQueue.recall(Object.values(window.recentToolWindows))
+            window.closeRecentToolWindows()
         }
     }
 
@@ -1082,141 +1027,51 @@ ApplicationWindow {
     }
 
     Connections {
-        id: toolWindowRequests
         target: appController
         function onRecentToolDialogRequested(toolId) {
-            openToolWindow(toolId)
+            window.openToolWindow(toolId)
         }
-        function onCustomToolsChanged() {
-            if (!LauncherStyle.zio) return
-            for (const card of Object.values(window.recentToolWindows)) {
-                if (card.zioManaged && !appController.isCustomScript(card.toolId)) {
-                    card.dismissCard()
-                }
-            }
+        function onPresetToolFromTrayRequested(toolId) {
+            window.openPresetTool(toolId)
+            trayController.show_window()
         }
-        function openToolWindow(toolId, queuedRequest) {
-            if (toolId === "preset.video_preview") {
-                window.openPresetTool(toolId)
-                trayController.show_window()
-                return
-            }
-            window.lastRequestedToolWindow = toolId
-            const token = queuedRequest ? queuedRequest.token
-                : typeof floatingController !== "undefined" ? floatingController.cardLaunchToken(toolId) : -1
-            if (typeof floatingController !== "undefined" && !floatingController.canActivateCard(token))
-                return
-            var origin = queuedRequest ? queuedRequest.origin : LauncherStyle.zio && floatingLauncherLoader.item
-                ? floatingLauncherLoader.item.cardOrigin(toolId)
-                : typeof floatingController !== "undefined"
-                    ? floatingController.cardLaunchOrigin(toolId) : Qt.rect(0, 0, 0, 0)
-            var existing = Object.prototype.hasOwnProperty.call(window.recentToolWindows, toolId)
-                ? window.recentToolWindows[toolId] : null
-            if (existing) {
-                if (existing.returnPending || existing.recycleAnimationRunning || existing.recallQueued
-                        || existing.outgoing || existing.closing) {
-                    window.queuedToolWindows[toolId] = {token: token, origin: origin}
-                    return
-                }
-                if (origin.width > 0 && origin.height > 0)
-                    existing.launchOrigin = origin
-                existing.floatingActivationToken = token
-                existing.floatingFocusHandoff = token >= 0
-                existing.activateCard()
-                return
-            }
-            if (window.pendingToolWindows[toolId])
-                return
-            if (!LauncherStyle.mechanical) {
-                const win = recentToolWindowComponent.createObject(null, {
-                    launchOrigin: origin, floatingActivationToken: token})
-                if (win) finishToolWindow(toolId, win)
-                else if (floatingLauncherLoader.item) floatingLauncherLoader.item.cancelCardLaunch(toolId)
-                return
-            }
-            // Incubate the shell as well as the form. A synchronous createObject
-            // blocks rotation/scans in every window sharing the GUI thread.
-            const incubator = recentToolWindowComponent.incubateObject(
-                null, {launchOrigin: origin, floatingActivationToken: token,
-                       zioManaged: LauncherStyle.zio && appController.isCustomScript(toolId)}, Qt.Asynchronous)
-            window.pendingToolWindows[toolId] = incubator
-            function completed() {
-                if (incubator.status === Component.Loading)
-                    return
-                const wanted = window.pendingToolWindows[toolId] === incubator
-                if (wanted) delete window.pendingToolWindows[toolId]
-                if (incubator.status === Component.Ready) {
-                    if (wanted) finishToolWindow(toolId, incubator.object)
-                    else incubator.object.destroy()
-                } else if (wanted && floatingLauncherLoader.item) {
-                    floatingLauncherLoader.item.cancelCardLaunch(toolId)
-                }
-            }
-            incubator.onStatusChanged = completed
-            completed()
+        function onPaletteToolRequested(toolId) {
+            commandPaletteController.openFromBackground(toolId)
         }
-        function finishToolWindow(toolId, win) {
-            if (typeof floatingController !== "undefined"
-                    && !floatingController.canActivateCard(win.floatingActivationToken)) {
-                if (floatingLauncherLoader.item) floatingLauncherLoader.item.cancelCardLaunch(toolId)
-                win.destroy()
-                return
-            }
-            if (win.zioManaged && !appController.isCustomScript(toolId)) {
-                if (floatingLauncherLoader.item) floatingLauncherLoader.item.cancelCardLaunch(toolId)
-                win.destroy()
-                return
-            }
-            win.zioManaged = LauncherStyle.zio && appController.isCustomScript(toolId)
-            win.handoffBlocked = false
-            if (win.zioManaged && floatingLauncherLoader.item)
-                win.launchDockBounds = floatingLauncherLoader.item.dockBounds()
-            if (floatingLauncherLoader.item)
-                win.cardFace = floatingLauncherLoader.item.takeCardFace(toolId)
-            win.dockReturn = function(id, face, callback) {
-                if (floatingLauncherLoader.item)
-                    floatingLauncherLoader.item.dockCardFace(id, face, callback)
-                else
-                    callback()
-            }
-            win.prepareReturn = function(id, callback) {
-                return floatingLauncherLoader.item
-                    ? floatingLauncherLoader.item.prepareCardReturn(id, callback) : false
-            }
-            win.cardActivated.connect(function(id) {
-                if (win.customScriptMode) window.lastActivatedToolWindow = id
-            })
-            win.cardPresented.connect(function(id) {
-                if (win.customScriptMode && typeof floatingController !== "undefined")
-                    floatingController.setCardOpen(id, true)
-            })
-            var opened = Object.assign({}, window.recentToolWindows)
-            opened[toolId] = win
-            window.recentToolWindows = opened
-            win.dismissed.connect(function(closedToolId) {
-                if (win.cardFace && floatingLauncherLoader.item) {
-                    // Native close/theme changes also give the borrowed item back.
-                    const face = win.cardFace
-                    win.cardFace = null
-                    floatingLauncherLoader.item.dockCardFace(closedToolId, face, function() {})
-                }
-                if (typeof floatingController !== "undefined")
-                    floatingController.setCardOpen(closedToolId, false)
-                var remaining = Object.assign({}, window.recentToolWindows)
-                if (remaining[closedToolId] === win)
-                    delete remaining[closedToolId]
-                window.recentToolWindows = remaining
-                cardRecallQueue.completed(win)
-                window.retireToolWindow(win)
-                const queued = window.queuedToolWindows[closedToolId]
-                if (queued) {
-                    delete window.queuedToolWindows[closedToolId]
-                    Qt.callLater(function() { toolWindowRequests.openToolWindow(closedToolId, queued) })
-                }
-            })
-            win.showWithTool(toolId)
-            if (!win.visible) win.dismissCard()
+    }
+
+    function openToolWindow(toolId) {
+        if (!appController.isCustomScript(toolId))
+            return
+        const existing = Object.prototype.hasOwnProperty.call(recentToolWindows, toolId)
+            ? recentToolWindows[toolId] : null
+        if (existing) {
+            existing.activateCard()
+            return
         }
+        const win = recentToolWindowComponent.createObject(null, {})
+        if (!win)
+            return
+        win.cardPresented.connect(function(id) {
+            if (typeof floatingController !== "undefined")
+                floatingController.setCardOpen(id, true)
+        })
+        const opened = Object.assign({}, recentToolWindows)
+        opened[toolId] = win
+        recentToolWindows = opened
+        win.dismissed.connect(function(closedToolId) {
+            if (typeof floatingController !== "undefined")
+                floatingController.setCardOpen(closedToolId, false)
+            const remaining = Object.assign({}, recentToolWindows)
+            if (remaining[closedToolId] === win)
+                delete remaining[closedToolId]
+            recentToolWindows = remaining
+            // Never destroy the window from inside its own closing handler.
+            Qt.callLater(function() { win.destroy() })
+        })
+        win.showWithTool(toolId)
+        if (!win.visible)
+            win.dismissCard()
     }
 
 }

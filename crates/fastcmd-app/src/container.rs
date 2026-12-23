@@ -16,7 +16,7 @@ use fastcmd_infra::{
     runtime::{background_process::BackgroundProcess, runtime_environment::RuntimeEnvironment},
     storage::{
         config_repository::JsonConfigRepository,
-        legacy_migration::migrate_default_legacy_data_if_needed,
+        legacy_migration::migrate_default_legacy_data_if_needed, workspace_paths::ensure_app_paths,
     },
 };
 use fastcmd_platform::{create_platform_integration, PlatformIntegration};
@@ -65,7 +65,7 @@ impl ApplicationContainer {
         if let Err(error) = migrate_default_legacy_data_if_needed(paths.data_dir()) {
             tracing::warn!(%error, "failed to migrate legacy PopTools data");
         }
-        paths.ensure()?;
+        ensure_app_paths(&paths)?;
         let events = tokio::sync::broadcast::channel(256).0;
         let config_repo = Arc::new(JsonConfigRepository::new(paths.clone()));
         let tool_registry = Arc::new(WorkspaceCatalog::load(&paths, resources.join("tools"))?);

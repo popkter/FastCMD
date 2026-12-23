@@ -394,7 +394,7 @@ fn pending_info_revalidates_version_size_digest_and_cleans_stale_files(
 ) -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;
     let paths = AppPaths::new(temp.path());
-    paths.ensure()?;
+    fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
     let config = Arc::new(JsonConfigRepository::new(paths.clone()));
     let store = PendingUpdateStore::new(paths.clone(), config.clone());
     let path = paths.updates_dir().join(BUNDLED);

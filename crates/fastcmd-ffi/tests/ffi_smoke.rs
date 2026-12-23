@@ -192,6 +192,45 @@ fn ffi_smoke() {
     let launcher = handle.ok("launcher_get_state", json!({}));
     assert!(launcher["visible"].is_boolean());
     assert!(launcher["open_cards"].is_array());
+    assert_eq!(launcher["style"], "panel");
+    assert!(launcher.get("returning_cards").is_none());
+    for style in ["card", "panel"] {
+        handle.ok("launcher_set_style", json!({"style": style}));
+        assert_eq!(handle.ok("launcher_get_state", json!({}))["style"], style);
+    }
+    // The panel drawer cannot expand; only the card style holds an open drawer.
+    handle.ok("launcher_set_style", json!({"style": "card"}));
+    handle.ok("launcher_set_expanded", json!({"expanded": true}));
+    assert_eq!(handle.ok("launcher_get_state", json!({}))["expanded"], true);
+    let geometry = handle.ok(
+        "launcher_compute_geometry",
+        json!({
+            "area": {"x": 0, "y": 0, "width": 1280, "height": 720},
+            "closed": {"width": 40, "height": 80},
+            "expanded": {"width": 320, "height": 480},
+            "ratio": 0.5
+        }),
+    );
+    assert_eq!(
+        geometry[0],
+        json!({"x": 1240, "y": 320, "width": 40, "height": 80})
+    );
+    assert_eq!(
+        geometry[1],
+        json!({"x": 920, "y": 240, "width": 320, "height": 480})
+    );
+    let valid = handle.ok("validate_global_hotkey", json!({"hotkey": " ctrl+alt+k "}));
+    assert_eq!(
+        valid,
+        json!({"valid": true, "normalized": "Ctrl+Alt+K", "error": ""})
+    );
+    let reserved = handle.ok(
+        "validate_global_hotkey",
+        json!({"hotkey": "Ctrl+Shift+Esc"}),
+    );
+    assert_eq!(reserved["valid"], false);
+    assert_eq!(reserved["normalized"], "");
+    assert!(!reserved["error"].as_str().unwrap().is_empty());
     assert_eq!(handle.ok("running_tools", json!({})), json!([]));
     assert_eq!(
         handle.invoke("missing_method", json!({}))["error"]["code"],
@@ -461,6 +500,95 @@ fn corrupt_plugin_records_do_not_block_startup_or_plugin_listing() {
         .find(|row| row["kind"] == "ffmpeg")
         .unwrap();
     assert_eq!(ffmpeg["available"], true);
+}
+
+#[test]
+fn tool_catalog_batch_query() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let tool = handle.ok(
+        "create_custom_tool",
+        json!({"tool": {
+            "id": "catalog", "section": "custom", "title": "Catalog fixture",
+            "executor": {"kind": "process", "command": "echo ${name:default-value}"}
+        }}),
+    );
+    let id = tool["id"].as_str().unwrap();
+    let adb_tool = handle.ok(
+        "create_custom_tool",
+        json!({"tool": {
+            "id": "catalog-adb", "section": "custom", "title": "Adb fixture",
+            "executor": {"kind": "batch", "command": "adb shell getprop"}
+        }}),
+    );
+    let adb_id = adb_tool["id"].as_str().unwrap();
+
+    let catalog = handle.ok("get_tool_catalog", json!({}));
+    assert_eq!(catalog["custom_tools"]["sort_mode"], "added_time");
+    assert!(catalog["custom_tools"]["order"].is_array());
+    assert_eq!(catalog["running_tools"], json!([]));
+    let tools = catalog["tools"].as_array().unwrap();
+    let entry = tools.iter().find(|t| t["id"] == json!(id)).unwrap();
+    let adb_entry = tools.iter().find(|t| t["id"] == json!(adb_id)).unwrap();
+    // The tool entry is the plain ToolDefinition JSON plus `adb_analysis`, whose
+    // shape matches the single-tool `analyze_tool_adb` RPC exactly.
+    let mut stripped = entry.clone();
+    stripped.as_object_mut().unwrap().remove("adb_analysis");
+    assert_eq!(stripped, handle.ok("get_tool", json!({"tool_id": id})));
+    assert_eq!(entry["adb_analysis"]["uses_adb"], false);
+    assert_eq!(entry["adb_analysis"]["needs_device"], false);
+    assert_eq!(entry["adb_analysis"]["explicit_target"], false);
+    assert!(entry["adb_analysis"]["reason"].is_string());
+    assert_eq!(
+        entry["adb_analysis"],
+        handle.ok("analyze_tool_adb", json!({"tool_id": id}))
+    );
+    assert_eq!(adb_entry["adb_analysis"]["uses_adb"], true);
+    assert_eq!(adb_entry["adb_analysis"]["needs_device"], true);
+    assert!(catalog["parameter_values"].as_object().unwrap().is_empty());
+
+    // Batched parameter values: requested tools return their effective values,
+    // unknown IDs are skipped without failing the whole batch.
+    let batched = handle.ok(
+        "get_tool_catalog",
+        json!({"parameter_tool_ids": [id, "missing.tool"]}),
+    );
+    assert_eq!(
+        batched["parameter_values"][id],
+        json!({"name": "default-value"})
+    );
+    assert!(batched["parameter_values"].get("missing.tool").is_none());
+
+    // Explicit mode and section filters match the list_tools result exactly.
+    handle.ok("set_tool_sort_mode", json!({"mode": "name"}));
+    let by_name = handle.ok("get_tool_catalog", json!({"mode": "name"}));
+    let listed = handle.ok("list_tools", json!({"mode": "name"}));
+    let strip = |tools: &Value| -> Vec<Value> {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let mut stripped = t.clone();
+                stripped.as_object_mut().unwrap().remove("adb_analysis");
+                stripped
+            })
+            .collect()
+    };
+    assert_eq!(strip(&by_name["tools"]), listed.as_array().unwrap().clone());
+    // Without a mode the persisted config sort mode applies.
+    assert_eq!(
+        handle.ok("get_tool_catalog", json!({}))["custom_tools"]["sort_mode"],
+        "name"
+    );
+    let presets = handle.ok("get_tool_catalog", json!({"section": "preset"}));
+    let preset_tools = presets["tools"].as_array().unwrap();
+    assert_eq!(preset_tools.len(), 4);
+    assert!(preset_tools.iter().all(|t| t["section"] == "preset"));
+    assert!(!presets["parameter_values"]
+        .as_object()
+        .unwrap()
+        .contains_key(id));
 }
 
 #[test]
@@ -815,6 +943,27 @@ fn runner_output_fixture() {
     let mut stderr = std::io::stderr().lock();
     write!(stderr, "\x1b]title\x07stderr {secret}\x1b[0m").unwrap();
     stderr.flush().unwrap();
+}
+
+#[test]
+fn run_tool_rejects_an_outdated_confirmation_before_launch() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let mut tool = handle.ok("create_custom_tool", json!({"tool": {
+        "id": "draft", "section": "custom", "title": "Confirmation fixture",
+        "executor": {"kind": "process", "command": std::env::current_exe().unwrap(), "args": ["--list"]}
+    }}));
+    let confirmed = tool["revision"].clone();
+    tool["executor"]["args"] = json!(["--help"]);
+    let updated = handle.ok("update_custom_tool", json!({"tool": tool}));
+    assert_ne!(confirmed, updated["revision"]);
+    let request = json!({"tool_id": updated["id"], "values": {}, "expected_revision": confirmed});
+    let rejected = handle.invoke("run_tool", request.clone());
+    assert_eq!(rejected["error"]["code"], "conflict");
+    assert_eq!(handle.ok("running_tools", json!({})), json!([]));
+    let mut current = request;
+    current["expected_revision"] = updated["revision"].clone();
+    assert_eq!(handle.ok("run_tool", current)["decision"], "start");
 }
 
 #[test]

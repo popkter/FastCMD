@@ -18,7 +18,6 @@ Loader {
         && normalizedValue(item.valueForDefault) !== normalizedValue(savedDefaultValue)
     property bool framed: false
     property bool submitOnEnter: false
-    property bool decadeCardLayout: false
     readonly property real contentLeftPadding: 13
     signal submitRequested()
     signal valueEdited(string parameterId)
@@ -132,25 +131,25 @@ Loader {
         compact: true
         iconName: "undo"
         text: root.defaultSummaryText()
-        showHoverTips: !root.decadeCardLayout
+        showHoverTips: true
         enabled: !root.controller.running
-        width: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 28
+        width: 28
         height: width
         glyphSize: 16
         radius: Theme.radiusSmall
         z: 201
         color: hovered ? _visualPalette.surfaceContainerHigh : "transparent"
         foregroundColor: hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
-        border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
-        border.color: LauncherStyle.decadeCardActionBorder
+        border.width: 0
+        border.color: _visualPalette.outlineVariant
         onClicked: root.resetToDefault()
     }
 
     component ParameterDefaultButton: PrimaryButton {
         objectName: "parameterDefaultButton"
-        showHoverTips: !root.decadeCardLayout
+        showHoverTips: true
         enabled: !root.controller.running
-        width: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 28
+        width: 28
         height: width
         compact: true
         text: "设为默认值"
@@ -158,8 +157,8 @@ Loader {
         glyphSize: 16
         tonal: true
         foregroundColor: root.dirty ? _visualPalette.primaryText : _visualPalette.textSecondary
-        border.width: root.dirty ? 1 : root.decadeCardLayout ? Theme.borderWidthThin : 0
-        border.color: root.dirty ? _visualPalette.primary : LauncherStyle.decadeCardActionBorder
+        border.width: root.dirty ? 1 : 0
+        border.color: root.dirty ? _visualPalette.primary : _visualPalette.outlineVariant
         radius: Theme.radiusSmall
         z: 201
         color: root.dirty ? (hovered ? _visualPalette.primaryContainerHover : _visualPalette.primaryContainer)
@@ -190,9 +189,8 @@ Loader {
             color: _visualPalette.textPrimary
             font.pixelSize: Theme.fontBody
             leftPadding: root.contentLeftPadding
-            rightPadding: (root.dirty ? textResetButton.width + 4 : 0) + (root.decadeCardLayout
-                ? textDefaultButton.width + (pathPickerVisible ? pathPickerButton.width + 14 : 12)
-                : textDefaultButton.width + (pathPickerVisible ? 48 : 14))
+            rightPadding: (root.dirty ? textResetButton.width + 4 : 0)
+                + textDefaultButton.width + (pathPickerVisible ? 48 : 14)
             validator: root.parameter.kind === "integer" ? integerValidator
                 : root.parameter.kind === "number" ? numberValidator : null
             RegularExpressionValidator {
@@ -231,12 +229,12 @@ Loader {
 
             PrimaryButton {
                 id: pathPickerButton
-                showHoverTips: !root.decadeCardLayout
+                showHoverTips: true
                 anchors.right: parent.right
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 visible: parameterTextField.pathPickerVisible
-                width: root.decadeCardLayout ? LauncherStyle.decadeCardFieldActionSize : 30
+                width: 30
                 height: width
                 compact: true
                 text: root.parameter.kind === "directory"
@@ -245,8 +243,8 @@ Loader {
                 glyphSize: 18
                 tonal: true
                 foregroundColor: _visualPalette.primaryText
-                border.width: root.decadeCardLayout ? Theme.borderWidthThin : 0
-                border.color: LauncherStyle.decadeCardActionBorder
+                border.width: 0
+                border.color: _visualPalette.outlineVariant
                 radius: Theme.radiusSmall
                 // Above AppTextEditMenu's input-event overlay (z: 200).
                 z: 201
@@ -281,7 +279,7 @@ Loader {
             color: _visualPalette.textPrimary
             font.pixelSize: Theme.fontBody
             leftPadding: root.contentLeftPadding
-            rightPadding: (root.dirty ? multilineResetButton.width + 4 : 0) + multilineDefaultButton.width + (root.decadeCardLayout ? 12 : 14)
+            rightPadding: (root.dirty ? multilineResetButton.width + 4 : 0) + multilineDefaultButton.width + 14
             wrapMode: TextEdit.Wrap
             background: null
             onTextChanged: root.storeValue(text, false)
@@ -363,7 +361,7 @@ Loader {
         FocusScope {
             readonly property var valueForDefault: radioGroup.currentValue
             property alias currentValue: radioGroup.currentValue
-            implicitHeight: Math.max(radioGroup.implicitHeight, radioSaveButton.height + 12)
+            implicitHeight: Math.max(radioGroup.implicitHeight, radioSaveButton.height + 16)
             ParameterRadioGroup {
                 id: radioGroup
                 anchors.left: parent.left
@@ -373,6 +371,8 @@ Loader {
                 height: implicitHeight
                 focus: true
                 leftPadding: root.contentLeftPadding
+                topPadding: Theme.space8
+                bottomPadding: Theme.space8
                 options: root.parameter.options || []
                 currentValue: ""
                 onValueChanged: value => root.storeValue(value, true)
@@ -382,14 +382,14 @@ Loader {
                 anchors.right: radioSaveButton.left
                 anchors.rightMargin: 4
                 anchors.top: parent.top
-                anchors.topMargin: 6
+                anchors.topMargin: 8
             }
             ParameterDefaultButton {
                 id: radioSaveButton
                 anchors.right: parent.right
                 anchors.rightMargin: 6
                 anchors.top: parent.top
-                anchors.topMargin: 6
+                anchors.topMargin: 8
                 onClicked: root.saveDefault(radioGroup.currentValue)
             }
         }
@@ -402,7 +402,7 @@ Loader {
             readonly property var valueForDefault: checked
             leftPadding: root.contentLeftPadding
             rightPadding: (root.dirty ? booleanResetButton.width + 4 : 0) + booleanSaveButton.width + 12
-            text: root.framed || root.decadeCardLayout ? (checked ? "已启用" : "未启用") : ""
+            text: root.framed ? (checked ? "已启用" : "未启用") : ""
             Accessible.name: root.parameter.label
             checked: false
             onToggled: root.storeValue(checked, true)

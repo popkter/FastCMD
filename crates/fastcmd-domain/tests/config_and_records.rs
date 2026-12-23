@@ -32,10 +32,7 @@ fn defaults_are_a_stable_v2_document() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn legacy_config_migrates_to_canonical_sections() -> Result<(), Box<dyn Error>> {
-    for (theme, expected_style) in [
-        ("zio", LauncherStyle::Zio),
-        ("decade", LauncherStyle::Decade),
-    ] {
+    for theme in ["zio", "decade"] {
         let config = AppConfigSchema::from_json_value(json!({
             "schema_version": 1,
             "app": {
@@ -55,7 +52,7 @@ fn legacy_config_migrates_to_canonical_sections() -> Result<(), Box<dyn Error>> 
         assert_eq!(config.appearance.theme_style, "glass");
         assert_eq!(config.appearance.last_section, ToolSection::Preset);
         assert_eq!(config.appearance.language, "en-US");
-        assert_eq!(config.floating_launcher.style, expected_style);
+        assert_eq!(config.floating_launcher.style, LauncherStyle::Panel);
         assert!(!config.floating_launcher.enabled);
         assert_eq!(config.floating_launcher.position.screen, "external");
         assert_eq!(config.terminal.tab_layout, TerminalTabLayout::Vertical);
@@ -93,7 +90,8 @@ fn legacy_config_migrates_to_canonical_sections() -> Result<(), Box<dyn Error>> 
         "app":{"theme":"decade","floating_launcher_style":"zio"},
         "android":{"preferred_device":"old","selected_device":"new"}
     }))?;
-    assert_eq!(explicit.floating_launcher.style, LauncherStyle::Zio);
+    // Legacy "zio"/"decade" styles map to the panel drawer.
+    assert_eq!(explicit.floating_launcher.style, LauncherStyle::Panel);
     assert_eq!(explicit.android.selected_device, "new");
     Ok(())
 }

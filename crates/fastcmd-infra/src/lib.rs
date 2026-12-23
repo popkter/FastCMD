@@ -9,4 +9,4 @@ pub mod storage;
 pub mod terminal;
 pub mod updating;
 
-pub use error::InfraError;
+pub use error::{InfraError, InfraResult};

@@ -22,7 +22,7 @@ Column {
     property bool inlineMode: false
     property bool inlineExpanded: false
     property real uiScale: 1
-    property real controlHeight: iconOnly ? LauncherStyle.decadeCardActionSize : compact ? Theme.captionActionHeight : 41
+    property real controlHeight: iconOnly ? 35 : compact ? Theme.captionActionHeight : 41
     property real labelFontSize: Theme.fontSupporting
     property bool outlined: false
     readonly property bool popupVisible: inlineMode ? inlineExpanded : devicePopup.visible
@@ -145,11 +145,11 @@ Column {
                 color: selector.captionHighlight ? "transparent"
                     : root.outlined ? (_visualPalette.glassMode ? "transparent" : selectorMouse.containsMouse
                     || root.popupVisible ? _visualPalette.surfaceContainer : _visualPalette.surfaceContainerLow)
-                    : root.iconOnly ? (selectorMouse.containsMouse || root.popupVisible ? _visualPalette.primaryContainer : LauncherStyle.decadeCardActionFill) : root.compact
+                    : root.iconOnly ? (selectorMouse.containsMouse || root.popupVisible ? _visualPalette.primaryContainer : _visualPalette.surfaceContainerLow) : root.compact
                     ? (selectorMouse.containsMouse || root.popupVisible ? _visualPalette.navigationHover : "transparent")
                     : selectorMouse.containsMouse || root.popupVisible ? _visualPalette.surfaceContainer : _visualPalette.surfaceContainerLow
                 border.width: !_visualPalette.glassMode && root.popupVisible ? 1 : root.outlined ? 1 : root.iconOnly ? Theme.borderWidthThin : root.compact ? 0 : 1
-                border.color: !_visualPalette.glassMode && root.popupVisible ? _visualPalette.primary : root.iconOnly ? LauncherStyle.decadeCardActionBorder : _visualPalette.outlineVariant
+                border.color: !_visualPalette.glassMode && root.popupVisible ? _visualPalette.primary : _visualPalette.outlineVariant
                 GlassSurface {
                     anchors.fill: parent; cornerRadius: parent.radius; z: -0.5
                     visible: _visualPalette.glassMode && root.outlined

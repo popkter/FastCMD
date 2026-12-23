@@ -1,5 +1,5 @@
-use fastcmd_domain::{platform_key, AppPaths};
-use std::{env, error::Error, fs, path::Path, process::Command};
+use fastcmd_domain::{platform_key, single_path_segment, AppPaths};
+use std::{env, path::Path};
 
 #[test]
 fn paths_are_independent_snapshots() {
@@ -15,70 +15,35 @@ fn paths_are_independent_snapshots() {
 }
 
 #[test]
-fn environment_override_is_used() -> Result<(), Box<dyn Error>> {
-    // Run the environment-sensitive assertion in a child so parallel tests never share a mutation.
-    const CHILD: &str = "POPTOOLS_TEST_EXPECTED_ROOT";
-    if let Some(expected) = env::var_os(CHILD) {
-        assert_eq!(
-            AppPaths::from_environment()?.data_dir(),
-            Path::new(&expected)
-        );
-        return Ok(());
+fn required_directories_describe_the_workspace_layout() {
+    let paths = AppPaths::new("root");
+    let dirs = paths.required_directories();
+    assert_eq!(
+        dirs,
+        [
+            paths.custom_tools_dir(),
+            paths.override_tools_dir(),
+            paths.scripts_dir(),
+            paths.outputs_dir(),
+            paths.backups_dir(),
+            paths.logs_dir(),
+            paths.runtime_dir(),
+            paths.python_runtime_dir(),
+            paths.python_venv_dir(),
+            paths.plugins_dir(),
+            paths.updates_dir(),
+            paths.themes_dir(),
+            paths.video_cache_dir(),
+        ]
+    );
+    // The layout is the single source of truth: every directory sits under the
+    // workspace root and no accessor-derived file appears among them.
+    for dir in &dirs {
+        assert!(dir.starts_with("root"), "{dir:?} must live under the root");
+        assert_ne!(dir, &paths.config_file());
+        assert_ne!(dir, &paths.video_session_file());
+        assert_ne!(dir, &paths.parameter_state_file());
     }
-    let temp = tempfile::tempdir()?;
-    let workspace = temp.path().join("工作区 with spaces");
-    let primary = temp.path().join("primary");
-    for (fastcmd, expected) in [
-        ("", &workspace),
-        (primary.to_str().ok_or("non-UTF-8 path")?, &primary),
-    ] {
-        let result = Command::new(env::current_exe()?)
-            .args(["--exact", "environment_override_is_used"])
-            .env("FASTCMD_DATA_DIR", fastcmd)
-            .env("POPTOOLS_DATA_DIR", &workspace)
-            .env(CHILD, expected)
-            .status()?;
-        assert!(result.success());
-    }
-    Ok(())
-}
-
-#[test]
-fn ensure_creates_directories_and_preserves_workspace_files() -> Result<(), Box<dyn Error>> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().join("new workspace");
-    let paths = AppPaths::new(&root);
-    assert!(!root.exists());
-    paths.ensure()?;
-    for (dir, relative) in [
-        (paths.tools_dir(), "tools"),
-        (paths.custom_tools_dir(), "tools/custom"),
-        (paths.override_tools_dir(), "tools/overrides"),
-        (paths.scripts_dir(), "scripts"),
-        (paths.outputs_dir(), "outputs"),
-        (paths.backups_dir(), "backups"),
-        (paths.logs_dir(), "logs"),
-        (paths.runtime_dir(), "runtime"),
-        (paths.python_dir(), "python"),
-        (paths.python_runtime_dir(), "python/runtime"),
-        (paths.python_venv_dir(), "python/venv"),
-        (paths.plugins_dir(), "plugins"),
-        (paths.updates_dir(), "updates"),
-        (paths.themes_dir(), "themes"),
-        (paths.video_cache_dir(), "video-preview-cache"),
-    ] {
-        assert_eq!(dir, root.join(relative));
-        assert!(dir.is_dir());
-    }
-    assert_eq!(paths.video_session_file(), root.join("video-preview.json"));
-    assert_eq!(paths.config_file(), root.join("config.json"));
-    assert!(!paths.video_session_file().exists());
-    assert!(!paths.config_file().exists());
-    fs::write(paths.config_file(), "existing")?;
-    paths.ensure()?;
-    assert_eq!(fs::read_to_string(paths.config_file())?, "existing");
-    assert!(AppPaths::new(paths.config_file()).ensure().is_err());
-    Ok(())
 }
 
 #[test]
@@ -91,4 +56,42 @@ fn platform_keys_match_runtime_manifest_names() {
         _ => None,
     };
     assert_eq!(platform_key().ok(), expected);
+}
+
+#[test]
+fn single_path_segment_rejects_windows_reserved_names() {
+    for valid in ["工具 1", "run.py", "CONSOLE", "component", "a b"] {
+        assert!(single_path_segment(valid), "{valid:?} should be portable");
+    }
+    for invalid in [
+        "",
+        " ",
+        "trailing ",
+        "trailing.",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a*b",
+        "a?b",
+        "a\"b",
+        "a<b",
+        "a>b",
+        "a|b",
+        "a\u{7}b",
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        "com1",
+        "COM9",
+        "lpt1.exe",
+        "LPT9.",
+    ] {
+        assert!(
+            !single_path_segment(invalid),
+            "{invalid:?} must be rejected"
+        );
+    }
 }

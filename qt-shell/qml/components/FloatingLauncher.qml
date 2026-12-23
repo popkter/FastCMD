@@ -5,13 +5,23 @@ import QtQuick.Layouts
 import QtQuick.Window
 import "../theme"
 
+// Floating edge launcher. "panel" shows only the compact notch whose click
+// toggles the command palette; "card" keeps the classic edge drawer with the
+// expand/collapse animation, drag, pin and quick-launch script list.
 Item {
-    readonly property var _visualPalette: LauncherStyle.mechanical ? LauncherPalette : Theme
+    readonly property var _visualPalette: Theme.paletteFor(this)
 
     id: root
     required property var controller
+    // Fixed presentation constants shared with the controller placement math.
+    readonly property int tipWidth: 40
+    readonly property int tipHeight: 56
+    readonly property int panelWidth: 304
+    readonly property int panelHeight: 440
+    readonly property bool isPanelMode: controller.style === "panel"
     property string searchQuery: ""
     property bool searchFocusPending: false
+
     function focusSearch() {
         searchFocusPending = true
         if (!controller.expanded) controller.toggleExpanded()
@@ -24,170 +34,39 @@ Item {
         }
         if (!searchFocusPending || panel.revealProgress !== 1) return
         searchFocusPending = false
-        if (LauncherStyle.decade) {
-            titleSearch.forceActiveFocus()
-            titleSearch.selectAll()
-        } else {
-            scripts.focusSearch()
-        }
-    }
-    property bool attached: false
-    property bool continuousRecall: false
-    property var pendingReturns: []
-    property var pendingDocks: []
-    readonly property var zioDock: zioDockLoader.item
-    function takeCardFace(toolId) { return scripts.takeCardFace(toolId) }
-    function cancelCardLaunch(toolId) { scripts.cancelCardLaunch(toolId) }
-    function dockCardFace(toolId, face, callback) {
-        if (LauncherStyle.zio && zioDock)
-            zioDock.dockCardFace(toolId, face)
-        else
-            scripts.dockCardFace(toolId, face)
-        if (!LauncherStyle.mechanical || !(LauncherStyle.zio ? zioDock && zioDock.dockWindow.visible : panel.visible)) {
-            callback()
-            return
-        }
-        // Close the old surface only after the pack has presented the same item.
-        pendingDocks.push(callback)
-        dockDeadline.restart()
-        if (LauncherStyle.zio && zioDock) zioDock.dockWindow.update()
-        else panel.update()
-    }
-    function finishCardDocks() {
-        dockDeadline.stop()
-        const callbacks = pendingDocks
-        pendingDocks = []
-        for (let callback of callbacks) callback()
-    }
-    Timer {
-        id: dockDeadline
-        interval: 250
-        // A hidden or suspended panel may stop producing frames altogether.
-        onTriggered: root.finishCardDocks()
+        scripts.focusSearch()
     }
 
-    function prepareCardReturn(toolId, callback) {
-        if (!controller.beginCardReturn(toolId))
-            return false
-        if (!controller.expanded) {
-            callback(collapsedReturnOrigin(toolId))
-            return true
-        }
-        pendingReturns.push({toolId: toolId, callback: callback, attempts: 0})
-        returnPreparation.start()
-        return true
-    }
-    function collapsedReturnOrigin(toolId) {
-        const face = scripts.cardStore.peek(toolId)
-        if (face) {
-            face.packVisibleRect = Qt.rect(0, 0, 0, 0)
-            face.packViewportTop = NaN
-            face.packViewportBottom = NaN
-            face.packPort = Qt.rect(0, 0, 0, 0)
-            face.packPortOrigin = Qt.rect(0, 0, 0, 0)
-        }
-        return controller.collapsedCardOrigin()
-    }
-    Timer {
-        id: returnPreparation
-        interval: 16; repeat: true
-        onTriggered: {
-            const pending = root.pendingReturns
-            root.pendingReturns = []
-            for (let request of pending) {
-                request.attempts++
-                if (!root.controller.expanded)
-                    request.callback(root.collapsedReturnOrigin(request.toolId))
-                else if (((LauncherStyle.zio ? zioDock && zioDock.dockWindow.revealProgress === 1 && zioDock.dockWindow.visible
-                        : panel.revealProgress === 1 && panel.visible
-                        && (root.continuousRecall || !scripts.layoutSettling)))
-                        || request.attempts > (LauncherStyle.decade ? 90 : 30))
-                    request.callback(LauncherStyle.zio && zioDock ? zioDock.cardRect(request.toolId) : scripts.returnCardRect(request.toolId))
-                else
-                    root.pendingReturns.push(request)
-            }
-            if (root.pendingReturns.length === 0)
-                stop()
-        }
-    }
-
-    function cardOrigin(toolId) {
-        return LauncherStyle.zio && zioDock ? zioDock.cardRect(toolId) : controller.cardLaunchOrigin(toolId)
-    }
-    function dockBounds() {
-        if (!zioDock) return Qt.rect(0, 0, 0, 0)
-        const dock = zioDock.dockWindow
-        return Qt.rect(dock.x, dock.y, dock.width, dock.height)
-    }
-    function attachThemeWindow() {
-        if (LauncherStyle.zio) {
-            if (!zioDock) return
-            panelSlide.stop()
-            controller.attachDockWindow(zioDock.dockWindow, zioDock.preferredWidth, zioDock.preferredHeight)
-            zioDock.syncProgress()
-        } else {
-            controller.attachDrawerWindow(panel, LauncherStyle.floatingTipWidth, LauncherStyle.floatingTipHeight,
-                LauncherStyle.floatingPanelWidth, LauncherStyle.floatingPanelHeight)
-            panel.updateReveal()
-            controller.setDrawerProgress(panel.revealProgress)
-        }
-    }
     Component.onCompleted: {
-        attached = true
-        attachThemeWindow()
-    }
-    Connections {
-        target: LauncherStyle
-        function onZioChanged() { if (root.attached) root.attachThemeWindow() }
-        function onFloatingPanelWidthChanged() { if (root.attached && !LauncherStyle.zio) root.attachThemeWindow() }
-        function onFloatingPanelHeightChanged() { if (root.attached && !LauncherStyle.zio) root.attachThemeWindow() }
-    }
-    Loader {
-        id: zioDockLoader
-        active: LauncherStyle.zio
-        onLoaded: if (root.attached) root.attachThemeWindow()
-        sourceComponent: ZioDock {
-            controller: root.controller
-            cardStore: scripts.cardStore
-            searchQuery: root.searchQuery
-            onSearchEdited: function(query) {
-                root.searchQuery = query
-                root.controller.setToolSearchQuery(query)
-            }
-            onPreferredWidthChanged: if (root.attached && LauncherStyle.zio) root.attachThemeWindow()
-            onFramePresented: if (root.pendingDocks.length > 0) root.finishCardDocks()
-            onRecallRequested: root.controller.recallAllCards()
-        }
+        controller.attachDrawerWindow(panel, root.tipWidth, root.tipHeight,
+            root.panelWidth, root.panelHeight)
+        panel.updateReveal()
+        controller.setDrawerProgress(panel.revealProgress)
     }
 
     ApplicationWindow {
-        readonly property var floatingStylePalette: root._visualPalette
         id: panel
+        objectName: "floatingScriptPanelWindow"
+        transientParent: null
+        title: "自定义脚本快捷运行"
+        width: root.tipWidth
+        height: root.tipHeight
         readonly property bool glassBackgroundReady: desktopBackground.ready
-        // Popup.Item lives in the window overlay, outside this isolated drawer body.
-        readonly property Item popupBackgroundSource: !LauncherStyle.mechanical ? panelSurface : null
+        // Popup.Item lives in the window overlay, outside the drawer body.
+        readonly property Item popupBackgroundSource: panelSurface
         DesktopBackground {
             id: desktopBackground; hostWindow: panel; drawBackground: false
             // DWM's whole-HWND material also fills the transparent animation
-            // canvas and the gap below the Tip. This irregular alpha window
+            // canvas and the gap below the tip. This irregular alpha window
             // must keep its material on the visible QML surfaces instead.
             enabledForWindow: false
             anchors.fill: parent; z: -10
         }
-        objectName: "floatingScriptPanelWindow"
-        transientParent: null
-        title: "自定义脚本快捷运行"
-        width: LauncherStyle.floatingTipWidth
-        height: LauncherStyle.floatingTipHeight
         readonly property bool revealRequested: root.controller.visible && root.controller.expanded
         property real revealProgress: 0
-        readonly property real motionProgress: (1 - Math.cos(Math.PI * revealProgress)) / 2
-        readonly property real packExpansion: motionProgress
-        readonly property real coverOpening: motionProgress
-        readonly property real caseWidth: width / 2
         property bool pendingMaskSettlement: false
         property bool dragMaskActive: false
-        visible: root.attached && root.controller.visible && !LauncherStyle.zio
+        visible: root.controller.visible
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         color: "transparent"
         palette.text: _visualPalette.textPrimary
@@ -198,14 +77,17 @@ Item {
         palette.toolTipText: _visualPalette.textPrimary
         contentItem.clip: true
 
-        onVisibleChanged: if (!visible) {
-            root.searchFocusPending = false
-            scripts.closeMenus()
+        onVisibleChanged: {
+            if (visible)
+                // Windows geometry and mask must match the freshly shown surface.
+                root.controller.reposition()
+            else {
+                root.searchFocusPending = false
+                scripts.closeMenus()
+            }
         }
         onRevealProgressChanged: root.finishSearchFocus()
         onFrameSwapped: {
-            if (root.pendingDocks.length > 0)
-                root.finishCardDocks()
             if (pendingMaskSettlement && !panelSlide.running && !root.controller.dragging) {
                 root.controller.setDrawerAnimating(false);
                 pendingMaskSettlement = false;
@@ -213,8 +95,6 @@ Item {
         }
 
         function updateReveal() {
-            if (!root.attached || LauncherStyle.zio)
-                return;
             const requested = root.controller.visible && root.controller.expanded;
             if (!requested)
                 scripts.closeMenus();
@@ -234,14 +114,17 @@ Item {
                 return;
             panelSlide.from = revealProgress;
             panelSlide.to = targetProgress;
-            panelSlide.easing.type = LauncherStyle.decade ? Easing.Linear : Easing.BezierSpline;
-            if (!LauncherStyle.decade) panelSlide.easing.bezierCurve = Theme.motionEaseOut;
+            panelSlide.easing.type = Easing.BezierSpline;
+            panelSlide.easing.bezierCurve = Theme.motionEaseOut;
             panelSlide.start();
         }
         Connections {
             target: root.controller
+            function onSearchFocusRequested() {
+                root.searchFocusPending = true
+                root.finishSearchFocus()
+            }
             function onStateChanged() {
-                if (LauncherStyle.zio) return;
                 if (root.controller.dragging) {
                     panel.dragMaskActive = true;
                     panel.pendingMaskSettlement = false;
@@ -249,7 +132,7 @@ Item {
                 } else if (panel.dragMaskActive) {
                     panel.dragMaskActive = false;
                     // Restore the precise native region only after the final
-                    // dragged Tip position has reached the rendered frame.
+                    // dragged tip position has reached the rendered frame.
                     panel.pendingMaskSettlement = true;
                     panel.update();
                 }
@@ -261,9 +144,8 @@ Item {
             objectName: "floatingPanelSlideAnimation"
             target: panel
             property: "revealProgress"
-            duration: LauncherStyle.decade ? 450 : Theme.reducedMotion ? 0 : Theme.motionStandard
+            duration: Theme.reducedMotion ? 0 : Theme.motionStandard
             onRunningChanged: {
-                if (LauncherStyle.zio) return;
                 if (running) {
                     panel.pendingMaskSettlement = false;
                     root.controller.setDrawerAnimating(true);
@@ -278,94 +160,37 @@ Item {
         Item {
             id: drawerSurface
             objectName: "floatingDrawerSurface"
-            x: LauncherStyle.decade ? 0 : (panel.width - LauncherStyle.floatingTipWidth)
-                * (1 - panel.revealProgress)
+            x: (panel.width - root.tipWidth) * (1 - panel.revealProgress)
             width: panel.width
             height: panel.height
-            layer.enabled: true
-            layer.smooth: true
-
-            DecadePackHinge {
-                id: packHinge
-                objectName: "decadePackScrollHinge"
-                scrollView: LauncherStyle.decade ? scripts.collectionView : null
-                interactive: panel.revealProgress === 1 && !root.continuousRecall
-                onDraggingChanged: root.controller.setMenuOpen(dragging)
-                x: tip.x + tip.width - width / 2
-                y: tip.y + 12 * panel.packExpansion
-                width: 8 + 12 * panel.packExpansion
-                height: Math.max(1, tip.height - 24 * panel.packExpansion)
-                z: 4
-                visible: LauncherStyle.decade && panel.coverOpening > 0
-                opacity: panel.coverOpening
-            }
-            Item {
-                id: decadeSideRail
-                objectName: "decadePackSideRail"
-                x: panel.width - 44
-                y: 30
-                width: 30
-                height: panel.height - 60
-                z: 3
-                visible: LauncherStyle.decade && panel.revealProgress === 1
-                DecadePackControls {
-                    id: sideActions
-                    y: Math.round((parent.height - height - 36) / 2)
-                    controller: root.controller
-                    cardList: scripts
-                }
-                ToolSortButton {
-                    id: sortKey
-                    objectName: "decadePackSort"
-                    x: 0
-                    y: sideActions.y + sideActions.height + 6
-                    width: 30; height: 30
-                    controller: root.controller
-                    cycleOnClick: true
-                    glyphSize: 16
-                    backgroundColor: "transparent"
-                    hoverColor: "transparent"
-                    foregroundColor: hovered ? _visualPalette.primaryText : LauncherPalette.decadeSortForeground
-                    border.width: 0
-                    radius: Theme.radiusNone
-                    DecadePackControlFace {
-                        anchors.fill: parent; z: -1
-                        hovered: sortKey.hovered; pressed: sortKey.pressed
-                    }
-                }
-            }
 
             Rectangle {
                 id: tip
                 objectName: "floatingDrawerTip"
-                z: LauncherStyle.decade ? 2 : 0
                 x: 0
-                y: root.controller.drawerTipOffset * (LauncherStyle.decade ? 1 - panel.packExpansion : 1)
-                width: LauncherStyle.decade ? LauncherStyle.floatingTipWidth
-                    + (panel.caseWidth - LauncherStyle.floatingTipWidth) * panel.packExpansion : LauncherStyle.floatingTipWidth
-                height: LauncherStyle.decade ? LauncherStyle.floatingTipHeight
-                    + (panel.height - LauncherStyle.floatingTipHeight) * panel.packExpansion : LauncherStyle.floatingTipHeight
-                topLeftRadius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusLarge
-                bottomLeftRadius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusLarge
-                color: LauncherStyle.decade || _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
+                y: root.controller.drawerTipOffset
+                width: root.tipWidth
+                height: root.tipHeight
+                topLeftRadius: Theme.radiusLarge
+                bottomLeftRadius: Theme.radiusLarge
+                color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
                 GlassSurface {
                     anchors.fill: parent
-                    cornerRadius: LauncherStyle.decade ? Theme.radiusMedium : Theme.radiusLarge
+                    cornerRadius: Theme.radiusLarge
                     variant: "prominent"
                     elevated: false
                     tintColor: _visualPalette.surfaceContainerLow
                     z: -0.5
                 }
-                border.width: LauncherStyle.decade ? 0 : 1
-                border.color: LauncherStyle.decade ? LauncherStyle.decadePackRail : _visualPalette.outlineVariant
+                border.width: 1
+                border.color: _visualPalette.outlineVariant
                 opacity: grip.containsMouse || root.controller.dragging || root.controller.expanded
-                    ? 1 : LauncherStyle.decade ? 0.92 : 0.72
+                    ? 1 : 0.72
                 Behavior on opacity {
-                    NumberAnimation { duration: !LauncherStyle.decade && Theme.reducedMotion ? 0 : Theme.motionStandard }
+                    NumberAnimation { duration: Theme.reducedMotion ? 0 : Theme.motionStandard }
                 }
                 Column {
                     anchors.centerIn: parent
-                    visible: !LauncherStyle.decade
                     spacing: 5
                     Image {
                         objectName: "floatingTipAppIcon"
@@ -387,110 +212,25 @@ Item {
                 }
                 Rectangle {
                     objectName: "floatingTipActiveDot"
-                    visible: !LauncherStyle.decade && root.controller.openCardCount > 0
+                    visible: root.isPanelMode
+                        ? root.controller.runningScriptCount > 0
+                        : root.controller.openCardCount > 0 || root.controller.runningScriptCount > 0
                     x: 6; y: 6
                     width: 6; height: 6; radius: 3
                     color: _visualPalette.primary
                 }
-                Flipable {
-                    objectName: "decadePackCoverBook"
-                    anchors.fill: parent
-                    visible: LauncherStyle.decade
-                    front: DecadePackCover {
-                        objectName: "decadeFloatingPackCover"
-                        anchors.fill: parent
-                        layer.enabled: true
-                    }
-                    back: DecadePackLining {
-                        id: packLining
-                        objectName: "decadePackInnerCover"
-                        anchors.fill: parent
-                        layer.enabled: true
-                        searching: root.searchQuery.trim().length > 0
-                        DecadeSearchResults {
-                            id: searchResults
-                            objectName: "decadeSearchResults"
-                            x: titleSearch.x
-                            y: titleSearch.y + titleSearch.height + 14
-                            width: titleSearch.width
-                            height: Math.max(1, parent.height - y - 36)
-                            visible: packLining.searching
-                            enabled: panel.revealProgress === 1
-                            controller: root.controller
-                            deck: scripts.collectionView
-                        }
-                        AppTextField {
-                            id: titleSearch
-                            objectName: "floatingTitleSearch"
-                            visible: LauncherStyle.decade
-                            enabled: panel.revealProgress === 1
-                            x: 20; y: 40
-                            width: Math.max(60, parent.width - 80)
-                            height: 34
-                            leftPadding: 30
-                            baseRightPadding: Theme.space8
-                            clearButtonEnabled: true
-                            placeholderText: "搜索脚本..."
-                            text: root.searchQuery
-                            color: LauncherPalette.decadeSearchText
-                            placeholderTextColor: LauncherPalette.decadeSearchPlaceholder
-                            font.pixelSize: LauncherStyle.decade ? Theme.fontCaption : Theme.fontSupporting
-                            onTextChanged: {
-                                if (root.searchQuery !== text) {
-                                    root.searchQuery = text;
-                                    root.controller.setToolSearchQuery(text);
-                                }
-                            }
-                            background: Item {
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: Theme.radiusNone
-                                    color: LauncherPalette.decadeSearchOuter
-                                    border.color: titleSearch.activeFocus ? LauncherPalette.decadeSearchFocusBorder : LauncherPalette.decadeSearchBorder
-                                }
-                                Rectangle {
-                                    anchors.fill: parent; anchors.margins: 3
-                                    radius: Theme.radiusNone
-                                    color: LauncherPalette.decadeSearchInner
-                                    border.color: LauncherPalette.decadeSearchInnerBorder
-                                }
-                                Rectangle {
-                                    x: 1; y: 8
-                                    width: 2; height: parent.height - 16
-                                    color: titleSearch.activeFocus ? _visualPalette.primary : LauncherPalette.decadeSearchRail
-                                }
-                                MaterialIcon {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.space8
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    icon: "search"
-                                    iconSize: 16
-                                    color: titleSearch.activeFocus ? _visualPalette.primaryText : LauncherPalette.decadeSearchIcon
-                                }
-                            }
-                        }
-                    }
-                    transform: Rotation {
-                        objectName: "decadePackCoverTurn"
-                        origin.x: tip.width
-                        origin.y: tip.height / 2
-                        axis { x: 0; y: 1; z: 0 }
-                        // Lift the free edge toward the viewer before opening right.
-                        angle: 180 * panel.coverOpening
-                    }
-                }
                 Accessible.role: Accessible.Button
-                Accessible.name: root.controller.expanded ? "收起自定义脚本" : "展开自定义脚本"
-                Accessible.description: LauncherStyle.decade ? "点击放大并打开卡包，沿屏幕左侧上下拖动"
-                    : "点击展开或收起，拖动调整屏幕边缘的位置"
+                Accessible.name: root.isPanelMode ? "打开自定义脚本"
+                    : root.controller.expanded ? "收起自定义脚本" : "展开自定义脚本"
+                Accessible.description: "点击打开或收起自定义脚本，拖动调整屏幕边缘的位置"
                 Accessible.onPressAction: if (!panelSlide.running) root.controller.toggleExpanded()
                 MouseArea {
                     id: grip
                     objectName: "floatingDragGrip"
                     anchors.fill: parent
-                    enabled: !LauncherStyle.decade || panel.revealProgress === 0
                     hoverEnabled: true
                     preventStealing: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: dragStarted ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                     property point pressPosition: Qt.point(0, 0)
                     property bool dragStarted: false
@@ -499,11 +239,18 @@ Item {
                             mouse.accepted = false;
                             return;
                         }
+                        if (mouse.button === Qt.RightButton) {
+                            menu.popupFromPointer(grip, mouse.x, mouse.y)
+                            root.controller.setMenuOpen(true)
+                            return
+                        }
                         pressPosition = mapToGlobal(mouse.x, mouse.y);
                         dragStarted = false;
                     }
                     onPositionChanged: function(mouse) {
-                        if (!pressed)
+                        // `mouse.button` is always Qt.NoButton in onPositionChanged,
+                        // so test the live button mask instead.
+                        if (!pressed || !(mouse.buttons & Qt.LeftButton))
                             return;
                         if (!dragStarted) {
                             const position = mapToGlobal(mouse.x, mouse.y);
@@ -516,6 +263,8 @@ Item {
                         root.controller.updateDrag();
                     }
                     onReleased: {
+                        if (mouse.button !== Qt.LeftButton)
+                            return;
                         if (dragStarted)
                             root.controller.endDrag();
                         else if (!panelSlide.running)
@@ -528,35 +277,63 @@ Item {
                         dragStarted = false;
                     }
                 }
+                AppMenu {
+                    id: menu
+                    objectName: "floatingTipMenu"
+                    // The compact 40x56 edge window would clip an Item-mode popup;
+                    // render the menu in its own native popup window instead.
+                    popupType: Popup.Window
+                    onClosed: root.controller.setMenuOpen(false)
+                    AppMenuItem {
+                        text: "打开自定义脚本"
+                        onTriggered: {
+                            if (root.isPanelMode)
+                                root.controller.openPalette()
+                            else
+                                root.controller.toggleExpanded()
+                        }
+                    }
+                    AppMenuItem {
+                        text: "显示主界面"
+                        onTriggered: root.controller.showMainWindow()
+                    }
+                    AppMenuItem {
+                        text: "隐藏悬浮窗"
+                        onTriggered: root.controller.hideFloatingLauncher()
+                    }
+                    AppMenuSeparator {}
+                    AppMenuItem {
+                        text: "设置"
+                        onTriggered: root.controller.openSettings()
+                    }
+                }
             }
 
             Rectangle {
                 id: panelSurface
                 objectName: "floatingPanelSurface"
-                x: LauncherStyle.decade ? tip.x : LauncherStyle.floatingTipWidth
-                y: LauncherStyle.decade ? tip.y : 0
-                width: LauncherStyle.decade ? tip.width : drawerSurface.width - LauncherStyle.floatingTipWidth
-                height: LauncherStyle.decade ? tip.height : panel.height
-                enabled: panel.revealRequested && (!LauncherStyle.decade || panel.revealProgress === 1)
-                visible: !LauncherStyle.decade || panel.revealProgress > 0
-                radius: LauncherStyle.decade ? LauncherStyle.decadePackRadius : Theme.radiusMedium
-                topLeftRadius: !LauncherStyle.decade && tip.y < radius ? Theme.radiusNone : radius
-                bottomLeftRadius: !LauncherStyle.decade && tip.y + tip.height > height - radius ? Theme.radiusNone : radius
-                color: LauncherStyle.decade || _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
+                visible: !root.isPanelMode
+                enabled: panel.revealRequested
+                x: root.tipWidth
+                y: 0
+                width: drawerSurface.width - root.tipWidth
+                height: panel.height
+                radius: Theme.radiusMedium
+                topLeftRadius: tip.y < radius ? Theme.radiusNone : radius
+                bottomLeftRadius: tip.y + tip.height > height - radius ? Theme.radiusNone : radius
+                color: _visualPalette.glassMode ? "transparent" : _visualPalette.surfaceContainerLow
                 GlassSurface {
                     anchors.fill: parent; cornerRadius: parent.radius
                     variant: "prominent"
                     elevated: false
                     tintColor: _visualPalette.surfaceContainerLow; z: -0.5
                 }
-                border.width: LauncherStyle.decade ? 0 : 1
+                border.width: 1
                 border.color: _visualPalette.outlineVariant
-
-                DecadePackChrome { anchors.fill: parent; visible: LauncherStyle.decade }
 
                 // Join the grip to the panel without an internal border or corner gap.
                 Rectangle {
-                    visible: !LauncherStyle.decade && !_visualPalette.glassMode
+                    visible: !_visualPalette.glassMode
                     x: -1
                     y: tip.y + panelSurface.border.width
                     width: 2
@@ -567,13 +344,8 @@ Item {
                 ColumnLayout {
                     id: mainColumn
                     anchors.fill: parent
-                    anchors.leftMargin: LauncherStyle.decade ? 12 : 0
-                    anchors.rightMargin: LauncherStyle.decade ? 14 : 0
-                    anchors.topMargin: LauncherStyle.decade ? 24 : 0
-                    anchors.bottomMargin: LauncherStyle.decade ? 24 : 0
                     spacing: 0
                     RowLayout {
-                        visible: !LauncherStyle.decade
                         Layout.fillWidth: true
                         Layout.topMargin: Theme.space12
                         Layout.leftMargin: Theme.space12
@@ -581,7 +353,6 @@ Item {
                         Layout.bottomMargin: Theme.space8
                         spacing: Theme.space4
                         Text {
-                            visible: !LauncherStyle.decade
                             text: "自定义脚本"
                             color: _visualPalette.textPrimary
                             font.pixelSize: 14
@@ -605,7 +376,7 @@ Item {
                         Item { Layout.fillWidth: true }
 
                         PrimaryButton {
-                            objectName: LauncherStyle.decade ? "standardHiddenPin" : "floatingPinButton"
+                            objectName: "floatingPinButton"
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
                             width: 30
@@ -615,12 +386,12 @@ Item {
                             text: root.controller.pinned ? "取消置顶" : "置顶抽屉"
                             iconName: "push_pin"
                             tonal: true
-                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
+                            radius: Theme.radiusSmall
                             border.width: root.controller.pinned ? 1 : 0
                             border.color: _visualPalette.primary
                             color: root.controller.pinned ? _visualPalette.primaryContainer
                                 : hovered ? _visualPalette.surfaceContainer : "transparent"
-                            foregroundColor: LauncherStyle.decade || root.controller.pinned ? _visualPalette.primaryText
+                            foregroundColor: root.controller.pinned ? _visualPalette.primaryText
                                 : hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: text
@@ -629,62 +400,52 @@ Item {
                             onClicked: root.controller.togglePinned()
                         }
                         PrimaryButton {
-                            objectName: LauncherStyle.decade ? "standardHiddenRecall" : "floatingRecallAllButton"
+                            objectName: "floatingRecallAllButton"
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
                             width: 30
                             height: 30
                             compact: true
                             showHoverTips: false
-                            text: LauncherStyle.decade ? "收回全部卡牌" : "关闭全部脚本弹窗"
+                            text: "关闭全部脚本弹窗"
                             iconName: "layers_clear"
                             tonal: true
-                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
+                            radius: Theme.radiusSmall
                             border.width: 0
-                            disabledOpacity: LauncherStyle.decade ? 0.4 : 0.45
-                            enabled: root.controller.openCardCount > 0 || scripts.pendingLaunchCount > 0
+                            disabledOpacity: 0.45
+                            enabled: root.controller.openCardCount > 0
                             color: hovered ? _visualPalette.surfaceContainer : "transparent"
-                            foregroundColor: LauncherStyle.decade && enabled ? _visualPalette.primaryText
-                                : !LauncherStyle.decade && enabled && hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
+                            foregroundColor: enabled && hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
                             Accessible.role: Accessible.Button
                             Accessible.name: text
-                            function recall() {
-                                scripts.cancelPendingLaunches()
-                                root.controller.recallAllCards()
-                            }
-                            Accessible.onPressAction: recall()
-                            onClicked: recall()
+                            Accessible.onPressAction: if (enabled) root.controller.recallAllCards()
+                            onClicked: root.controller.recallAllCards()
                         }
                         PrimaryButton {
-                            objectName: LauncherStyle.decade ? "standardHiddenCollapse" : "floatingCollapseButton"
+                            objectName: "floatingCollapseButton"
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
                             width: 30
                             height: 30
                             compact: true
                             showHoverTips: false
-                            text: LauncherStyle.decade ? "合上卡包" : "收起"
-                            iconName: LauncherStyle.decade ? "remove" : "chevron_right"
+                            text: "收起"
+                            iconName: "chevron_right"
                             tonal: true
-                            radius: LauncherStyle.decade ? Theme.radiusTiny : Theme.radiusSmall
+                            radius: Theme.radiusSmall
                             border.width: 0
                             color: hovered ? _visualPalette.surfaceContainer : "transparent"
-                            foregroundColor: LauncherStyle.decade ? _visualPalette.primaryText
-                                : hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
-                            disabledOpacity: LauncherStyle.decade ? 1 : 0.45
+                            foregroundColor: hovered ? _visualPalette.textPrimary : _visualPalette.textSecondary
+                            disabledOpacity: 0.45
                             onClicked: root.controller.collapse()
                         }
                     }
                     Rectangle {
-                        visible: !LauncherStyle.decade
                         Layout.fillWidth: true
                         Layout.preferredHeight: 1
                         color: _visualPalette.outlineVariant
                     }
                     CustomScriptList {
-                        deckCardWidth: LauncherStyle.decade ? Math.max(1, Math.min(
-                            searchResults.width - 2, searchResults.height * 432 / 672)) : 0
-                        continuousRecall: root.continuousRecall
                         id: scripts
                         objectName: "floatingScriptList"
                         Layout.fillWidth: true
@@ -692,16 +453,14 @@ Item {
                         controller: root.controller
                         listModel: root.controller.toolsModel
                         quickLaunch: true
-                        showSearchAndFilters: !LauncherStyle.decade
+                        showSearchAndFilters: true
                         searchQuery: root.searchQuery
                         onSearchEdited: function(query) {
                             root.searchQuery = query;
                             root.controller.setToolSearchQuery(query);
                         }
                         onToolActivated: function(toolId) { root.controller.launchTool(toolId); }
-                        onToolActivatedAt: function(toolId, sourceRect) {
-                            root.controller.launchToolFrom(toolId, sourceRect)
-                        }
+                        onToolActivatedAt: function(toolId) { root.controller.launchTool(toolId); }
                         onMenuOpenChanged: root.controller.setMenuOpen(menuOpen)
                     }
                 }
@@ -714,14 +473,20 @@ Item {
             sequence: "Ctrl+F"
             context: Qt.WindowShortcut
             autoRepeat: false
-            enabled: panel.visible && !LauncherStyle.zio
+            enabled: panel.visible && !root.isPanelMode
             onActivated: root.focusSearch()
         }
         Shortcut {
             sequence: "Esc"
             context: Qt.WindowShortcut
+            autoRepeat: false
             enabled: root.controller.expanded
-            onActivated: root.controller.collapse()
+            onActivated: {
+                if (scripts.menuOpen)
+                    scripts.closeMenus()
+                else
+                    root.controller.collapse()
+            }
         }
     }
 }

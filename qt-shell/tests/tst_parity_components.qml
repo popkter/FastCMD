@@ -233,8 +233,74 @@ Item {
         ParameterField { width: 400; height: 44 }
     }
     Component {
+        id: parameterRadioGroupComponent
+        ParameterRadioGroup {
+            width: 300
+            height: implicitHeight
+        }
+    }
+    ListModel {
+        id: collectionTools
+        property string selectedToolId: "collection.only"
+        ListElement {
+            toolId: "collection.only"; title: "Only fixture"; iconName: "terminal"
+            executorKind: "powershell"; selected: true; running: false
+        }
+        function indexOfTool(id, kind) {
+            for (let i = 0; i < count; ++i)
+                if (get(i).toolId === id)
+                    return i
+            return -1
+        }
+    }
+    Component {
+        id: scriptCollectionComponent
+        ScriptCollectionView { width: 320; height: 240 }
+    }
+    Component {
         id: commandEditorComponent
         CommandEditorDialog {}
+    }
+    Component {
+        id: pinnedEditorControllerComponent
+        QtObject {
+            id: pinnedEditorCtrl
+            property var selectedTool: ({})
+            property int saveToolCalls: 0
+            property int saveSelectedCalls: 0
+            property string savedToolId: ""
+            property var savedArguments: null
+            readonly property var _tools: ({
+                a: {
+                    id: "a", title: "Tool A", description: "Alpha", editable: true,
+                    presentation: { icon: "terminal" },
+                    executor: { kind: "powershell", command: "echo a", args: [],
+                                android_device_mode: "auto" }
+                },
+                b: {
+                    id: "b", title: "Tool B", description: "Beta", editable: true,
+                    presentation: { icon: "code" },
+                    executor: { kind: "batch", command: "echo b", args: [],
+                                android_device_mode: "none" }
+                }
+            })
+            function toolData(id) { return _tools[id] || ({}) }
+            function selectTool(id) { selectedTool = _tools[id] || ({}) }
+            function saveTool(toolId, title, description, kind, command, icon, mode) {
+                ++saveToolCalls
+                savedToolId = toolId
+                savedArguments = { title: title, description: description, kind: kind,
+                                   command: command, icon: icon, mode: mode }
+                return true
+            }
+            function saveSelected(title, description, kind, command, icon, mode) {
+                ++saveSelectedCalls
+                return true
+            }
+            function createCommand() { return true }
+            function previewCommandTemplate(command) { return {parameters: [], result: command, error: ""} }
+            function previewAndroidDetection(kind, command, mode) { return "无需 Android 设备" }
+        }
     }
     Component {
         id: commandEditorLayoutWindow
@@ -253,6 +319,31 @@ Item {
     Component {
         id: runConfirmationComponent
         ConfirmRunDialog {}
+    }
+    Component {
+        id: confirmRunToolControllerComponent
+        QtObject {
+            property var selectedTool: ({})
+            property int lastRevision: 0
+            property int runToolCalls: 0
+            property int runSelectedCalls: 0
+            property string lastRunToolId: ""
+            property var lastRunValues: null
+            readonly property var _tools: ({
+                a: { id: "a", revision: 1, title: "Tool A", executor: { kind: "batch", command: "echo a" } },
+                b: { id: "b", revision: 1, title: "Tool B", executor: { kind: "batch", command: "echo b" } }
+            })
+            function selectTool(id) { selectedTool = _tools[id] || ({}) }
+            function toolData(id) { return _tools[id] || ({}) }
+            function runTool(id, values, revision) {
+                lastRevision = revision
+                ++runToolCalls
+                lastRunToolId = id
+                lastRunValues = values
+                return true
+            }
+            function runSelected(values) { ++runSelectedCalls; return true }
+        }
     }
     Component {
         id: motionComboComponent
@@ -339,14 +430,20 @@ Item {
         property bool expanded: true
         property bool dragging: false
         property bool pinned: false
+        property string style: "card"
         property int drawerTipOffset: 0
         property var openCardIds: []
         readonly property int openCardCount: openCardIds.length
+        property int runningScriptCount: 0
         property string toolSortMode: "added_time"
         property string toolSortModeLabel: "按添加时间"
         property string launchedToolId: ""
-        property rect launchSource
+        property int openPaletteCalls: 0
+        property int showMainWindowCalls: 0
+        property int hideFloatingLauncherCalls: 0
+        property string searchQuery: ""
         signal stateChanged()
+        signal settingsRequested()
         property var attachedDimensions: []
         function attachDrawerWindow(window, tipWidth, tipHeight, panelWidth, panelHeight) {
             attachedDimensions = [tipWidth, tipHeight, panelWidth, panelHeight]
@@ -358,12 +455,24 @@ Item {
         }
         function setDrawerAnimating(value) {}
         function setDrawerProgress(value) {}
+        function reposition() {}
         function setMenuOpen(value) {}
-        function launchToolFrom(id, source) { launchedToolId = id; launchSource = source }
+        function launchTool(id) { launchedToolId = id }
         function pointerChanged() {}
         function togglePinned() { pinned = !pinned }
         function collapse() { expanded = false; stateChanged() }
-        function toggleExpanded() { expanded = !expanded; stateChanged() }
+        function toggleExpanded() {
+            // The panel notch has no drawer: it toggles the command palette.
+            if (style === "panel") { openPalette(); return }
+            expanded = !expanded; stateChanged()
+        }
+        function recallAllCards() {}
+        function openPalette() { ++openPaletteCalls }
+        function showMainWindow() { ++showMainWindowCalls }
+        function hideFloatingLauncher() { ++hideFloatingLauncherCalls }
+        function openSettings() { collapse(); settingsRequested() }
+        function setToolSearchQuery(query) { searchQuery = query }
+        function setToolSortMode(mode) { return true }
     }
     Component {
         id: modernDrawerComponent
@@ -419,6 +528,21 @@ Item {
     Component {
         id: scriptFilterComponent
         CustomScriptList { controller: tabbedViewsBackend; listModel: drawerTools; width: 150; height: 380 }
+    }
+    Component {
+        id: sortModeBackendComponent
+        QtObject {
+            property string toolSortMode: "added_time"
+            property string toolSortModeLabel: "按添加时间"
+            function setToolSortMode(mode) {
+                toolSortMode = mode
+                return true
+            }
+        }
+    }
+    Component {
+        id: toolSortButtonComponent
+        ToolSortButton { cycleOnClick: false }
     }
     Component {
         id: customScriptsPageComponent
@@ -534,7 +658,13 @@ Item {
         property var savedThemeStyles: []
         property var savedThemeModes: []
         property bool floatingLauncherEnabled: true
-        property string floatingLauncherStyle: "default"
+        property string floatingLauncherStyle: "card"
+        property bool globalHotkeyEnabled: true
+        property bool rejectHotkeyToggle: false
+        property string globalHotkey: "Ctrl+Alt+K"
+        property bool globalHotkeyRegistered: true
+        property bool globalHotkeyConflict: false
+        property string globalHotkeyStatus: "已生效"
         property string configurationDirectory: "fixture-config"
         property string configurationStatus: ""
         property var pluginManager: null
@@ -558,6 +688,54 @@ Item {
             floatingLauncherEnabled = style !== "off"
             return true
         }
+        function saveGlobalHotkeyEnabled(enabled) {
+            if (rejectHotkeyToggle) {
+                configurationStatus = "快捷键已被其他应用占用"
+                return false
+            }
+            globalHotkeyEnabled = enabled
+            return true
+        }
+        function saveGlobalHotkey(hotkey) {
+            if (hotkey === "Ctrl+Alt+P") {
+                globalHotkeyConflict = true
+                globalHotkeyRegistered = false
+                globalHotkeyStatus = "快捷键已被其他应用占用"
+                configurationStatus = "注册全局快捷键失败：快捷键已被其他应用占用"
+                return false
+            }
+            globalHotkey = hotkey
+            globalHotkeyEnabled = true
+            globalHotkeyConflict = false
+            globalHotkeyRegistered = true
+            globalHotkeyStatus = "已生效"
+            configurationStatus = ""
+            return true
+        }
+        function resetGlobalHotkey() {
+            globalHotkey = "Ctrl+Alt+K"
+            globalHotkeyEnabled = true
+            globalHotkeyConflict = false
+            globalHotkeyRegistered = true
+            globalHotkeyStatus = "已生效"
+            return true
+        }
+        function formatRecordedHotkey(key, modifiers) {
+            const parts = []
+            if (modifiers & Qt.ControlModifier) parts.push("Ctrl")
+            if (modifiers & Qt.AltModifier) parts.push("Alt")
+            if (modifiers & Qt.ShiftModifier) parts.push("Shift")
+            if (modifiers & Qt.MetaModifier) parts.push("Win")
+            let label = ""
+            if (key >= Qt.Key_A && key <= Qt.Key_Z)
+                label = String.fromCharCode("A".charCodeAt(0) + (key - Qt.Key_A))
+            else if (key === Qt.Key_F5)
+                label = "F5"
+            else
+                return ""
+            parts.push(label)
+            return parts.join("+")
+        }
     }
     QtObject {
         id: updateBackend
@@ -573,6 +751,30 @@ Item {
     Component {
         id: settingsComponent
         SettingsPage { width: 440; height: harness.height }
+    }
+    Component {
+        id: settingsHotkeyComponent
+        Item {
+            id: settingsHotkeyRoot
+            width: 440
+            height: 600
+            property alias page: settingsHotkeyPage
+            readonly property var updater: updateBackend
+            // A window-level shortcut that must never steal the chord while
+            // the global hotkey recorder below is capturing input.
+            property int ctrlKActivations: 0
+            Shortcut {
+                sequence: "Ctrl+K"
+                context: Qt.WindowShortcut
+                onActivated: ++settingsHotkeyRoot.ctrlKActivations
+            }
+            SettingsPage {
+                id: settingsHotkeyPage
+                anchors.fill: parent
+                controller: settingsBackend
+                updateBackend: settingsHotkeyRoot.updater
+            }
+        }
     }
 
     Component {
@@ -706,6 +908,70 @@ Item {
             compare(backend.runCalls, 1)
         }
 
+        function test_runConfirmationInvalidatesChangedRevision() {
+            const ctrl = createTemporaryObject(confirmRunToolControllerComponent, harness)
+            const dialog = createTemporaryObject(runConfirmationComponent, harness, {
+                controller: ctrl, parentWindow: harness.Window.window
+            })
+            ctrl.selectTool("a")
+            let callbacks = 0
+            verify(dialog.openForRun({}, () => ++callbacks))
+            tryCompare(dialog, "opened", true)
+            // A refresh of the same definition must keep the confirmation.
+            ctrl.selectedTool = Object.assign({}, ctrl.selectedTool)
+            verify(dialog.opened && !dialog.closing)
+            ctrl._tools.a = Object.assign({}, ctrl.selectedTool, {revision: 2})
+            ctrl.selectTool("a")
+            tryCompare(dialog, "visible", false)
+            compare(callbacks, 0)
+            // Delayed Loader incubation must not substitute the new revision.
+            verify(!dialog.openForRun({}, null, "a", "Tool A", 1))
+            verify(!dialog.visible)
+            // A catalog edit can precede delivery of the invalidation signal.
+            verify(dialog.openForRun({}, () => ++callbacks))
+            tryCompare(dialog, "opened", true)
+            ctrl._tools.a = Object.assign({}, ctrl.selectedTool, {revision: 3})
+            click(byText(dialog.contentItem, "继续运行"))
+            tryCompare(dialog, "visible", false)
+            compare(callbacks, 0)
+            compare(ctrl.runToolCalls + ctrl.runSelectedCalls, 0)
+        }
+
+        function test_runConfirmationFreezesTargetTool() {
+            const ctrl = createTemporaryObject(confirmRunToolControllerComponent, harness)
+            verify(ctrl)
+            const dialog = createTemporaryObject(runConfirmationComponent, harness, {
+                controller: ctrl, parentWindow: harness.Window.window
+            })
+            verify(dialog)
+            ctrl.selectTool("a")
+            dialog.openForRun({ n: "1" }, null, "a", "Tool A")
+            tryCompare(dialog, "opened", true)
+            compare(dialog.targetToolId, "a")
+            compare(dialog.targetToolTitle, "Tool A")
+
+            // The selection moves while the confirmation is open: the frozen
+            // snapshot keeps the title stable and the run call addressed to
+            // the originally confirmed tool (Audit #2).
+            ctrl.selectTool("b")
+            compare(dialog.targetToolId, "a")
+            compare(dialog.targetToolTitle, "Tool A")
+            // The rendered heading must not follow the new selection either.
+            const heading = dialog.contentItem.children[0]
+            verify(heading && String(heading.title).indexOf("Tool A") >= 0)
+            compare(heading.title, "运行“Tool A”？")
+
+            click(byText(dialog.contentItem, "继续运行"))
+            tryCompare(dialog, "visible", false)
+            compare(ctrl.runToolCalls, 1)
+            compare(ctrl.lastRunToolId, "a")
+            compare(ctrl.lastRevision, 1)
+            compare(ctrl.lastRunValues.n, "1")
+            compare(ctrl.runSelectedCalls, 0)
+            compare(dialog.targetToolId, "")
+            compare(dialog.targetToolTitle, "")
+        }
+
         function test_primaryButtonPressPreservesHitArea() {
             const button = createTemporaryObject(primaryButtonComponent, harness)
             verify(button)
@@ -814,20 +1080,35 @@ Item {
             tryCompare(toast, "visible", false)
         }
 
-        function test_wrappedScriptFilterBackgroundSlidesAndResizes() {
+        function test_scriptListOmitsKindFilterChips() {
             const scriptList = createTemporaryObject(scriptFilterComponent, harness)
-            const first = findChild(scriptList, "scriptFilter_all")
-            const target = findChild(scriptList, "scriptFilter_powershell")
-            const marker = findChild(scriptList, "scriptFilterSelectionBackground")
-            verify(first && target && marker)
-            waitForRendering(scriptList)
-            tryVerify(() => target.y > first.y)
-            compare(marker.currentItem, first)
-            mouseClick(target)
-            compare(scriptList.kindFilter, "powershell")
-            verify(marker._visualRect.y < target.y)
-            verify(marker._visualRect.width < target.width)
-            tryVerify(() => marker._visualRect === marker.targetRect)
+            verify(scriptList)
+            // The kind filter strip is gone entirely: no chips and no sliding
+            // selection background may remain in the wrapped list.
+            const removed = ["scriptFilter_all", "scriptFilter_batch",
+                             "scriptFilter_powershell", "scriptFilter_python"]
+            removed.forEach(name => verify(findChild(scriptList, name) === null))
+            verify(findChild(scriptList, "scriptFilterSelectionBackground") === null)
+            compare(scriptList.visibleCount, 2)
+        }
+
+        function test_toolSortButtonIconTracksSortMode() {
+            const backend = createTemporaryObject(sortModeBackendComponent, harness)
+            const button = createTemporaryObject(toolSortButtonComponent, harness,
+                                                 { controller: backend })
+            verify(button)
+            // Menu-style buttons (CommandPaletteWindow, CustomScriptsPage) keep
+            // cycleOnClick off, yet the glyph must always mirror the sort mode.
+            compare(button.cycleOnClick, false)
+            compare(button.iconName, "schedule")
+            backend.setToolSortMode("name")
+            compare(button.iconName, "sort_by_alpha")
+            backend.setToolSortMode("usage")
+            compare(button.iconName, "trending_up")
+            backend.setToolSortMode("custom")
+            compare(button.iconName, "drag_indicator")
+            backend.setToolSortMode("added_time")
+            compare(button.iconName, "schedule")
         }
 
         function test_mainScriptListSelectionSlidesAndKeyboardSnaps() {
@@ -849,11 +1130,6 @@ Item {
 
             keyClick(Qt.Key_Up)
             compare(backend.selectedTool.id, "custom.modern")
-            compare(marker._visualRect, first.selectionRect)
-            page.kindFilter = "python"
-            tryCompare(marker, "visible", false)
-            page.kindFilter = "all"
-            tryCompare(marker, "visible", true)
             compare(marker._visualRect, first.selectionRect)
         }
 
@@ -2298,6 +2574,35 @@ Item {
             click(findChild(field.item, "parameterDefaultButton"))
             compare(Array.from(saved.signalArguments[1]), ["value", false])
         }
+        function test_parameterRadioGroupAlignsWrappedColumnsAndPadding() {
+            const labels = ["慢思考", "快思考", "收起", "展开", "隐藏"]
+            const group = createTemporaryObject(parameterRadioGroupComponent, harness, {
+                options: labels
+            })
+            verify(group)
+            tryVerify(() => group.implicitHeight > 0)
+            waitForRendering(group)
+            const flow = findChild(group, "parameterRadioChoices")
+            verify(flow)
+            const items = labels.map(label => findChild(group, "parameterRadioOption_" + label))
+            for (const item of items)
+                verify(item && item.width > 0 && item.height > 0 && item.visible)
+            // Wrapped into exactly two rows, preserving model order.
+            const row1 = items.filter(item => Math.abs(item.y - items[0].y) < 1)
+            const row2 = items.filter(item => item.y - items[0].y >= 1)
+            compare(row1.map(item => item.text), ["慢思考", "快思考", "收起"])
+            compare(row2.map(item => item.text), ["展开", "隐藏"])
+            // Wrapped rows share pixel-aligned columns.
+            tryCompare(items[3], "x", items[0].x)
+            tryCompare(items[4], "x", items[1].x)
+            // Container padding: >= 8px above row 1 and below row 2.
+            verify(items[0].y + flow.y >= 8)
+            const last = items[4]
+            verify(group.height - (flow.y + last.y + last.height) >= 8)
+            // Refined 16x16 radio indicator.
+            compare(items[0].indicator.width, 16)
+            compare(items[0].indicator.height, 16)
+        }
         function test_modernDefaultDrawer() {
             const originalMotionPreferences = Theme.motionPreferences
             try {
@@ -2350,7 +2655,6 @@ Item {
                 const second = list.collectionView.itemAtIndex(1)
                 mouseClick(second, second.width / 2, second.height / 2)
                 compare(drawerBackend.launchedToolId, "custom.second")
-                verify(drawerBackend.launchSource.width > 0)
                 compare(drawerTools.selectedToolId, "custom.second")
                 compare(marker.border.width, 0)
                 verify(marker._visualRect.y < second.selectionRect.y)
@@ -2381,33 +2685,23 @@ Item {
             verify(card)
             verify(card.nativeCardFrame)
             const loader = findChild(card, "recentToolFormLoader")
-            loader.setSource(Qt.resolvedUrl("../qml/components/RecentToolContent.qml"), {dialog: card})
-            compare(loader.status, Loader.Ready)
-            const motion = findChild(card, "mechanicalCardMotion")
-            const movingCard = findChild(motion, "movingScriptCard")
-            motion.play()
+            loader.active = true
+            tryCompare(loader, "status", Loader.Ready)
             card.visible = true
-            compare(motion.fadeOpacity, 1)
-            compare(movingCard.transform[1].xScale, 1)
-            compare(movingCard.transform[1].yScale, 1)
-            compare(movingCard.transform[4].y, 0)
-            motion.startPreparedEntry()
-            verify(!findChild(motion, "cardFadeInAnimation").running)
-            compare(motion.fadeOpacity, 1)
-            verify(!card.entryAnimationRunning)
             const surface = findChild(loader.item, "recentToolCardSurface")
             compare(surface.border.width, 0)
             compare(surface.radius, 0)
-            compare(findChild(motion, "standardCardFocusOutline").radius, 8)
             const header = findChild(loader.item, "recentToolTitleBar")
             compare(header.y, 0)
-            compare(header.height, 46)
+            compare(header.height, 50)
             const title = findChild(header, "recentToolTitle")
             fuzzyCompare(title.mapToItem(header, 0, title.height / 2).y, header.height / 2, 1)
-            card.closeCardAnimated()
+            verify(!findChild(loader.item, "recentToolCardSurface").border.width)
+            // No description: the strip stays collapsed under the title bar.
+            verify(!findChild(loader.item, "recentToolDescriptionStrip").visible)
+            card.dismissCard()
+            tryCompare(card, "closing", true)
             verify(!card.visible)
-            verify(!findChild(motion, "cardFadeOutAnimation").running)
-            compare(motion.fadeOpacity, 1)
         }
 
         function verifyConsoleCorners(consolePanel, collapsed) {
@@ -2420,11 +2714,6 @@ Item {
         }
 
         function test_modernDefaultCard() {
-            compare(LauncherStyle.style, "default")
-            compare(LauncherStyle.floatingTipWidth, 40)
-            compare(LauncherStyle.floatingTipHeight, 56)
-            compare(LauncherStyle.floatingPanelWidth, 304)
-            compare(LauncherStyle.floatingPanelHeight, 440)
             backend.selectedTool = {id: "custom.modern", title: "Modern fixture",
                 section: "custom", workspace: "command", executor: {kind: "powershell"},
                 description: "Compact card", parameters: []}
@@ -2432,39 +2721,48 @@ Item {
                 toolController: backend, deviceController: backend, toolId: "custom.modern"
             })
             verify(card)
-            compare(card.cardUiScale, 1)
-            compare(card.width, 336)
-            compare(card.height, Math.min(448, Screen.height - 80))
-            const loader = findChild(card, "recentToolFormLoader")
-            loader.setSource(Qt.resolvedUrl("../qml/components/RecentToolContent.qml"), {dialog: card})
+            compare(card.width, 368)
+            compare(card.height, Math.min(476, Screen.height - 80))
             verify(!card.nativeCardFrame)
-            const motion = findChild(card, "mechanicalCardMotion")
-            motion.play()
-            compare(motion.fadeOpacity, 0)
+            const loader = findChild(card, "recentToolFormLoader")
+            loader.active = true
             card.visible = true
             tryCompare(loader, "status", Loader.Ready)
-            tryCompare(motion, "fadeOpacity", 1)
             const content = loader.item
             const surface = findChild(content, "recentToolCardSurface")
             compare(surface.border.width, 1)
             compare(surface.radius, Theme.radiusMedium)
             const header = findChild(content, "recentToolTitleBar")
-            compare(header.height, 46)
-            compare(findChild(header, "recentToolAppIcon").width, 28)
+            compare(header.height, 50)
+            compare(findChild(header, "recentToolAppIcon").width, 32)
             compare(findChild(header, "recentToolPinButton").height, 28)
             compare(findChild(header, "recentToolCloseButton").height, 28)
+            // Plan B: the title bar is a clean single row — no executor badge
+            // pill and no inline description below the title.
+            const title = findChild(header, "recentToolTitle")
+            compare(title.text, "Modern fixture")
+            compare(title.font.pixelSize, 15)
+            verify(!findChild(header, "recentToolExecutorBadge"))
+            // The description moved into its own strip under the title bar.
+            const strip = findChild(content, "recentToolDescriptionStrip")
+            verify(strip.visible)
+            const description = findChild(content, "recentToolDescription")
+            verify(description.visible)
+            compare(description.text, "Compact card")
+            compare(description.maximumLineCount, 2)
+            tryCompare(strip, "height", description.implicitHeight + Theme.space16)
             const actions = findChild(content, "recentToolActionRow")
             verify(!actions.visible)
             const footer = findChild(content, "standardCardFooter")
             const run = findChild(content, "recentToolRunButton")
             verify(footer.visible && run.visible)
-            compare(footer.height, 42)
+            compare(footer.height, 44)
             compare(run.height, 30)
             backend.selectedTool = Object.assign({}, backend.selectedTool, {uses_android_device: true})
             tryVerify(() => actions.visible)
             const selector = findChild(content, "recentToolDeviceSelector")
             compare(selector.controlHeight, 32)
-            tryCompare(actions, "height", 32 + Theme.space8)
+            tryCompare(actions, "height", 32 + Theme.space12)
             backend.selectedTool = Object.assign({}, backend.selectedTool, {
                 uses_android_device: false, requires_android_device: true
             })
@@ -2473,9 +2771,11 @@ Item {
             tryVerify(() => !actions.visible)
             const panel = findChild(content, "customToolDetailPanel")
             const consolePanel = findChild(panel, "customConsolePanel")
-            tryCompare(panel, "height", surface.height - 2 * surface.border.width - header.height - footer.height)
+            // The fractional description-strip height gets rounded per layout row.
+            tryVerify(() => Math.abs(panel.height - (surface.height - 2 * surface.border.width
+                - header.height - strip.height - footer.height)) <= 1.5)
             verify(panel.cardMode && panel.splitConsole)
-            compare(panel.panelPadding, Theme.space8)
+            compare(panel.panelPadding, 14)
             compare(panel.separatorHeight, Theme.space8)
             compare(findChild(panel, "customParameterEmptyState").height, 36)
             verify(panel.consoleExpanded)
@@ -2505,8 +2805,7 @@ Item {
             const maximizeAnimation = findChild(panel, "customConsoleMaximizeAnimation")
             compare(revealAnimation.easing.type, Easing.BezierSpline)
             compare(maximizeAnimation.easing.type, Easing.BezierSpline)
-            // Changing mode must not leak the standard card's easing into
-            // the old split or mechanical console.
+            // Changing mode must not leak the standard card's easing into the split console.
             panel.cardMode = false
             compare(revealAnimation.easing.type, Easing.InOutCubic)
             compare(maximizeAnimation.easing.type, Easing.InOutCubic)
@@ -2517,7 +2816,9 @@ Item {
             })
             verify(!panel.consoleExpanded)
             panel.consoleExpanded = true
-            tryCompare(panel, "consoleReveal", 1)
+            // tryCompare on a real value can succeed one frame before the
+            // easing curve reaches its exact endpoint. Height uses both tracks.
+            tryVerify(() => panel.consoleReveal === 1 && panel.consoleMaximizeProgress === 0)
             compare(panel.consoleHeightRatioCard, 0.54)
             compare(consolePanel.height, Math.max(consolePanel.minimumSplitHeight,
                 Math.min(consolePanel.maximumSplitHeight, panel.height * 0.54)))
@@ -2528,21 +2829,15 @@ Item {
             findChild(panel, "customParameterInput_name").item.text = "fixture"
             run.clicked()
             compare(backend.runCalls, 1)
-            compare(findChild(motion, "cardFadeInAnimation").duration, Theme.reducedMotion ? 0 : Theme.motionStandard)
-            compare(findChild(motion, "cardFadeOutAnimation").duration, Theme.reducedMotion ? 0 : Theme.motionFast)
             const originalMotionPreferences = Theme.motionPreferences
             try {
                 Theme.motionPreferences = testMotionPreferences
                 testMotionPreferences.reducedMotion = true
                 verify(Theme.reducedMotion)
-                compare(findChild(motion, "cardFadeInAnimation").duration, 0)
-                compare(findChild(motion, "cardFadeOutAnimation").duration, 0)
                 compare(findChild(panel, "customConsoleRevealAnimation").duration, 0)
                 compare(findChild(panel, "customConsoleMaximizeAnimation").duration, 0)
                 panel.consoleExpanded = false
                 compare(panel.consoleReveal, 0)
-                motion.pulseFocus()
-                compare(motion.focusPulseStrength, 0)
                 backend.running = true
                 verify(findChild(content, "recentToolRunningDot").visible)
                 verify(panel.consoleExpanded)
@@ -2552,11 +2847,85 @@ Item {
                 })
                 verify(panel.consoleExpanded)
                 compare(consolePanel.height, consolePanel.maximumSplitHeight)
+                // An empty description collapses the strip back under the title bar.
+                backend.selectedTool = Object.assign({}, backend.selectedTool, {description: ""})
+                tryVerify(() => !strip.visible)
+                verify(description.text.length === 0)
             } finally {
                 backend.running = false
                 testMotionPreferences.reducedMotion = false
                 Theme.motionPreferences = originalMotionPreferences
                 card.visible = false
+            }
+        }
+
+        function test_recentToolEscDismissesCard() {
+            backend.selectedTool = {id: "custom.modern", title: "Esc fixture",
+                section: "custom", workspace: "command", executor: {kind: "powershell"},
+                description: "Esc dismisses this card", uses_android_device: true,
+                parameters: []}
+            const card = createTemporaryObject(modernCardComponent, harness, {
+                toolController: backend, deviceController: backend, toolId: "custom.modern"
+            })
+            verify(card)
+            const loader = findChild(card, "recentToolFormLoader")
+            loader.active = true
+            card.visible = true
+            tryCompare(loader, "status", Loader.Ready)
+            const content = loader.item
+            const dismissed = createTemporaryObject(signalSpyComponent, harness,
+                {target: card, signalName: "dismissed"})
+            card.requestActivate()
+            tryCompare(card, "active", true, 5000)
+            // An open device popup swallows the first Esc press.
+            const selector = findChild(content, "recentToolDeviceSelector")
+            selector.openDeviceMenu()
+            tryCompare(selector, "popupVisible", true)
+            verify(content.hasOpenPopup)
+            keyClick(Qt.Key_Escape)
+            tryCompare(selector, "popupVisible", false)
+            verify(!content.hasOpenPopup)
+            verify(card.visible)
+            compare(dismissed.count, 0)
+            // With no popup left, Esc dismisses the card and emits dismissed.
+            keyClick(Qt.Key_Escape)
+            tryCompare(card, "closing", true)
+            verify(!card.visible)
+            compare(dismissed.count, 1)
+            compare(dismissed.signalArguments[0][0], "custom.modern")
+        }
+
+        function test_floatingPanelModeLauncher() {
+            drawerBackend.style = "panel"
+            drawerBackend.expanded = false
+            drawerBackend.openCardIds = []
+            drawerBackend.runningScriptCount = 0
+            drawerBackend.openPaletteCalls = 0
+            try {
+                const drawer = createTemporaryObject(modernDrawerComponent, harness)
+                verify(drawer)
+                const window = findChild(drawer, "floatingScriptPanelWindow")
+                verify(window)
+                const tip = findChild(drawer, "floatingDrawerTip")
+                compare(tip.width, 40)
+                compare(tip.height, 56)
+                compare(drawerBackend.attachedDimensions, [40, 56, 304, 440])
+                // The panel notch never reveals the drawer surface.
+                tryCompare(window, "revealProgress", 0)
+                verify(!findChild(drawer, "floatingPanelSurface").visible)
+                const dot = findChild(drawer, "floatingTipActiveDot")
+                verify(!dot.visible)
+                drawerBackend.runningScriptCount = 2
+                tryVerify(() => dot.visible)
+                // A click (without dragging) toggles the command palette.
+                const grip = findChild(drawer, "floatingDragGrip")
+                mouseClick(grip, grip.width / 2, grip.height / 2)
+                compare(drawerBackend.openPaletteCalls, 1)
+                compare(drawerBackend.expanded, false)
+            } finally {
+                drawerBackend.style = "card"
+                drawerBackend.runningScriptCount = 0
+                drawerBackend.expanded = true
             }
         }
 
@@ -2809,7 +3178,12 @@ Item {
             settingsBackend.themeStyle = "material3"
             settingsBackend.themeMode = "system"
             settingsBackend.floatingLauncherEnabled = true
-            settingsBackend.floatingLauncherStyle = "default"
+            settingsBackend.floatingLauncherStyle = "card"
+            settingsBackend.globalHotkeyEnabled = true
+            settingsBackend.globalHotkey = "Ctrl+Alt+K"
+            settingsBackend.globalHotkeyConflict = false
+            settingsBackend.globalHotkeyStatus = "已生效"
+            settingsBackend.configurationStatus = ""
             const page = createTemporaryObject(settingsComponent, harness, {
                 controller: settingsBackend, updateBackend: updateBackend
             })
@@ -2818,9 +3192,111 @@ Item {
             clickSlidingSettingsChoice(findChild(page, "themeModeRow"),
                 findChild(page, "themeChoice_system"), findChild(page, "themeChoice_dark"))
             compare(settingsBackend.themeMode, "dark")
-            clickSlidingSettingsChoice(findChild(page, "launcherStyleRow"),
-                findChild(page, "launcherStyleChoice_default"), findChild(page, "launcherStyleChoice_zio"))
-            compare(settingsBackend.floatingLauncherStyle, "zio")
+            // Three floating launcher modes: off / card / panel.
+            const styleRow = findChild(page, "launcherStyleRow")
+            verify(findChild(styleRow, "launcherStyleChoice_off"))
+            verify(findChild(styleRow, "launcherStyleChoice_card"))
+            verify(findChild(styleRow, "launcherStyleChoice_panel"))
+            verify(!findChild(styleRow, "launcherStyleChoice_default"))
+            verify(!findChild(styleRow, "launcherStyleChoice_decade"))
+            verify(!findChild(styleRow, "launcherStyleChoice_zio"))
+            clickSlidingSettingsChoice(styleRow,
+                findChild(styleRow, "launcherStyleChoice_card"), findChild(styleRow, "launcherStyleChoice_panel"))
+            compare(settingsBackend.floatingLauncherStyle, "panel")
+            clickSlidingSettingsChoice(styleRow,
+                findChild(styleRow, "launcherStyleChoice_panel"), findChild(styleRow, "launcherStyleChoice_off"))
+            verify(!settingsBackend.floatingLauncherEnabled)
+            clickSlidingSettingsChoice(styleRow,
+                findChild(styleRow, "launcherStyleChoice_off"), findChild(styleRow, "launcherStyleChoice_card"))
+            verify(settingsBackend.floatingLauncherEnabled)
+            compare(settingsBackend.floatingLauncherStyle, "card")
+        }
+
+        function test_globalHotkeySettings() {
+            settingsBackend.globalHotkeyEnabled = true
+            settingsBackend.globalHotkey = "Ctrl+Alt+K"
+            settingsBackend.globalHotkeyConflict = false
+            settingsBackend.globalHotkeyRegistered = true
+            settingsBackend.globalHotkeyStatus = "已生效"
+            settingsBackend.configurationStatus = ""
+            const page = createTemporaryObject(settingsComponent, harness, {
+                controller: settingsBackend, updateBackend: updateBackend
+            })
+            verify(page)
+            waitForRendering(page)
+
+            // The toggle drives the hotkey row visibility.
+            const toggle = findChild(page, "globalHotkeyToggle")
+            verify(toggle)
+            verify(toggle.checked)
+            const row = findChild(page, "globalHotkeyRow")
+            verify(row && row.visible)
+            const recorder = findChild(page, "globalHotkeyRecorder")
+            const reset = findChild(page, "globalHotkeyResetButton")
+            const badge = findChild(page, "globalHotkeyStatusBadge")
+            verify(recorder && reset && badge)
+            compare(recorder.statusText, "Ctrl+Alt+K")
+            verify(!recorder.recording)
+            verify(badge.visible)
+            compare(findChild(badge, "globalHotkeyStatusText").color, Theme.success)
+            verify(!reset.enabled)
+
+            // Recording captures a chord; conflicts keep focus and show the error.
+            recorder.startRecording()
+            verify(recorder.recording)
+            compare(recorder.statusText, "请按下组合键（Esc 取消）...")
+            keyClick(Qt.Key_J, Qt.ControlModifier | Qt.AltModifier)
+            verify(!recorder.recording)
+            compare(settingsBackend.globalHotkey, "Ctrl+Alt+J")
+            verify(reset.enabled)
+
+            recorder.startRecording()
+            keyClick(Qt.Key_P, Qt.ControlModifier | Qt.AltModifier)
+            verify(recorder.recording)
+            verify(recorder.showError)
+            compare(settingsBackend.configurationStatus, "注册全局快捷键失败：快捷键已被其他应用占用")
+            compare(findChild(badge, "globalHotkeyStatusText").color, Theme.errorColor)
+            compare(settingsBackend.globalHotkeyStatus, "快捷键已被其他应用占用")
+
+            // Escape cancels recording without touching the stored chord.
+            recorder.startRecording()
+            keyClick(Qt.Key_Escape)
+            verify(!recorder.recording)
+            verify(!recorder.showError)
+            compare(settingsBackend.globalHotkey, "Ctrl+Alt+J")
+
+            click(reset)
+            compare(settingsBackend.globalHotkey, "Ctrl+Alt+K")
+            verify(!reset.enabled)
+
+            // Disabling the hotkey hides the recorder row.
+            const switchControl = findChild(page, "globalHotkeyToggleControl")
+            verify(switchControl)
+            verify(switchControl.visible)
+            mouseClick(switchControl, switchControl.width / 2, switchControl.height / 2)
+            tryVerify(() => !settingsBackend.globalHotkeyEnabled)
+            verify(!switchControl.checked)
+            tryVerify(() => !row.visible)
+            // An occupied chord leaves the switch off but the recorder usable.
+            settingsBackend.rejectHotkeyToggle = true
+            try {
+                mouseClick(switchControl)
+                tryVerify(() => !switchControl.checked && row.visible)
+                verify(!settingsBackend.globalHotkeyEnabled)
+                verify(toggle.description.indexOf("占用") >= 0)
+                recorder.startRecording()
+                keyClick(Qt.Key_J, Qt.ControlModifier | Qt.AltModifier)
+                tryVerify(() => settingsBackend.globalHotkeyEnabled && switchControl.checked)
+                compare(settingsBackend.globalHotkey, "Ctrl+Alt+J")
+                compare(toggle.description, "")
+                // Failure while disabling must also restore the original value.
+                mouseClick(switchControl)
+                verify(switchControl.checked && settingsBackend.globalHotkeyEnabled)
+            } finally {
+                settingsBackend.rejectHotkeyToggle = false
+            }
+            mouseClick(switchControl)
+            tryVerify(() => !switchControl.checked && !row.visible)
         }
 
         function test_updateFrequencyChoiceStyle() {
@@ -4014,30 +4490,54 @@ Item {
             compare(fixture.mockSettings.workspacePortraitRatio, 0.0)
         }
         Component {
-            id: commandPaletteFixtureComponent
+            id: commandPaletteWindowFixtureComponent
             Item {
                 id: paletteHost
                 width: 960
                 height: 700
-                property alias dialog: paletteDialog
+                property alias palette: paletteWindow
                 property alias mockCtrl: paletteCtrl
-                property var paramValues: ({ n: "42" })
                 property int importCalls: 0
                 property int createCalls: 0
                 property int editCalls: 0
-                property int shareCalls: 0
                 property int deleteCalls: 0
-                property string lastExecutedCmd: ""
+                property string lastEditToolId: ""
+                property string lastDeleteToolId: ""
+                property int sendToTerminalCalls: 0
+                property var lastSentTool: null
+                property var lastSentValues: null
+                property string lastSentCommand: ""
 
                 QtObject {
                     id: paletteCtrl
                     property var toolsModel: drawerTools
-                    property string section: "custom"
+                    property bool visible: false
+                    property bool backgroundMode: false
+                    property bool pinned: false
+                    property bool suspendAutoDismiss: false
+                    property bool mainDialogOpen: false
+                    property int canceledReplacements: 0
+                    property int confirmedReplacements: 0
                     property string customScriptSearchQuery: ""
+                    property string consoleText: ""
+                    property string statusText: "就绪"
+                    property bool running: false
                     property string toolSortMode: "added_time"
                     property string toolSortModeLabel: "按添加时间"
                     property var openCardIds: []
-                    property bool running: false
+                    property bool pythonDoctorChecking: false
+                    property bool pythonRuntimeBusy: false
+                    property int attachCalls: 0
+                    property int closeCalls: 0
+                    property int pinCalls: 0
+                    property int openMainCalls: 0
+                    property int syncSelectionCalls: 0
+                    property int runCalls: 0
+                    property int stopCalls: 0
+                    property int exportCalls: 0
+                    property var lastRunValues: null
+                    property string copiedText: ""
+                    signal executionCapacityRequested(string victimTitle, string requestedTitle)
                     readonly property var _toolsMap: ({
                         "custom.modern": {
                             id: "custom.modern",
@@ -4057,265 +4557,554 @@ Item {
                         }
                     })
                     property var selectedTool: _toolsMap[drawerTools.selectedToolId] || ({})
-                    function navigate(s) { section = s }
+                    signal opened()
+                    signal toolParameterValuesChanged(string toolId)
+                    signal stateChanged()
+                    signal toastRequested(string message, bool error)
+                    function attachWindow(window) { ++attachCalls }
                     function isCustomScript(id) { return !!_toolsMap[id] }
-                    function runningFor(id) { return false }
+                    function runningFor(id) { return running && id === "custom.modern" }
                     function setToolSearchQuery(q) { customScriptSearchQuery = q }
                     function selectTool(id) {
                         drawerTools.select(id)
                         selectedTool = _toolsMap[id] || ({})
                     }
+                    function selectedParameterValues() { return ({ n: "42" }) }
                     function renderToolCommand(id, values) {
                         return id === "custom.modern" ? ("echo " + (values.n || "")) : "print(1)"
                     }
                     function updateParameterValue() {}
+                    function resetParameterValue() { return true }
                     function resetParameterValues() { return true }
+                    function moveTool() { return true }
+                    function moveToolRelative() { return true }
+                    function setToolSortMode() { return true }
+                    function checkSelectedPythonDependencies() { return true }
+                    function exportSelectedScriptToClipboard() { ++exportCalls; return true }
+                    function copyTextToClipboard(text) { copiedText = text; return true }
+                    function clearConsole() { consoleText = "" }
+                    function localPathFromUrl(url) { return url }
+                    function chooseParameterFile(path) { return "" }
+                    function chooseParameterDirectory(path) { return "" }
+                    function setParameterDefault() { return true }
+                    function saveParameterDefaults() { return true }
+                    function runSelected(values) { ++runCalls; lastRunValues = values; return true }
+                    function stopExecution() { ++stopCalls }
+                    function closePalette(restoreFocus) { ++closeCalls; visible = false; stateChanged() }
+                    function prepareManagement() {
+                        if (mainDialogOpen || backgroundMode || !visible)
+                            return false
+                        closePalette(false)
+                        return true
+                    }
+                    function cancelExecutionReplacement() { ++canceledReplacements }
+                    function confirmExecutionReplacement() { ++confirmedReplacements }
+                    function togglePinned() { ++pinCalls; pinned = !pinned }
+                    function openMainWindow() { ++openMainCalls; closePalette(false) }
+                    function syncSelectionToMainApp() { ++syncSelectionCalls }
                 }
 
-                CommandPaletteOverlay {
-                    id: paletteDialog
+                CommandPaletteWindow {
+                    id: paletteWindow
                     controller: paletteCtrl
-                    parameterValues: paletteHost.paramValues
                     onImportRequested: paletteHost.importCalls++
                     onCreateRequested: paletteHost.createCalls++
-                    onEditRequested: paletteHost.editCalls++
-                    onShareRequested: paletteHost.shareCalls++
-                    onDeleteRequested: paletteHost.deleteCalls++
-                    onExecuteRequested: function(tool, values, renderedCommand) {
-                        paletteHost.lastExecutedCmd = renderedCommand
+                    onEditRequested: function(toolId) {
+                        ++paletteHost.editCalls
+                        paletteHost.lastEditToolId = toolId
+                    }
+                    onDeleteRequested: function(toolId) {
+                        ++paletteHost.deleteCalls
+                        paletteHost.lastDeleteToolId = toolId
+                    }
+                    onSendToTerminalRequested: function(tool, values, renderedCommand) {
+                        ++paletteHost.sendToTerminalCalls
+                        paletteHost.lastSentTool = tool
+                        paletteHost.lastSentValues = values
+                        paletteHost.lastSentCommand = renderedCommand
                     }
                 }
             }
         }
-        function openCommandPalette() {
-            failOnWarning(/.*/)
-            const hostWindow = harness.Window.window
-            hostWindow.requestActivate()
-            tryCompare(hostWindow, "active", true)
-            const fixture = createTemporaryObject(commandPaletteFixtureComponent, harness)
+        function openCommandPaletteWindow() {
+            const fixture = createTemporaryObject(commandPaletteWindowFixtureComponent, harness)
             verify(fixture)
-            fixture.forceActiveFocus()
-            const dialog = fixture.dialog
-            dialog.openPalette(false)
-            const search = findChild(dialog.contentItem, "scriptListSearch")
-            verify(search.activeFocus)
-            tryCompare(dialog, "opened", true)
-            verify(search.activeFocus)
+            fixture.mockCtrl.visible = true
+            fixture.palette.show()
+            fixture.palette.requestActivate()
+            fixture.mockCtrl.opened()
+            const search = findChild(fixture.palette.contentItem, "scriptListSearch")
+            tryVerify(() => search.activeFocus, 2000)
             return fixture
         }
 
+        function test_commandPaletteHeaderModes() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+
+            // Foreground mode: full management toolbar, no "open main window".
+            compare(ctrl.backgroundMode, false)
+            const importButton = findChild(palette.contentItem, "paletteImportScriptButton")
+            const createButton = findChild(palette.contentItem, "paletteCreateScriptButton")
+            const shareButton = findChild(palette.contentItem, "paletteShareScriptButton")
+            const editButton = findChild(palette.contentItem, "paletteEditScriptButton")
+            const deleteButton = findChild(palette.contentItem, "paletteDeleteScriptButton")
+            const mainButton = findChild(palette.contentItem, "paletteOpenMainWindowButton")
+            const pinButton = findChild(palette.contentItem, "palettePinButton")
+            const closeButton = findChild(palette.contentItem, "closeCommandPaletteButton")
+            const runButton = findChild(palette.contentItem, "paletteRunScriptButton")
+            verify(importButton && importButton.visible)
+            verify(createButton && createButton.visible)
+            verify(shareButton && shareButton.visible)
+            verify(editButton && editButton.visible)
+            verify(deleteButton && deleteButton.visible)
+            verify(mainButton && !mainButton.visible)
+            verify(pinButton && pinButton.visible)
+            verify(closeButton && closeButton.visible)
+            verify(runButton && runButton.visible)
+
+            // Audit #1: Share acts on the palette's own selection directly —
+            // no sync into the main app, no signal round-trip, no closing.
+            click(shareButton)
+            compare(ctrl.exportCalls, 1)
+            compare(fixture.editCalls + fixture.deleteCalls, 0)
+            compare(ctrl.syncSelectionCalls, 0)
+            compare(ctrl.closeCalls, 0)
+
+            // Audit #1 & #4: Edit/Delete carry the selected toolId, hide this
+            // always-on-top palette before the main-window dialog opens, and
+            // never sync the palette selection into the main app.
+            click(editButton)
+            compare(fixture.editCalls, 1)
+            compare(fixture.lastEditToolId, "custom.modern")
+            compare(ctrl.closeCalls, 1)
+            compare(ctrl.syncSelectionCalls, 0)
+            ctrl.visible = true
+            click(deleteButton)
+            compare(fixture.deleteCalls, 1)
+            compare(fixture.lastDeleteToolId, "custom.modern")
+            compare(ctrl.closeCalls, 2)
+            compare(ctrl.syncSelectionCalls, 0)
+
+            // Audit #4: Import/Create also hide the palette first.
+            ctrl.visible = true
+            click(importButton)
+            ctrl.visible = true
+            click(createButton)
+            compare(fixture.importCalls, 1)
+            compare(fixture.createCalls, 1)
+            compare(ctrl.closeCalls, 4)
+
+            // Background mode: only "open main window", pin and close remain.
+            ctrl.backgroundMode = true
+            verify(!importButton.visible)
+            verify(!createButton.visible)
+            verify(!shareButton.visible)
+            verify(!editButton.visible)
+            verify(!deleteButton.visible)
+            verify(mainButton.visible)
+            verify(pinButton.visible)
+            verify(closeButton.visible)
+
+            click(mainButton)
+            compare(ctrl.openMainCalls, 1)
+            compare(ctrl.closeCalls, 5)
+
+            // Pin and close always work in both modes.
+            click(pinButton)
+            compare(ctrl.pinCalls, 1)
+            const closeFooter = findChild(palette.contentItem, "paletteCloseButton")
+            verify(closeFooter && closeFooter.visible)
+            click(closeButton)
+            compare(ctrl.closeCalls, 6)
+        }
+
         function test_commandPaletteTerminalEligibility() {
-            const dialog = openCommandPalette().dialog
-            const run = findChild(dialog.contentItem, "paletteRunScriptButton")
-            verify(dialog.canRunSelectedInTerminal)
-            compare(run.text, "在终端运行")
-            dialog.terminalPluginInstalled = false
-            compare(dialog.canRunSelectedInTerminal, false)
-            compare(run.text, "运行")
-            dialog.terminalPluginInstalled = true
-            dialog.selectScript("custom.second")
-            compare(dialog.selectedTool.executor.kind, "python")
-            compare(dialog.canRunSelectedInTerminal, false)
-            compare(run.text, "运行")
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            const send = findChild(palette.contentItem, "paletteSendToTerminalButton")
+            verify(palette.hasSelectedTool)
+            compare(palette.selectedTool.executor.kind, "powershell")
+            verify(palette.canRunSelectedInTerminal)
+            // Unified eligibility: the send button is visible in BOTH foreground
+            // and background modes whenever the terminal plugin is installed and
+            // the selection is a single-line shell command.
+            tryVerify(() => send.visible)
+            verify(send.enabled)
+
+            ctrl.backgroundMode = true
+            tryVerify(() => send.visible)
+            ctrl.backgroundMode = false
+            tryVerify(() => send.visible)
+
+            // Hidden when the terminal plugin is missing...
+            palette.terminalPluginInstalled = false
+            compare(palette.canRunSelectedInTerminal, false)
+            tryVerify(() => !send.visible)
+            // ...or the selection is a python script...
+            palette.terminalPluginInstalled = true
+            ctrl.selectTool("custom.second")
+            compare(palette.selectedTool.executor.kind, "python")
+            compare(palette.canRunSelectedInTerminal, false)
+            tryVerify(() => !send.visible)
+            // ...or a multi-line command.
+            ctrl.selectTool("custom.modern")
+            ctrl.selectedTool = Object.assign({}, ctrl.selectedTool, {
+                executor: { kind: "powershell", command: "echo a\necho b" }
+            })
+            compare(palette.canRunSelectedInTerminal, false)
+            tryVerify(() => !send.visible)
+            ctrl.selectTool("custom.modern")
+            tryVerify(() => send.visible)
 
             for (const kind of ["powershell", "process", "batch", "bash", "internal", "url", "unknown"]) {
                 const tool = {executor: {kind}}
-                compare(dialog.canRunInTerminal(tool, "echo ok"), ["powershell", "process", "batch"].includes(kind))
+                compare(palette.canRunInTerminal(tool, "echo ok"), ["powershell", "process", "batch"].includes(kind))
                 for (const command of ["  ", "echo a\necho b", "echo a\r", "\necho b"])
-                    compare(dialog.canRunInTerminal(tool, command), false)
+                    compare(palette.canRunInTerminal(tool, command), false)
             }
+
+            // The palette footer owns the run action: the duplicate header run
+            // button stays hidden inside the palette window...
+            const panel = findChild(palette.contentItem, "paletteDetailPanel")
+            verify(panel)
+            compare(panel.showHeaderRunButton, false)
+            const headerRun = findChild(panel, "customHeaderRunButton")
+            verify(headerRun)
+            tryVerify(() => !headerRun.visible)
+            // ...while CustomScriptsPage keeps it visible.
+            backend.selectTool("custom.modern")
+            const page = createTemporaryObject(customScriptsPageComponent, harness)
+            const pageHeaderRun = findChild(page, "customHeaderRunButton")
+            verify(pageHeaderRun)
+            tryVerify(() => pageHeaderRun.visible)
+
+            // The pin button keeps a compact two-character label.
+            const pinButton = findChild(palette.contentItem, "palettePinButton")
+            verify(pinButton)
+            compare(pinButton.text, "置顶")
+            ctrl.togglePinned()
+            compare(pinButton.text, "置顶")
         }
 
-        function test_commandPaletteAdbTargeting() {
-            const dialog = openCommandPalette().dialog
-            compare(dialog.withAndroidSerial("ADB.exe shell id", "emulator-5554"), 'adb -s "emulator-5554" shell id')
-            compare(dialog.withAndroidSerial("adb shell id", 'a"$b`c'), 'adb -s "a`"`$b``c" shell id')
-            for (const cmd of ["adb shell id | findstr uid", "adb devices; adb shell id", "adb devices && adb shell id",
-                               "adb -s other shell id", "adb -d shell id", "adb -e shell id", "run.ps1"]) {
-                const wrapped = dialog.withAndroidSerial(cmd, "device'1")
-                verify(wrapped.startsWith("& { $__fc_s=$env:ANDROID_SERIAL; $env:ANDROID_SERIAL='device''1'; try { " + cmd))
-                verify(wrapped.includes("finally { if ($null -eq $__fc_s) { Remove-Item Env:ANDROID_SERIAL"))
-                verify(wrapped.includes("else { $env:ANDROID_SERIAL=$__fc_s }"))
-            }
-        }
-
-        function test_commandPaletteRequiresDeviceBeforeConfirmation() {
-            const fixture = openCommandPalette()
-            const dialog = fixture.dialog
-            dialog.androidBackend = backend
-            dialog.controller.selectedTool = Object.assign({}, dialog.selectedTool, {
-                uses_android_device: true, requires_android_device: true, presentation: {confirm_before_run: true}
+        function test_commandPaletteSendToTerminalRequiresDeviceAndConfirms() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            palette.androidBackend = backend
+            ctrl.selectedTool = Object.assign({}, ctrl.selectedTool, {
+                uses_android_device: true, requires_android_device: true,
+                presentation: {confirm_before_run: true}
             })
-            const toast = createTemporaryObject(signalSpyComponent, harness, {target: dialog, signalName: "toastRequested"})
-            const confirm = createTemporaryObject(signalSpyComponent, harness, {target: dialog, signalName: "confirmRunRequested"})
-            dialog.runSelectedScript()
-            compare(toast.count, 1)
-            compare(Array.from(toast.signalArguments[0]), ["请先连接并选择目标 Android 设备", true])
-            compare(confirm.count, 0)
-            verify(dialog.openState)
-            compare(fixture.lastExecutedCmd, "")
+            const send = findChild(palette.contentItem, "paletteSendToTerminalButton")
+            // Eligibility no longer depends on the main window's active page:
+            // the button shows in the plain foreground palette as well.
+            tryVerify(() => send.visible)
+
+            send.clicked()
+            compare(fixture.sendToTerminalCalls, 0)
+            compare(ctrl.runCalls, 0)
+            compare(send.text, "发送到终端")
+            backend.selectedSerial = ""
+            palette.sendSelectedToTerminal()
+            compare(fixture.sendToTerminalCalls, 0)
             backend.selectedSerial = "fixture-1"
-            dialog.runSelectedScript()
-            compare(confirm.count, 1)
-        }
-
-        function test_commandPaletteConfirmationPreservesInputs() {
-            const fixture = openCommandPalette()
-            const dialog = fixture.dialog
-            dialog.controller.selectedTool = Object.assign({}, dialog.selectedTool, {presentation: {confirm_before_run: true}})
-            const confirm = createTemporaryObject(signalSpyComponent, harness, {target: dialog, signalName: "confirmRunRequested"})
-            click(findChild(dialog.contentItem, "paletteRunScriptButton"))
-            compare(confirm.count, 1)
-            verify(dialog.openState)
-            compare(fixture.lastExecutedCmd, "")
-            fixture.paramValues.n = "changed"
-            const args = confirm.signalArguments[0]
-            compare(args[0].id, "custom.modern")
-            compare(args[1].n, "42")
-            compare(args[2], "echo 42")
-        }
-
-        function test_commandPaletteRestoresSearchAfterSecondaryDialog() {
-            const dialog = openCommandPalette().dialog
-            const search = findChild(dialog.contentItem, "scriptListSearch")
-            const field = findChild(dialog.contentItem, "customParameterInput_n").item
-            click(field)
-            verify(field.activeFocus && !search.activeFocus)
-            dialog.secondaryDialogOpen = true
-            dialog.secondaryDialogOpen = false
-            tryCompare(search, "activeFocus", true)
-        }
-
-        function test_commandPaletteEscape_data() {
-            return [
-                {tag: "search"}, {tag: "row"}, {tag: "detail"}, {tag: "header"},
-                {tag: "headerButton"}, {tag: "parameter"}, {tag: "secondaryDialog"}, {tag: "reorder"}
-            ]
-        }
-        function test_commandPaletteEscape(data) {
-            const dialog = openCommandPalette().dialog
-            const content = dialog.contentItem
-            if (data.tag === "row") {
-                const list = findChild(content, "paletteScriptList").collectionView
-                click(list.findRow("custom.second"))
-                compare(dialog.selectedToolId, "custom.second")
-                verify(list.activeFocus)
-            } else if (data.tag === "reorder") {
-                dialog.controller.toolSortMode = "custom"
-                const list = findChild(content, "paletteScriptList").collectionView
-                const grip = findChild(list, "scriptReorderGrip")
-                mousePress(grip, 12, 12)
-                mouseMove(grip, 12, 48)
-                verify(list.reordering)
-                keyClick(Qt.Key_Escape)
-                verify(!list.reordering && dialog.opened)
-                mouseRelease(grip, 12, 48)
-            } else if (data.tag === "detail") {
-                mouseClick(content, content.width - 12, content.height / 2)
-            } else if (data.tag === "header") {
-                mouseClick(content, 16, 24)
-            } else if (data.tag === "headerButton") {
-                click(findChild(content, "paletteShareScriptButton"))
-            } else if (data.tag === "parameter") {
-                const field = findChild(content, "customParameterInput_n").item
-                click(field)
-                verify(field.activeFocus)
-            } else if (data.tag === "secondaryDialog") {
-                dialog.secondaryDialogOpen = true
-                keyClick(Qt.Key_Escape)
-                verify(dialog.opened && !dialog.closing)
-                dialog.secondaryDialogOpen = false
-            }
-            verify(dialog.activeFocus)
-            keyClick(Qt.Key_Escape)
+            palette.sendSelectedToTerminal()
+            compare(fixture.sendToTerminalCalls, 0)
+            const dialog = findChild(palette, "paletteConfirmRunDialog")
+            tryVerify(() => dialog && dialog.visible)
+            click(byText(dialog.contentItem, "继续运行"))
             tryCompare(dialog, "visible", false)
+            compare(fixture.sendToTerminalCalls, 1)
+            compare(fixture.lastSentCommand, "echo 42")
+            compare(fixture.lastSentValues.n, "42")
         }
 
-        function test_commandPaletteNestedEscape_data() {
-            return [{tag: "sort"}, {tag: "choice"}, {tag: "device"}]
+        function test_commandPaletteRunDoesNotCloseWindow() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            const panel = findChild(palette.contentItem, "paletteDetailPanel")
+            verify(panel)
+            const consolePanel = findChild(panel, "customConsolePanel")
+            const consoleText = findChild(panel, "customConsoleText")
+            verify(consolePanel && consoleText)
+            const run = findChild(palette.contentItem, "paletteRunScriptButton")
+            verify(run && run.enabled)
+            compare(run.text, "运行")
+
+            // Console output renders and the split panel expands on run.
+            ctrl.consoleText = "第一步\n"
+            tryVerify(() => consoleText.text.indexOf("第一步") >= 0)
+            click(run)
+            compare(ctrl.runCalls, 1)
+            compare(ctrl.lastRunValues.n, "42")
+            tryCompare(panel, "consoleExpanded", true)
+            tryCompare(panel, "consoleReveal", 1)
+            verify(palette.visible)
+            compare(ctrl.closeCalls, 0)
+
+            // Live output keeps streaming without recreating the document.
+            ctrl.consoleText = "第一步\n第二步\n"
+            tryVerify(() => consoleText.text.indexOf("第二步") >= 0)
+            verify(palette.visible)
+            compare(ctrl.closeCalls, 0)
+
+            // Clear, copy and maximize operate on the palette console.
+            click(findChild(panel, "customConsoleClearButton"))
+            tryVerify(() => consoleText.text.length === 0)
+            ctrl.consoleText = "输出内容"
+            tryVerify(() => consoleText.text.length > 0)
+            click(findChild(panel, "customConsoleCopyButton"))
+            compare(ctrl.copiedText, "输出内容")
+            click(findChild(panel, "customConsoleMaximizeButton"))
+            tryCompare(panel, "consoleMaximizeProgress", 1)
+            compare(findChild(panel, "customParameterPanel").opacity, 0)
+            click(findChild(panel, "customConsoleMaximizeButton"))
+            tryCompare(panel, "consoleMaximizeProgress", 0)
+            verify(palette.visible)
+            compare(ctrl.closeCalls, 0)
+
+            // A running script turns the primary action into Stop.
+            ctrl.running = true
+            tryCompare(run, "text", "停止运行")
+            click(run)
+            compare(ctrl.stopCalls, 1)
+            compare(ctrl.runCalls, 1)
+            verify(palette.visible)
+            compare(ctrl.closeCalls, 0)
         }
-        function test_commandPaletteNestedEscape(data) {
-            const dialog = openCommandPalette().dialog
-            const content = dialog.contentItem
-            if (data.tag === "sort") {
-                const list = findChild(content, "paletteScriptList")
-                click(findChild(list, "scriptListSort"))
-                tryCompare(list, "menuOpen", true)
-                keyClick(Qt.Key_Escape)
-                tryCompare(list, "menuOpen", false)
-            } else {
-                dialog.androidBackend = backend
-                dialog.controller.selectedTool = Object.assign({}, dialog.selectedTool, {
-                    uses_android_device: true,
-                    parameters: [{id: "mode", label: "Mode", kind: "choice", options: ["a", "b"], default: "a"}]
-                })
-                waitForRendering(content)
-                let popup
-                if (data.tag === "choice") {
-                    const combo = findChild(content, "customParameterInput_mode").item
-                    click(combo)
-                    popup = combo.popup
-                } else {
-                    const selector = findChild(content, "toolDeviceSelector")
-                    click(selector)
-                    popup = findChild(selector, "toolDevicePopup")
-                }
-                tryCompare(popup, "opened", true)
-                keyClick(Qt.Key_Escape)
-                tryCompare(popup, "visible", false)
-            }
-            verify(dialog.opened && !dialog.closing)
-            keyClick(Qt.Key_Escape)
+
+        function test_commandPaletteSortMenuAndDismissGuards() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            const list = findChild(palette.contentItem, "paletteScriptList")
+
+            // An open sort menu suspends palette auto-dismiss.
+            compare(ctrl.suspendAutoDismiss, false)
+            click(findChild(list, "scriptListSort"))
+            tryCompare(list, "menuOpen", true)
+            compare(ctrl.suspendAutoDismiss, true)
+
+            // Closing the menu releases the dismissal guard.
+            list.closeMenus()
+            tryCompare(list, "menuOpen", false)
+            tryVerify(() => !ctrl.suspendAutoDismiss)
+
+            // A secondary dialog in the main window suspends auto-dismiss AND
+            // hides the always-on-top foreground palette (Fix #4).
+            palette.secondaryDialogOpen = true
+            compare(ctrl.suspendAutoDismiss, true)
+            tryCompare(ctrl, "closeCalls", 1)
+            palette.secondaryDialogOpen = false
+            compare(ctrl.suspendAutoDismiss, false)
+
+            // The footer close button dismisses the palette through the controller.
+            click(findChild(palette.contentItem, "paletteCloseButton"))
+            tryCompare(ctrl, "closeCalls", 2)
+        }
+
+        function test_commandPaletteHidesBehindMainModals() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            verify(palette.visible)
+            verify(ctrl.visible)
+
+            // Audit #4: a modal opening in the main window hides the
+            // always-on-top foreground palette so it can never cover it.
+            palette.secondaryDialogOpen = true
+            tryCompare(ctrl, "closeCalls", 1)
+            verify(!ctrl.visible)
+            verify(ctrl.mainDialogOpen)
+            ctrl.visible = true
+            click(findChild(palette.contentItem, "paletteCreateScriptButton"))
+            click(findChild(palette.contentItem, "paletteEditScriptButton"))
+            compare(fixture.createCalls + fixture.editCalls, 0)
+
+            // Background mode palettes never close on secondary dialogs.
+            ctrl.visible = true
+            ctrl.backgroundMode = true
+            palette.secondaryDialogOpen = false
+            palette.secondaryDialogOpen = true
+            tryVerify(() => ctrl.closeCalls === 1 && ctrl.visible)
+        }
+
+        function test_commandPaletteHostsExecutionCapacityDialog() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            const dialog = findChild(palette, "paletteExecutionCapacityDialog")
+            verify(dialog)
+            verify(!dialog.visible)
+
+            // Audit #5: while the palette is the visible foreground surface it
+            // hosts the execution-capacity confirmation in its own window.
+            ctrl.executionCapacityRequested("Victim fixture", "Requested fixture")
+            tryCompare(dialog, "visible", true)
+            compare(dialog.victimTitle, "Victim fixture")
+            compare(dialog.requestedTitle, "Requested fixture")
+
+            // The capacity dialog holds palette auto-dismiss while open.
+            compare(ctrl.suspendAutoDismiss, true)
+            dialog.close()
+            tryVerify(() => !ctrl.suspendAutoDismiss)
+            compare(ctrl.canceledReplacements, 1)
+            ctrl.executionCapacityRequested("Victim", "Second")
+            tryCompare(dialog, "opened", true)
+            click(byText(dialog.contentItem, "停止并运行"))
             tryCompare(dialog, "visible", false)
+            compare(ctrl.confirmedReplacements, 1)
+            compare(ctrl.canceledReplacements, 1)
+            ctrl.executionCapacityRequested("Victim", "Third")
+            tryCompare(dialog, "opened", true)
+            palette.hide()
+            compare(ctrl.canceledReplacements, 2)
+            tryCompare(dialog, "visible", false)
+            compare(ctrl.confirmedReplacements, 1)
         }
 
-        function test_commandPaletteDialogNormsAndDrawer() {
-            const fixture = openCommandPalette()
-            const dialog = fixture.dialog
-
-            // Reuses CommandEditorDialog sizing on Overlay.overlay
-            compare(dialog.width, Math.min(740, Math.max(520, dialog.overlayWidth - 64)))
-            compare(dialog.height, Math.min(640, Math.max(420, dialog.overlayHeight - 64)))
-
-            // Reuses CustomScriptList with kind filter strip hidden (no ADB/PowerShell/Python chips)
-            const list = findChild(dialog.contentItem, "paletteScriptList")
-            verify(list)
-            compare(list.showKindFilters, false)
-            const kindChip = findChild(list, "scriptFilter_powershell")
-            verify(!kindChip || !kindChip.visible)
-
-            // Header & detail management actions (Import / Create / Edit / Share / Delete)
-            click(findChild(dialog.contentItem, "paletteImportScriptButton"))
-            click(findChild(dialog.contentItem, "paletteCreateScriptButton"))
-            click(findChild(dialog.contentItem, "paletteEditScriptButton"))
-            click(findChild(dialog.contentItem, "paletteShareScriptButton"))
-            click(findChild(dialog.contentItem, "paletteDeleteScriptButton"))
-            compare(fixture.importCalls, 1)
-            compare(fixture.createCalls, 1)
-            compare(fixture.editCalls, 1)
-            compare(fixture.shareCalls, 1)
-            compare(fixture.deleteCalls, 1)
-
-            // Secondary modal dialog guard keeps palette open when a child dialog is active
-            dialog.secondaryDialogOpen = true
-            compare(dialog.closePolicy, Popup.NoAutoClose)
-            dialog.secondaryDialogOpen = false
-            compare(dialog.closePolicy, Popup.CloseOnEscape | Popup.CloseOnPressOutside)
-
-            // Inline ParameterForm shows dirty state & reset directly in right pane
-            const resetBtn = findChild(dialog.contentItem, "paletteResetParametersButton")
-            verify(resetBtn)
-            tryCompare(resetBtn, "enabled", true)
-            click(resetBtn)
-            tryCompare(resetBtn, "enabled", false)
-
-            // Running emits rendered command and closes dialog
-            const runBtn = findChild(dialog.contentItem, "paletteRunScriptButton")
-            verify(runBtn)
-            click(runBtn)
-            compare(fixture.lastExecutedCmd, "echo 10")
-            tryCompare(dialog, "visible", false, 1500)
+        function test_commandPaletteSearchSubmitFiltersHeldAndModifiedEnter() {
+            const fixture = openCommandPaletteWindow()
+            const search = findChild(fixture.palette.contentItem, "scriptListSearch")
+            const ctrl = fixture.mockCtrl
+            keyClick(Qt.Key_Return)
+            compare(ctrl.runCalls, 1)
+            const held = {modifiers: Qt.NoModifier, isAutoRepeat: true, accepted: false}
+            search.submitSearch(held)
+            verify(held.accepted)
+            keyClick(Qt.Key_Return, Qt.ShiftModifier)
+            keyClick(Qt.Key_Enter, Qt.ControlModifier)
+            compare(ctrl.runCalls, 1)
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier)
+            compare(ctrl.runCalls, 2)
         }
+
+        function test_commandPaletteConfirmRunAutoCancelsOnSelectionChange() {
+            const fixture = openCommandPaletteWindow()
+            const palette = fixture.palette
+            const ctrl = fixture.mockCtrl
+            ctrl.selectedTool = Object.assign({}, ctrl.selectedTool, {
+                presentation: {confirm_before_run: true}
+            })
+            const dialog = findChild(palette, "paletteConfirmRunDialog")
+            verify(dialog)
+            const run = findChild(palette.contentItem, "paletteRunScriptButton")
+            verify(run && run.enabled)
+
+            click(run)
+            tryCompare(dialog, "visible", true)
+            // Audit #2: the confirmation freezes the tool it was opened for.
+            compare(dialog.targetToolId, "custom.modern")
+            compare(dialog.targetToolTitle, "Modern fixture")
+
+            // An external selection change (tray recent tool, filter clearing)
+            // auto-cancels the stale confirmation without running anything.
+            ctrl.selectTool("custom.second")
+            tryCompare(dialog, "visible", false)
+            compare(ctrl.runCalls, 0)
+            compare(fixture.sendToTerminalCalls, 0)
+        }
+
+        function test_commandEditorPinsTargetToolId() {
+            const ctrl = createTemporaryObject(pinnedEditorControllerComponent, harness)
+            verify(ctrl)
+            const window = createTemporaryObject(commandEditorLayoutWindow, harness)
+            verify(window)
+            const dialog = createTemporaryObject(commandEditorComponent, window.contentItem, {
+                controller: ctrl
+            })
+            verify(dialog)
+
+            // Audit #1: the editor pins the toolId it was opened for.
+            ctrl.selectTool("a")
+            dialog.openForEdit("a")
+            tryCompare(dialog, "opened", true)
+            const titleField = findChild(dialog.contentItem, "commandEditorTitleField")
+            verify(titleField)
+            compare(dialog.editingToolId, "a")
+            compare(titleField.text, "Tool A")
+            compare(dialog.commandArea.text, "echo a")
+
+            // The main selection moves while the editor is open.
+            ctrl.selectTool("b")
+            compare(dialog.editingToolId, "a")
+            compare(titleField.text, "Tool A")
+
+            titleField.text = "Renamed A"
+            verify(dialog.hasUnsavedChanges)
+            dialog.openForEdit("b")
+            dialog.openForCreate("echo replacement", "batch")
+            compare(dialog.editingToolId, "a")
+            compare(titleField.text, "Renamed A")
+            compare(dialog.commandArea.text, "echo a")
+            verify(dialog.hasUnsavedChanges)
+            click(byText(dialog.contentItem, "保存"))
+            tryCompare(dialog, "visible", false)
+            compare(ctrl.saveToolCalls, 1)
+            compare(ctrl.savedToolId, "a")
+            compare(ctrl.savedArguments.title, "Renamed A")
+            compare(ctrl.saveSelectedCalls, 0)
+
+            // Opening without a toolId falls back to the current selection.
+            dialog.openForEdit()
+            tryCompare(dialog, "opened", true)
+            compare(dialog.editingToolId, "b")
+            compare(titleField.text, "Tool B")
+        }
+
+        function test_settingsHotkeyRecorderOverridesShortcuts() {
+            settingsBackend.globalHotkeyEnabled = true
+            settingsBackend.globalHotkey = "Ctrl+Alt+K"
+            settingsBackend.globalHotkeyConflict = false
+            settingsBackend.globalHotkeyRegistered = true
+            settingsBackend.globalHotkeyStatus = "已生效"
+            settingsBackend.configurationStatus = ""
+            const fixture = createTemporaryObject(settingsHotkeyComponent, harness)
+            verify(fixture)
+            waitForRendering(fixture)
+            const recorder = findChild(fixture, "globalHotkeyRecorder")
+            verify(recorder)
+
+            // While NOT recording, Ctrl+K reaches the window shortcut.
+            harness.Window.window.requestActivate()
+            tryCompare(harness.Window.window, "active", true)
+            fixture.forceActiveFocus()
+            keyClick(Qt.Key_K, Qt.ControlModifier)
+            tryCompare(fixture, "ctrlKActivations", 1)
+
+            // Audit #8: while recording, the recorder claims every chord —
+            // the window shortcut must not activate and the chord is captured.
+            recorder.startRecording()
+            verify(recorder.recording)
+            keyClick(Qt.Key_K, Qt.ControlModifier)
+            compare(fixture.ctrlKActivations, 1)
+            tryVerify(() => !recorder.recording)
+            compare(settingsBackend.globalHotkey, "Ctrl+K")
+        }
+
+        function test_scriptCollectionVisibleCountReactsToModel() {
+            const view = createTemporaryObject(scriptCollectionComponent, harness, {
+                controller: backend, listModel: collectionTools
+            })
+            verify(view)
+            waitForRendering(view)
+            // Audit #9: visibleCount follows the model count notification.
+            compare(view.visibleCount, 1)
+            collectionTools.remove(0)
+            tryCompare(view, "visibleCount", 0)
+            // The empty-state text renders once the collection is empty.
+            verify(view.emptyText.length > 0)
+            collectionTools.append({
+                toolId: "collection.next", title: "Next fixture", iconName: "terminal",
+                executorKind: "batch", selected: false, running: false
+            })
+            tryCompare(view, "visibleCount", 1)
+        }
+
         function test_navigationRailMergeTransitionAnimation() {
             const rail = createTemporaryObject(shortcutRailComponent, harness, {
                 navMerged: true,

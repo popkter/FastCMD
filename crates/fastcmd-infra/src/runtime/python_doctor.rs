@@ -101,6 +101,7 @@ impl PythonDoctor {
             "Crypto" => "pycryptodome",
             "cv2" => "opencv-python",
             "dateutil" => "python-dateutil",
+            "distutils" => "setuptools",
             "dotenv" => "python-dotenv",
             "fitz" => "PyMuPDF",
             "jwt" => "PyJWT",
@@ -110,7 +111,11 @@ impl PythonDoctor {
             "serial" => "pyserial",
             "sklearn" => "scikit-learn",
             "yaml" => "PyYAML",
-            "win32api" | "win32con" | "win32gui" => "pywin32",
+            "pythoncom" | "pywintypes" | "win32api" | "win32clipboard" | "win32com"
+            | "win32con" | "win32console" | "win32event" | "win32file" | "win32gui"
+            | "win32pipe" | "win32process" | "win32security" | "win32service" | "winerror" => {
+                "pywin32"
+            }
             _ => module,
         }
     }
@@ -161,6 +166,7 @@ fn collect_statement<'a>(words: &[&'a str], modules: &mut BTreeSet<&'a str>) {
 }
 
 // Top-level CPython standard library names across the supported 3.11–3.14 runtimes.
+// Leave distutils to the interpreter probe: Python 3.12 removed it, setuptools can supply it.
 const STDLIB: &str = "
 __future__ _abc _aix_support _android_support _apple_support _ast _ast_unparse _asyncio _bisect
 _blake2 _bz2 _codecs _codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw
@@ -177,7 +183,7 @@ _xxsubinterpreters _zoneinfo _zstd abc aifc annotationlib antigravity argparse a
 asyncio asyncore atexit audioop base64 bdb binascii bisect builtins bz2 cProfile calendar cgi
 cgitb chunk cmath cmd code codecs codeop collections colorsys compileall compression concurrent
 configparser contextlib contextvars copy copyreg crypt csv ctypes curses dataclasses datetime dbm
-decimal difflib dis distutils doctest email encodings ensurepip enum errno faulthandler fcntl
+decimal difflib dis doctest email encodings ensurepip enum errno faulthandler fcntl
 filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob
 graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp importlib inspect io
 ipaddress itertools json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal
@@ -197,29 +203,62 @@ pub fn check_missing_packages(
     interpreter: &Path,
     imports: &[String],
 ) -> Result<Vec<String>, InfraError> {
-    let mut cmd = Command::new(interpreter);
+    probe_missing_packages(&mut Command::new(interpreter), imports)
+}
+
+fn probe_missing_packages(
+    cmd: &mut Command,
+    imports: &[String],
+) -> Result<Vec<String>, InfraError> {
     cmd.args([
         "-P",
         "-c",
-        r#"import importlib.util, json, sys
+        r#"import contextlib, importlib.util, io, json, sys
+mods = list(sys.argv[1:])
+stdlib = set(getattr(sys, 'stdlib_module_names', ())) | set(sys.builtin_module_names)
+stdlib.discard('distutils')
 missing = []
-for mod in sys.argv[1:]:
-    if mod in getattr(sys, 'stdlib_module_names', ()) or mod in sys.builtin_module_names:
+for mod in mods:
+    if mod in stdlib:
         continue
     try:
-        if importlib.util.find_spec(mod) is None:
-            missing.append(mod)
+        spec = importlib.util.find_spec(mod)
+    except ModuleNotFoundError as exc:
+        dep = (exc.name or mod).split('.')[0]
+        if dep and dep not in stdlib:
+            missing.append(dep)
+        continue
     except (ImportError, ValueError, AttributeError):
         missing.append(mod)
-print("POPTOOLS_MISSING=" + json.dumps(missing))
+        continue
+    if spec is None:
+        missing.append(mod)
+        continue
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            importlib.import_module(mod)
+    except ModuleNotFoundError as exc:
+        dep = (exc.name or '').split('.')[0]
+        if dep and dep not in stdlib:
+            try:
+                dep_spec = importlib.util.find_spec(dep)
+            except (ImportError, ValueError, AttributeError):
+                dep_spec = None
+            if dep_spec is None:
+                missing.append(dep)
+        elif not dep:
+            missing.append(mod)
+    except (Exception, SystemExit):
+        pass
+print("\nPOPTOOLS_MISSING=" + json.dumps(missing))
 "#,
     ])
     .args(imports.iter().filter_map(|name| name.split('.').next()));
     let mut output = String::new();
     run_lines(
-        &mut cmd,
+        cmd,
         &AtomicBool::new(false),
-        Some(Duration::from_secs(20)),
+        Some(Duration::from_secs(30)),
         |line| {
             if let Some(json) = line.strip_prefix("POPTOOLS_MISSING=") {
                 if json.len() <= 1024 * 1024 {
@@ -385,6 +424,33 @@ mod tests {
         assert_eq!(PythonDoctor::pip_package("PIL"), "Pillow");
     }
     #[test]
+    fn probes_direct_distutils_imports() -> Result<(), Box<dyn std::error::Error>> {
+        let imports = PythonDoctor::inspect_source("from distutils.version import LooseVersion");
+        assert_eq!(imports, ["distutils"]);
+
+        // Ignore site-packages so an installed setuptools cannot mask a missing distutils.
+        let isolated = ["-I", "-S"];
+        let Ok(probe) = Command::new("python")
+            .args(isolated)
+            .args([
+                "-c",
+                "import importlib.util; print(importlib.util.find_spec('distutils') is None)",
+            ])
+            .output()
+        else {
+            return Ok(());
+        };
+        if probe.status.success() {
+            let missing = probe_missing_packages(Command::new("python").args(isolated), &imports)?;
+            if String::from_utf8(probe.stdout)?.trim() == "True" {
+                assert_eq!(missing, ["setuptools"]);
+            } else {
+                assert!(missing.is_empty());
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn probes_real_python_if_available() {
         let python = Path::new("python");
         if Command::new(python)
@@ -405,6 +471,41 @@ mod tests {
                 ["poptools_nonexistent_module_85471"]
             );
         }
+    }
+    #[test]
+    fn probes_transitive_imports() -> Result<(), Box<dyn std::error::Error>> {
+        let python = Path::new("python");
+        if !Command::new(python)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return Ok(());
+        }
+
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("wexpect.py"), "import pkg_resources\n")?;
+        fs::write(
+            dir.path().join("noisy.py"),
+            "import os\nprint('banner', end='')\nos.write(1, b'fd banner')\n",
+        )?;
+        fs::write(
+            dir.path().join("broken.py"),
+            "raise RuntimeError('unavailable at runtime')\n",
+        )?;
+        let internal = dir.path().join("internal");
+        fs::create_dir(&internal)?;
+        fs::write(internal.join("__init__.py"), "import internal.missing\n")?;
+
+        let mut cmd = Command::new(python);
+        // Skip site-packages so the fixtures behave the same on every interpreter.
+        cmd.arg("-S").env("PYTHONPATH", dir.path());
+        let imports = ["wexpect", "noisy", "broken", "internal"].map(str::to_owned);
+        assert_eq!(
+            probe_missing_packages(&mut cmd, &imports)?,
+            ["setuptools<82"]
+        );
+        Ok(())
     }
     #[test]
     fn cancels_running_interpreter_and_streams_output() {

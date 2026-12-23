@@ -9,36 +9,6 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::Arc};
 
-pub trait LauncherStrategy: Send + Sync {
-    fn geometry(
-        &self,
-        area: WorkArea,
-        closed: Size,
-        expanded: Size,
-        vertical_ratio: f64,
-    ) -> (Rect, Rect);
-}
-pub struct EdgeDrawerStrategy;
-impl LauncherStrategy for EdgeDrawerStrategy {
-    fn geometry(&self, a: WorkArea, c: Size, e: Size, r: f64) -> (Rect, Rect) {
-        geometry::edge_drawer_geometry(a, c, e, r)
-    }
-}
-pub struct DecadePackStrategy;
-impl LauncherStrategy for DecadePackStrategy {
-    fn geometry(&self, a: WorkArea, c: Size, e: Size, r: f64) -> (Rect, Rect) {
-        geometry::decade_pack_geometry(a, c, e, r)
-    }
-}
-pub struct ZioDockStrategy;
-impl LauncherStrategy for ZioDockStrategy {
-    fn geometry(&self, a: WorkArea, c: Size, e: Size, _: f64) -> (Rect, Rect) {
-        (
-            geometry::zio_dock_geometry(a, c),
-            geometry::zio_dock_geometry(a, e),
-        )
-    }
-}
 #[derive(Clone, Debug, Serialize)]
 pub struct LauncherState {
     pub visible: bool,
@@ -46,7 +16,6 @@ pub struct LauncherState {
     pub pinned: bool,
     pub style: LauncherStyle,
     pub open_cards: BTreeSet<String>,
-    pub returning_cards: BTreeSet<String>,
     pub foreground: Option<ForegroundWindowInfo>,
     #[serde(skip)]
     closed: bool,
@@ -70,7 +39,6 @@ impl FloatingLauncherService {
             pinned: false,
             style: settings.style,
             open_cards: Default::default(),
-            returning_cards: Default::default(),
             foreground: platform.current_foreground(),
             closed: false,
         }));
@@ -117,17 +85,15 @@ impl FloatingLauncherService {
         expanded: Size,
         ratio: f64,
     ) -> (Rect, Rect) {
-        let strategy: &dyn LauncherStrategy = match self.state.lock().style {
-            LauncherStyle::Default => &EdgeDrawerStrategy,
-            LauncherStyle::Decade => &DecadePackStrategy,
-            LauncherStyle::Zio => &ZioDockStrategy,
-        };
-        strategy.geometry(area, closed, expanded, ratio)
+        geometry::edge_drawer_geometry(area, closed, expanded, ratio)
     }
     pub fn set_strategy(&self, style: LauncherStyle) -> AppResult<()> {
         self.edit(|s| {
             self.config.update(|c| c.floating_launcher.style = style)?;
             s.style = style;
+            if style == LauncherStyle::Panel {
+                s.expanded = false;
+            }
             Ok(())
         })
     }
@@ -144,7 +110,7 @@ impl FloatingLauncherService {
     }
     pub fn set_expanded(&self, expanded: bool) -> AppResult<()> {
         self.edit(|s| {
-            s.expanded = expanded && s.visible;
+            s.expanded = expanded && s.visible && s.style == LauncherStyle::Card;
             Ok(())
         })
     }
@@ -156,24 +122,13 @@ impl FloatingLauncherService {
     }
     pub fn open_card(&self, id: &str) -> AppResult<()> {
         self.edit(|s| {
-            s.returning_cards.remove(id);
             s.open_cards.insert(id.into());
-            Ok(())
-        })
-    }
-    pub fn return_card(&self, id: &str) -> AppResult<()> {
-        self.edit(|s| {
-            if !s.open_cards.remove(id) {
-                return Err(AppError::NotFound(id.into()));
-            }
-            s.returning_cards.insert(id.into());
             Ok(())
         })
     }
     pub fn close_card(&self, id: &str) -> AppResult<()> {
         self.edit(|s| {
             s.open_cards.remove(id);
-            s.returning_cards.remove(id);
             Ok(())
         })
     }
@@ -184,7 +139,6 @@ impl FloatingLauncherService {
         s.visible = false;
         s.expanded = false;
         s.open_cards.clear();
-        s.returning_cards.clear();
         let _ = self.events.send(AppEvent::LauncherStateChanged);
     }
 }

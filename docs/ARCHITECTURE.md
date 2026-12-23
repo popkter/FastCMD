@@ -1,6 +1,6 @@
 # FastCmd v2 — Rust and Qt 6 Architecture
 
-> **Version** `2.0.0-alpha.7` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
+> **Version** `2.0.0-alpha.8` · **Stack** Rust (Cargo Workspace, Tokio, Serde, Portable-PTY, Reqwest), C++20, Qt 6 Quick/QML, libvterm
 >
 > **Target Platform**: Windows 10/11 x64 only
 
@@ -14,7 +14,7 @@ FastCmd v2 runs the Qt desktop shell and Rust application services in the same p
 2. The Qt entry point constructs the controllers and exposes them to QML. Window management, system tray integration and single-instance activation live in the shell.
 3. Services receive an immutable `AppPaths`. Plugin mutation locks and resource occupation checks go through `ResourceOccupationCoordinator` using registered `ResourceGuard` implementations. The `LifecycleManager` coordinates shutdown in four phases.
 4. The console ring buffer publishes incremental line deltas. On Windows, the Rust platform layer tracks foreground changes with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`.
-5. `PresetRegistry` describes the built-in presets. The floating launcher uses `LauncherStrategy` implementations for the default edge drawer, Decade pack and ZIO dock. QML supplies the corresponding views.
+5. `PresetRegistry` describes the built-in presets. `FloatingLauncherService` owns the edge launcher state with two visible styles — the compact "panel" notch (toggles the command palette) and the classic "card" edge drawer — plus the global hotkey that summons the independent command palette window. QML supplies the corresponding views.
 
 ---
 
@@ -61,7 +61,7 @@ fastcmd-app (Use Cases, Coordinators, Feature Services)
 ## 3. Core Subsystem Contracts
 
 ### 3.1 `fastcmd-domain`
-- **`AppPaths`**: Immutable workspace layout (`data_dir`, `config_file`, `custom_tools_dir`, `override_tools_dir`, `scripts_dir`, `outputs_dir`, `backups_dir`, `logs_dir`, `runtime_dir`, `python_dir`, `plugins_dir`, `updates_dir`, `themes_dir`, `video_cache_dir`, `video_session_file`, `parameter_state_file`) + pure `ensure()`.
+- **`AppPaths`**: Immutable, purely computed workspace layout (`data_dir`, `config_file`, `custom_tools_dir`, `override_tools_dir`, `scripts_dir`, `outputs_dir`, `backups_dir`, `logs_dir`, `runtime_dir`, `python_dir`, `plugins_dir`, `updates_dir`, `themes_dir`, `video_cache_dir`, `video_session_file`, `parameter_state_file`) plus the pure `required_directories()` layout contract. Environment probing (`resolve_app_paths_from_environment()`: `FASTCMD_DATA_DIR` / `POPTOOLS_DATA_DIR` override, otherwise the per-user local data directory) and directory creation (`ensure_app_paths()`) live in `fastcmd-infra`'s `storage::workspace_paths`.
 - **Models**:
   - `ToolDefinition`, `ExecutorKind` (`internal`, `process`, `python`, `powershell`, `bash`, `batch`, `url`), `ParameterDefinition` (11 kinds), `AndroidDeviceMode`, legacy v1 ID/section migration.
   - `AppConfigSchema` (v2): strongly-typed sections (`appearance`, `terminal`, `floating_launcher`, `execution`, `python`, `powershell`, `bash`, `android`, `update`, `custom_tools`) + transparent v1 `config.json` migration with per-field recovery for corrupt values.
@@ -74,7 +74,7 @@ fastcmd-app (Use Cases, Coordinators, Feature Services)
 - **Ports (Traits)**: `ToolRepository`, `ConfigRepository`, `ThemeCatalogPort`, `ResourceGuard`, `TrayCommandPort`.
 
 ### 3.2 `fastcmd-platform` & `fastcmd-infra`
-- **Platform**: `PlatformIntegration` trait unifying `WindowChromeAdapter`, `DesktopBackdropAdapter`, `ForegroundMonitor` (`SetWinEventHook` on Windows), `ProcessTerminator` (process tree kill), `WindowPlacement` (edge drawer / decade pack / ZIO dock / card flight geometry).
+- **Platform**: `PlatformIntegration` trait unifying `WindowChromeAdapter`, `DesktopBackdropAdapter`, `ForegroundMonitor` (`SetWinEventHook` on Windows), `ProcessTerminator` (process tree kill), `WindowPlacement` (edge notch and drawer geometry for the floating launcher and custom-script card windows).
 - **Storage**: `AtomicJsonFile` (temp write + sync + atomic rename + timestamped corrupt backup), `legacy_migration` (first-run non-destructive copy from legacy `PopTools` data directory), `JsonConfigRepository` (file stat mtime/size cache), `JsonToolRepository` (corrupt file quarantine), `ParameterStateStore` (atomic working-value storage and corrupt JSON recovery), `ToolRegistry`, `custom_tool_transfer` (`fastcmd.custom-script` v1 + legacy `poptools.custom-script` import compatibility).
 - **Runtime & Plugins**: `ArchiveInstaller` (SHA-256/512 + zip-slip safe extraction), `PluginService` (cross-process lockfile + seed/migrate/recover/install/uninstall), `RuntimeEnvironment` (managed vs custom probe validation), `PythonEnvironment`, `PythonDoctor`, `BackgroundProcess`.
 - **Windows command lookup** — Cargo builds [a standalone console launcher](../tools/runtime-launcher.rs) and embeds it in the backend. Each `RuntimeEnvironment` owns temporary launcher directories. Only child processes receive them on PATH. When two Android bundles conflict, the launcher runs the configured scrcpy alongside the selected ADB. Python launchers supply missing commands in older installations and follow project activation in terminals. They pass through the original argument list, standard streams and exit code. No separate installation step is required.
@@ -101,7 +101,7 @@ Updater selection, checksum parsing, cache reuse and pending integrity tests run
 - **`PresetRegistry`**: Declarative metadata registry for presets (`preset.video_preview`, `preset.android.recording`, `preset.android.scrcpy`, `preset.colors`).
 - **`ConsoleRingBuffer`**: Bounded per-tool & global line ring buffer (e.g., 10,000 lines max) emitting O(Δ) `ConsoleDelta` events.
 - **`ParameterStateService`**: keeps only non-default, non-secret working overrides in `parameter-state.json`; secret overrides remain in memory, and catalog edits/default saves/deletion reconcile the state.
-- **Feature Services**: `ScriptCatalogService`, `ExecutionCoordinator`, `TerminalSessionManager` (with OSC 7 CWD stream parser), `VideoPreviewService` (`PlaybackEngine` + `ScrubCoordinator` + `FilmstripService` + `PlaylistStore`), `AndroidRecordingService`, `FloatingLauncherService` (`LauncherStrategy` implementations), `WorkspaceBackupService`.
+- **Feature Services**: `ScriptCatalogService`, `ExecutionCoordinator`, `TerminalSessionManager` (with OSC 7 CWD stream parser), `VideoPreviewService` (`PlaybackEngine` + `ScrubCoordinator` + `FilmstripService` + `PlaylistStore`), `AndroidRecordingService`, `FloatingLauncherService` (panel notch / card drawer state, open cards and global hotkey), `WorkspaceBackupService`.
 
 ### 3.4 `fastcmd-ffi` and `qt-shell`
 

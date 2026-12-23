@@ -1,6 +1,7 @@
 #include "rust_bridge.h"
 #include "controllers/android_controller.h"
 #include "controllers/app_controller.h"
+#include "controllers/command_palette_controller.h"
 #include "controllers/developer_console_controller.h"
 #include "controllers/floating_launcher_controller.h"
 #include "controllers/plugin_controller.h"
@@ -11,6 +12,7 @@
 #include "controllers/update_controller.h"
 #include "controllers/video_preview_controller.h"
 #include "platform/desktop_backdrop.h"
+#include "platform/global_hotkey.h"
 #include "platform/single_instance.h"
 #include "platform/system_tray.h"
 #include "platform/ui_motion_preferences.h"
@@ -145,6 +147,10 @@ int main(int argc, char *argv[]) {
     ScriptEditorController scriptEditorController;
     SystemTrayController trayController(&app);
     FloatingLauncherController floatingController(&bridge, &appController, &settingsController);
+    GlobalHotkeyManager globalHotkeyManager;
+    app.installNativeEventFilter(&globalHotkeyManager);
+    settingsController.setGlobalHotkeyManager(&globalHotkeyManager);
+    CommandPaletteController commandPaletteController(&bridge, &appController);
     SystemBackdropController systemBackdropController;
     UiMotionPreferences uiMotionPreferences;
     app.installNativeEventFilter(&uiMotionPreferences);
@@ -171,12 +177,15 @@ int main(int argc, char *argv[]) {
     context->setContextProperty(QStringLiteral("trayController"), &trayController);
     context->setContextProperty(QStringLiteral("updateController"), &updateController);
     context->setContextProperty(QStringLiteral("floatingController"), &floatingController);
+    context->setContextProperty(QStringLiteral("commandPaletteController"), &commandPaletteController);
 
     bool shuttingDown = false;
     const auto shutdown = [&] {
         if (shuttingDown) return;
         shuttingDown = true;
         trayController.quitApplication();
+        globalHotkeyManager.shutdown();
+        commandPaletteController.shutdown();
         floatingController.shutdown();
         videoPreviewController.shutdown();
         scriptEditorController.stopExternalEdit();
@@ -207,6 +216,35 @@ int main(int argc, char *argv[]) {
 
     trayController.setMainWindow(window);
     floatingController.setMainWindow(window);
+    commandPaletteController.setMainWindow(window);
+    // Ctrl+Alt+K and the tray palette entry share one dispatcher that always
+    // follows the configured floating launcher mode: with the card drawer
+    // enabled they toggle the drawer (even while the main window is active,
+    // e.g. right after first launch); every other combination falls through
+    // to the palette.
+    const auto toggleConfiguredFloatingLauncher = [&] {
+        if (settingsController.floatingLauncherEnabled()
+                && settingsController.floatingLauncherStyle() == QStringLiteral("card")) {
+            floatingController.toggleFromGlobal();
+        } else {
+            commandPaletteController.toggleFromGlobal();
+        }
+    };
+    QObject::connect(&globalHotkeyManager, &GlobalHotkeyManager::triggered,
+        &commandPaletteController, toggleConfiguredFloatingLauncher);
+    QObject::connect(&floatingController, &FloatingLauncherController::paletteRequested,
+        &commandPaletteController, [&commandPaletteController] { commandPaletteController.openFromBackground(); });
+    QObject::connect(&floatingController, &FloatingLauncherController::showMainWindowRequested,
+        &trayController, &SystemTrayController::show_window);
+    QObject::connect(&trayController, &SystemTrayController::commandPaletteRequested,
+        &commandPaletteController, toggleConfiguredFloatingLauncher);
+    const auto syncPaletteShortcutHint = [&] {
+        trayController.setPaletteShortcutHint(settingsController.globalHotkeyEnabled()
+            ? settingsController.globalHotkey() : QString());
+    };
+    QObject::connect(&settingsController, &SettingsController::globalHotkeyChanged,
+        &trayController, syncPaletteShortcutHint);
+    syncPaletteShortcutHint();
     const auto activate = [&](const QJsonObject &payload) {
         trayController.show_window();
         if (payload.value(QStringLiteral("action")).toString() != QStringLiteral("open_terminal")) return;

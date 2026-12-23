@@ -4,7 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
 
-// Shared choices for the regular popup and the Decade card's inline section.
+// Shared device choices for the tool device selector popup.
 ColumnLayout {
     readonly property var _visualPalette: Theme.paletteFor(this)
 

@@ -22,7 +22,6 @@ ScriptCollectionView {
     interactive: !reordering
     actionText: quickLaunch ? "点击弹出 / 聚焦卡片" : reorderEnabled ? "拖动左侧手柄排序 · 双击运行" : "双击运行 · ↑ / ↓ 切换"
     onReorderEnabledChanged: if (!reorderEnabled) cancelReorder()
-    onKindFilterChanged: cancelReorder()
 
     function cancelReorder() {
         reordering = false;
@@ -33,7 +32,7 @@ ScriptCollectionView {
         dragPointerY = y;
         const index = indexAt(1, contentY + Math.max(0, Math.min(height - 1, y)));
         const row = index >= 0 ? itemAtIndex(index)
-            : itemAtIndex(listModel.indexOfTool(listModel.lastToolId(kindFilter)));
+            : itemAtIndex(listModel.indexOfTool(listModel.lastToolId("all")));
         if (!row || row.height <= 0 || row.running) {
             dropTargetId = "";
             return;
@@ -187,7 +186,7 @@ ScriptCollectionView {
         readonly property rect selectionRect: Qt.rect(x, y, rowSurface.width, rowSurface.height)
         objectName: "scriptRow_" + toolId
         width: root.width - (root.needsVerticalScroll ? root.scrollGutter : 0)
-        height: root.kindFilter === "all" || root.kindFilter === executorKind ? (root.quickLaunch ? 40 : Theme.scriptRowHeight) : 0
+        height: root.quickLaunch ? 40 : Theme.scriptRowHeight
         visible: height > 0
         opacity: root.reordering && root.draggedToolId === toolId ? 0.45 : 1
         Item {

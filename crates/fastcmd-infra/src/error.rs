@@ -2,6 +2,9 @@ use fastcmd_domain::DomainError;
 use fastcmd_platform::PlatformError;
 use thiserror::Error;
 
+/// Result alias shared by the infra adapters.
+pub type InfraResult<T> = Result<T, InfraError>;
+
 #[derive(Debug, Error)]
 pub enum InfraError {
     #[error(transparent)]

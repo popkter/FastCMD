@@ -72,18 +72,16 @@ impl StreamEncodingDecoder {
     #[cfg(windows)]
     fn code_page(page: u32) -> Self {
         let page = match page {
-            // SAFETY: these Win32 functions have no arguments or preconditions.
-            0 => unsafe { GetACP() },
-            1 => unsafe { GetOEMCP() },
-            page => page,
+            0 => fastcmd_platform::encoding::active_ansi_code_page(),
+            1 => fastcmd_platform::encoding::active_oem_code_page(),
+            page => Some(page),
         };
-        if page == 65001 {
-            Self::Utf8(Utf8Stream::default())
-        } else {
-            Self::CodePage {
+        match page {
+            Some(65001) | None => Self::Utf8(Utf8Stream::default()),
+            Some(page) => Self::CodePage {
                 page,
                 pending: Vec::new(),
-            }
+            },
         }
     }
 
@@ -126,11 +124,15 @@ impl StreamEncodingDecoder {
                     .rposition(|&b| b == b'\n')
                     .map_or(0, |i| i + 1);
                 let end = if pending.len() - complete >= 16 * 1024 {
-                    complete + complete_code_page_prefix(*page, &pending[complete..])
+                    complete
+                        + fastcmd_platform::encoding::complete_code_page_prefix(
+                            *page,
+                            &pending[complete..],
+                        )
                 } else {
                     complete
                 };
-                let text = decode_code_page(*page, &pending[..end]);
+                let text = fastcmd_platform::encoding::decode_code_page(*page, &pending[..end]);
                 pending.drain(..end);
                 text
             }
@@ -150,7 +152,9 @@ impl StreamEncodingDecoder {
                     .repeat(bytes.len().div_ceil(2))
             }
             #[cfg(windows)]
-            Self::CodePage { page, pending } => decode_code_page(*page, &std::mem::take(pending)),
+            Self::CodePage { page, pending } => {
+                fastcmd_platform::encoding::decode_code_page(*page, &std::mem::take(pending))
+            }
         }
     }
 }
@@ -283,72 +287,6 @@ fn format_run_header(
     }
 }
 
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn MultiByteToWideChar(
-        code_page: u32,
-        flags: u32,
-        multi_byte_str: *const u8,
-        cb_multi_byte: i32,
-        wide_char_str: *mut u16,
-        cch_wide_char: i32,
-    ) -> i32;
-    fn IsDBCSLeadByteEx(code_page: u32, test_char: u8) -> i32;
-    fn GetACP() -> u32;
-    fn GetOEMCP() -> u32;
-}
-
-#[cfg(windows)]
-fn complete_code_page_prefix(page: u32, bytes: &[u8]) -> usize {
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let first = bytes[offset];
-        let remaining = &bytes[offset..];
-        let length = if page == 54936 && (0x81..=0xFE).contains(&first) {
-            if remaining.get(1).is_some_and(u8::is_ascii_digit) {
-                4
-            } else {
-                2
-            }
-        // SAFETY: this function accepts a code page and a single byte by value.
-        } else if unsafe { IsDBCSLeadByteEx(page, first) } != 0 {
-            2
-        } else {
-            1
-        };
-        if remaining.len() < length {
-            break;
-        }
-        offset += length;
-    }
-    offset
-}
-
-#[cfg(windows)]
-fn decode_code_page(page: u32, bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-    let Ok(length) = i32::try_from(bytes.len()) else {
-        return String::from_utf8_lossy(bytes).into_owned();
-    };
-    // SAFETY: the input slice has length bytes; a null output with zero
-    // capacity requests the required size. The second call owns that buffer.
-    let needed =
-        unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), length, std::ptr::null_mut(), 0) };
-    if needed > 0 {
-        let mut units = vec![0; needed as usize];
-        let written = unsafe {
-            MultiByteToWideChar(page, 0, bytes.as_ptr(), length, units.as_mut_ptr(), needed)
-        };
-        if written > 0 {
-            return String::from_utf16_lossy(&units[..written as usize]);
-        }
-    }
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ScrcpyWindowSession {
     pub pid: u32,
@@ -370,8 +308,14 @@ enum StartIntent {
     ConfirmReplacement(String),
     SwitchDisplay,
 }
+#[derive(Clone, Copy)]
+enum ToolSource {
+    Catalog,
+    Standalone,
+}
 struct Pending {
     tool: ToolDefinition,
+    source: ToolSource,
     values: Values,
     victim: String,
 }
@@ -401,6 +345,7 @@ impl Sessions {
         &mut self,
         events: &EventSender,
         tool: ToolDefinition,
+        source: ToolSource,
         values: Values,
         victim_id: &str,
     ) {
@@ -417,6 +362,7 @@ impl Sessions {
         });
         self.pending = Some(Pending {
             tool,
+            source,
             values,
             victim: victim_id.into(),
         });
@@ -502,7 +448,24 @@ impl ExecutionCoordinator {
     }
     /// Resolve the effective bundled or user tool at the time the shell requests it.
     pub async fn start_tool(&self, id: &str, values: Values) -> AppResult<CapacityDecision> {
-        self.start(self.resolve_tool(id)?, values).await
+        self.start_tool_with_revision(id, values, None).await
+    }
+
+    /// Check the confirmed revision against the same definition that will run
+    /// or be queued for a capacity replacement.
+    pub async fn start_tool_with_revision(
+        &self,
+        id: &str,
+        values: Values,
+        expected_revision: Option<u32>,
+    ) -> AppResult<CapacityDecision> {
+        let _gate = self.gate.lock().await;
+        let tool = self.resolve_tool(id)?;
+        if expected_revision.is_some_and(|revision| revision != tool.revision) {
+            return Err(AppError::Conflict("脚本已更新，请重新确认运行".into()));
+        }
+        self.start_locked(tool, ToolSource::Catalog, values, StartIntent::New)
+            .await
     }
     fn resolve_tool(&self, id: &str) -> AppResult<ToolDefinition> {
         match self.scripts.resolve(id) {
@@ -542,7 +505,12 @@ impl ExecutionCoordinator {
             ("displayId".into(), Value::from(display_id)),
         ]);
         match self
-            .start_locked(tool, values, StartIntent::SwitchDisplay)
+            .start_locked(
+                tool,
+                ToolSource::Catalog,
+                values,
+                StartIntent::SwitchDisplay,
+            )
             .await?
         {
             CapacityDecision::StartScrcpy => Ok(()),
@@ -551,11 +519,19 @@ impl ExecutionCoordinator {
     }
     pub async fn start(&self, tool: ToolDefinition, values: Values) -> AppResult<CapacityDecision> {
         let _gate = self.gate.lock().await;
-        self.start_locked(tool, values, StartIntent::New).await
+        // Direct callers may supply a standalone definition with no catalog entry.
+        let source = match self.resolve_tool(&tool.id) {
+            Ok(_) => ToolSource::Catalog,
+            Err(AppError::NotFound(_)) => ToolSource::Standalone,
+            Err(error) => return Err(error),
+        };
+        self.start_locked(tool, source, values, StartIntent::New)
+            .await
     }
     async fn start_locked(
         &self,
         tool: ToolDefinition,
+        source: ToolSource,
         values: Values,
         intent: StartIntent,
     ) -> AppResult<CapacityDecision> {
@@ -598,7 +574,7 @@ impl ExecutionCoordinator {
             match &decision {
                 CapacityDecision::Replace { victim_id } if !matches!(&intent, StartIntent::ConfirmReplacement(id) if id == victim_id) =>
                 {
-                    state.request_replacement(&self.events, tool, values, victim_id);
+                    state.request_replacement(&self.events, tool, source, values, victim_id);
                     return Ok(decision);
                 }
                 CapacityDecision::Start
@@ -642,7 +618,7 @@ impl ExecutionCoordinator {
             self.stop_locked(victim_id).await;
             let mut state = self.sessions.lock();
             if let CapacityDecision::Replace { victim_id } = state.decide(&policy, &tool) {
-                state.request_replacement(&self.events, tool, values, &victim_id);
+                state.request_replacement(&self.events, tool, source, values, &victim_id);
                 return Ok(CapacityDecision::Replace { victim_id });
             }
         }
@@ -777,8 +753,16 @@ impl ExecutionCoordinator {
             .pending
             .take()
             .ok_or_else(|| AppError::NotFound("pending replacement".into()))?;
+        // Reject edits (including a restore with the same revision) and deletions
+        // before preparing the command or stopping the confirmed victim.
+        if matches!(pending.source, ToolSource::Catalog)
+            && self.resolve_tool(&pending.tool.id)? != pending.tool
+        {
+            return Err(AppError::Conflict("脚本已更新，请重新确认运行".into()));
+        }
         self.start_locked(
             pending.tool,
+            pending.source,
             pending.values,
             StartIntent::ConfirmReplacement(pending.victim),
         )

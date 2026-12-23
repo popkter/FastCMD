@@ -26,6 +26,7 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 ### 1. Tools, Custom Scripts, Execution & Console
 - `list_tools`: `{ "query"?: string, "mode"?: "added_time"|"name"|"usage"|"custom", "section"?: "custom"|"preset" }` -> `ToolDefinition[]`
 - `get_tool`: `{ "tool_id": string }` -> `ToolDefinition`
+- `get_tool_catalog`: `{ "mode"?: "added_time"|"name"|"usage"|"custom", "section"?: "custom"|"preset", "parameter_tool_ids"?: string[] }` -> `{ "custom_tools": CustomToolMetadataConfig, "running_tools": string[], "tools": (ToolDefinition & { "adb_analysis": { "uses_adb": bool, "needs_device": bool, "explicit_target": bool, "reason": string } })[], "parameter_values": object }` — one round trip for the whole tool list. `mode` defaults to `custom_tools.sort_mode`; each tool entry is the plain `ToolDefinition` JSON plus an `adb_analysis` object identical to the `analyze_tool_adb` response; `parameter_values` maps each requested tool ID that exists to its effective parameter value object (unknown IDs are skipped, not an error).
 - `create_custom_tool`: `{ "tool": ToolDefinition }` -> `ToolDefinition`
 - `update_custom_tool`: `{ "tool": ToolDefinition }` -> `ToolDefinition`
 - `delete_custom_tool`: `{ "tool_id": string }` -> `null`
@@ -35,13 +36,13 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `export_script_clipboard`: `{ "tool_id": string }` -> `string`
 - `import_script_clipboard`: `{ "text": string, "replace_id"?: string }` -> `ToolDefinition` (if duplicate without `replace_id`, returns error `code: "conflict"` with message containing existing id, OR supports `inspect_clipboard_import`!)
 - `inspect_clipboard_import`: `{ "text": string }` -> `{ "tool": ToolDefinition, "duplicate": bool, "existing_title": string|null }`
-- `run_tool`: `{ "tool_id": string, "values": object }` -> `CapacityDecision` (`{"decision":"start"}` | `{"decision":"start_scrcpy"}` | `{"decision":"already_running"}` | `{"decision":"replacement_pending"}` | `{"decision":"replace","victim_id":string}`)
+- `run_tool`: `{ "tool_id": string, "values": object, "expected_revision"?: u32 }` -> `CapacityDecision` (`{"decision":"start"}` | `{"decision":"start_scrcpy"}` | `{"decision":"already_running"}` | `{"decision":"replacement_pending"}` | `{"decision":"replace","victim_id":string}`). A stale `expected_revision` returns `conflict` before execution or replacement.
 - `stop_tool`: `{ "tool_id": string }` -> `bool`
 - `running_tools`: `{}` -> `string[]`
 - `project_scrcpy_display` accepts `{"serial": string, "display_id": number}` and returns `null` on success. The serial must identify a device and the display ID must be an integer from 0 to 2147483647. This starts the projection preset when idle, reuses the same device and display, or waits for its old process to exit before starting the selected target.
 - `scrcpy_window_session` returns `{"pid": number, "title": string}` for the active Windows embedded projection, or `null`. Pass `{}` and refresh after projection execution state changes.
 - `stop_scrcpy_window_session` accepts `{"pid": number, "title": string}` and returns true when it stops that exact launch. Stale window notifications return false.
-- `confirm_replacement`: `{}` -> `CapacityDecision`
+- `confirm_replacement`: `{}` -> `CapacityDecision`. Revalidates the requested script before stopping the running task. An edited script returns `conflict`, a deleted script returns `not_found`. Both consume the pending request and leave the running task intact.
 - `cancel_replacement`: `{}` -> `bool`
 - `get_console_snapshot`: `{ "tool_id": string }` -> `ConsoleLine[]`
 - `clear_console`: `{ "tool_id": string }` -> `ConsoleDelta`
@@ -132,12 +133,12 @@ Pending inspection and clearing return `busy` while a download is active, so val
 - `video_prepare_proxy`: `{ "height": number }` -> `string` (proxy path)
 
 ### 5. Floating Launcher State & Geometry
-- `launcher_get_state`: `{}` -> `LauncherState`
+- `launcher_get_state`: `{}` -> `LauncherState` (`style` is `"panel"|"card"`; the legacy `returning_cards` field and `launcher_return_card` are gone)
 - `launcher_set_visible`: `{ "visible": bool }` -> `null`
-- `launcher_set_expanded`: `{ "expanded": bool }` -> `null`
+- `launcher_set_expanded`: `{ "expanded": bool }` -> `null`. Only the `"card"` style can hold `expanded == true`; the call is a no-op for `"panel"`.
 - `launcher_set_pinned`: `{ "pinned": bool }` -> `null`
-- `launcher_set_style`: `{ "style": "default"|"decade"|"zio" }` -> `null`
+- `launcher_set_style`: `{ "style": "panel"|"card" }` -> `null`. Switching to `"panel"` collapses the drawer (`expanded` becomes `false`). Persisted legacy styles map on load: `"card"`/`"default"` -> `"card"`, `"panel"`/`"decade"`/`"zio"`/unknown -> `"panel"`.
 - `launcher_open_card`: `{ "tool_id": string }` -> `null`
-- `launcher_return_card`: `{ "tool_id": string }` -> `null`
 - `launcher_close_card`: `{ "tool_id": string }` -> `null`
-- `launcher_compute_geometry`: `{ "area": { "x", "y", "width", "height" }, "closed": { "width", "height" }, "expanded": { "width", "height" }, "ratio": number }` -> `[Rect, Rect]`
+- `launcher_compute_geometry`: `{ "area": { "x", "y", "width", "height" }, "closed": { "width", "height" }, "expanded": { "width", "height" }, "ratio": number }` -> `[Rect, Rect]` (both styles use the shared edge-drawer geometry: closed notch at the right edge, open drawer to its left)
+- `validate_global_hotkey`: `{ "hotkey": string }` -> `{ "valid": bool, "normalized": string, "error": string }`. On success `normalized` is the canonical chord in `Ctrl+Alt+Shift+Win+<Key>` order (e.g. `" ctrl+alt+k "` -> `"Ctrl+Alt+K"`); on failure `normalized` is empty and `error` explains why. Requires at least one modifier and exactly one primary key. Supported primary keys: `A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Tab`, `Enter` (alias `Return`), `Backquote` (aliases `` ` ``/`~`), `Minus`, `Equal`, `BracketLeft`, `BracketRight`, `Backslash`, `Semicolon`, `Quote`, `Comma`, `Period`, `Slash`, `Insert`, `Delete` (alias `Del`), `Home`, `End`, `PageUp` (alias `PgUp`), `PageDown` (alias `PgDown`), `Up`, `Down`, `Left`, `Right`. Reserved system combinations are rejected: `Alt+Tab`, `Alt+F4`, `Ctrl+Alt+Delete`, `Win+L`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+A`, `Ctrl+S`, `Ctrl+Shift+Esc`.

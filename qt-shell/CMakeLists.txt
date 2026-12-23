@@ -49,10 +49,12 @@ set(QOBJECT_HEADERS
     src/controllers/preset_controller.h
     src/controllers/video_preview_controller.h
     src/controllers/floating_launcher_controller.h
+    src/controllers/command_palette_controller.h
     src/platform/window_chrome.h
     src/platform/desktop_backdrop.h
     src/platform/system_tray.h
     src/platform/single_instance.h
+    src/platform/global_hotkey.h
 )
 
 qt6_wrap_cpp(FASTCMD_MOC_SOURCES ${QOBJECT_HEADERS})
@@ -74,10 +76,12 @@ set(FASTCMD_CONTROLLER_SOURCES
     src/controllers/preset_controller.cpp
     src/controllers/video_preview_controller.cpp
     src/controllers/floating_launcher_controller.cpp
+    src/controllers/command_palette_controller.cpp
     src/platform/window_chrome.cpp
     src/platform/desktop_backdrop.cpp
     src/platform/system_tray.cpp
     src/platform/single_instance.cpp
+    src/platform/global_hotkey.cpp
     src/platform/scrcpy_window_host.cpp
     ${FASTCMD_SCRCPY_MOC}
     ${FASTCMD_MOC_SOURCES}
@@ -209,7 +213,8 @@ if(WIN32 AND BUILD_TESTING)
         endif()
     endforeach()
     target_compile_definitions(controller_parity_test PRIVATE
-        FASTCMD_TEST_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/../resources")
+        FASTCMD_TEST_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/../resources"
+        FASTCMD_QML_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml")
     add_test(NAME controller_parity_test COMMAND controller_parity_test)
     set_tests_properties(controller_parity_test PROPERTIES TIMEOUT 240)
     # Preserve PATH for external runtimes, while preferring the configured Qt and Rust DLLs.

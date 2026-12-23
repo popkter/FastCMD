@@ -8,6 +8,7 @@
 
 class QApplication;
 class AppController;
+class QAction;
 class QMenu;
 class QSystemTrayIcon;
 
@@ -27,9 +28,13 @@ public:
     Q_INVOKABLE void quit_application() { quitApplication(); }
     Q_INVOKABLE void notify_hidden();
     Q_INVOKABLE void show_window();
+    // Updates the palette menu action label to "自定义脚本 (<shortcut>)"
+    // or plain "自定义脚本" when the shortcut is disabled or empty.
+    Q_INVOKABLE void setPaletteShortcutHint(const QString &shortcut);
 
 signals:
     void quittingChanged();
+    void commandPaletteRequested();
 
 private:
     void buildMenu(bool preset);
@@ -41,6 +46,7 @@ private:
     std::unique_ptr<QMenu> m_menu;
     QMenu *m_presetMenu;
     QMenu *m_recentMenu;
+    QAction *m_paletteAction = nullptr;
     bool m_available = false;
     bool m_quitting = false;
     bool m_notified = false;

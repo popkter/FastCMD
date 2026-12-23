@@ -30,7 +30,7 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
     - `updateScrcpyGeometry(x, y, width, height, visible, overlayActive)` lowers the embedded scrcpy child behind the main window's in-app overlay while `overlayActive` is true: input to the child is blocked, its last frame is handed off through `scrcpyBackingActive` / `scrcpyBackingImageUrl` (`image://scrcpy/frame?v=<revision>`) together with `scrcpyBackingRect` (the exact logical geometry of the native video surface in parent window coordinates), and the native child is hidden once the backing frame is presented, restoring it when the overlay clears. Switching pages captures the session's last frame before hiding the child after the destination frame and reuses the session on return; returning while the overlay is already open restores the cached frame immediately, and after the overlay clears the backing stays up for one extra frame swap so the restored child never flashes dark.
     - `QQuickImageProvider *createScrcpyImageProvider() const;` (registered on `QQmlApplicationEngine` as `"scrcpy"`, sharing a thread-safe frame cache `std::shared_ptr` so the engine owns and deletes it safely).
     - `parameterValuesFor(toolId)`, `selectedParameterValues()`, `updateParameterValue(id, value, immediate=false)`, `resetParameterValue(id)`, `resetParameterValues()`: shared working values; text edits flush after 300 ms and before navigation, execution, definition changes and shutdown.
-    - `toolParameterValuesChanged(toolId)`: live updates for the selected tool and every open session. `ToolSessionController` exposes `parameterValues()` and the same update/reset invokables scoped to its tool, with `parameterValuesChanged()`.
+    - `toolParameterValuesChanged(toolId)`: live updates for the selected tool and every open session. `ToolSessionController` exposes `parameterValues()` and the same update/reset invokables scoped to its tool, with `parameterValuesChanged()` and `consoleDelta(bool reset, int trimmedLines, const QString &appendedText)` (the per-tool console increment).
     - `Q_INVOKABLE void navigate(const QString &section);`
     - `Q_INVOKABLE void selectTool(const QString &toolId);`
     - `Q_INVOKABLE void reloadTools();`
@@ -40,7 +40,14 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
     - `Q_INVOKABLE void setCardOpen(const QString &toolId, bool open);`
     - `ToolListModel *toolsModel() const;`
     - `Q_INVOKABLE QObject *createToolSession(const QString &toolId);` (for `RecentToolDialog` standalone card windows!)
-  - Signals: `void toolsChanged();`, `void recentToolsChanged();`, `void selectedToolChanged();`
+  - Shared read-only state for sibling controllers (zero extra FFI calls):
+    - `QVariantList customToolsSnapshot() const;` — the processed tool maps for `section == "custom"` in current sort order, including the derived `uses_android_device` / `requires_android_device` / `android_explicit_target` / `android_detection_reason` fields.
+    - `const QSet<QString> &runningToolIds() const;`
+  - `reloadTools()` fills everything through the single batched `get_tool_catalog` RPC (tools + `adb_analysis`, `custom_tools` metadata incl. sort mode, running set, batched parameter values) — no per-tool `analyze_tool_adb` / `get_parameter_values` calls.
+  - Structured console increment (QML consoles apply these instead of re-binding the full `consoleText`):
+    - `void toolConsoleDelta(const QString &toolId, bool reset, int trimmedLines, const QString &appendedText);` — replaying the stream reproduces `consoleFor(toolId)` byte for byte; `reset` replaces the text with `appendedText`, otherwise `trimmedLines` lines leave the head and `appendedText` is appended.
+    - `void consoleDelta(bool reset, int trimmedLines, const QString &appendedText);` — selected-tool projection, emitted when `toolId == m_selected`.
+  - Signals: `void toolsChanged();`, `void recentToolsChanged();`, `void selectedToolChanged();`, `void runningToolsChanged();` (fires whenever the running tool id set changes, through both reloads and `execution_state_changed` events)
 
 ## 2. `src/controllers/` (Owned by Codex Session 3)
 - **`src/controllers/developer_console_controller.h`** -> `class DeveloperConsoleController : public QObject`
@@ -83,6 +90,11 @@ Every parallel Codex session MUST adhere strictly to these exact class names, he
 - **`src/controllers/floating_launcher_controller.h`** -> `class FloatingLauncherController : public QObject`
   - Constructor: `explicit FloatingLauncherController(RustBridge *bridge, AppController *appController, SettingsController *settingsController, QObject *parent = nullptr);`
   - Public methods: `void setMainWindow(QWindow *window);`, `Q_INVOKABLE void shutdown();`
+  - `refreshTools()` synchronizes its `ToolListModel`, `runningScriptCount` and drawer filtering from `AppController::customToolsSnapshot()` / `runningToolIds()` (zero FFI calls); only a non-empty search query still goes through the Rust `list_tools(query=...)`. Running-state changes arrive through `AppController::runningToolsChanged`, replacing the controller's own `execution_state_changed` event listener (the `launcher_state_changed` listener stays).
+- **`src/controllers/command_palette_controller.h`** -> `class CommandPaletteController : public QObject`
+  - Constructor: `explicit CommandPaletteController(RustBridge *bridge, AppController *appController, QObject *parent = nullptr);`
+  - `refreshTools()` synchronizes its `ToolListModel` from `AppController::customToolsSnapshot()` / `runningToolIds()` (zero FFI calls) and listens to `AppController::runningToolsChanged` for live running-state sync; a non-empty search query still goes through the Rust `list_tools(query=...)` for pinyin/tag matching.
+  - Signal: `void consoleDelta(bool reset, int trimmedLines, const QString &appendedText);` — selected-tool projection of `AppController::toolConsoleDelta` for the palette's QML console.
 
 ## 4. QML Context Properties Registered in `src/main.cpp`
 - `engine.addImageProvider(QStringLiteral("video"), videoPreviewController->createImageProvider());`
