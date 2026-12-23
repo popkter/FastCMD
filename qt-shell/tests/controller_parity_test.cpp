@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
+#include <vterm.h>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -1351,6 +1352,49 @@ void videoMissingPlugin() {
     controller.shutdown();
     plugins.shutdown();
 }
+// ConPTY can move the cursor, redraw a line or toggle cursor visibility even
+// between letters. Match the same screen text as the desktop terminal.
+class ProbeTerminal {
+public:
+    static constexpr int columns = 256, rows = 40;
+
+    ProbeTerminal() {
+        vterm_set_utf8(vt.get(), 1);
+        screen = vterm_obtain_screen(vt.get());
+        clear();
+    }
+    void clear() { vterm_screen_reset(screen, 1); }
+    void feed(const QString &chunk) {
+        const auto bytes = chunk.toUtf8();
+        vterm_input_write(vt.get(), bytes.constData(), bytes.size());
+        vterm_screen_flush_damage(screen);
+    }
+    QString text() const {
+        const VTermRect area{0, rows, 0, columns};
+        const auto size = vterm_screen_get_text(screen, nullptr, 0, area);
+        QByteArray bytes(static_cast<qsizetype>(size), Qt::Uninitialized);
+        vterm_screen_get_text(screen, bytes.data(), size, area);
+        return QString::fromUtf8(bytes).trimmed();
+    }
+private:
+    std::unique_ptr<VTerm, decltype(&vterm_free)> vt{vterm_new(rows, columns), vterm_free};
+    VTermScreen *screen;
+};
+
+void terminalProbeRendering() {
+    ProbeTerminal probe;
+    probe.feed("scrcpy --version; 'FC_' + 'SUCCESS'\r\ns\x1b[?2");
+    probe.feed("5lcrcpy\x1b[?25h \x1b[32m4.0\x1b[m\r\n");
+    CHECK(probe.text().contains(QRegularExpression("scrcpy [0-9]")));
+    CHECK(!probe.text().contains("FC_SUCCESS"));
+    probe.feed("FC_SU\x1b[?25lCCESS\x1b[?25h");
+    CHECK(probe.text().contains("FC_SUCCESS"));
+    probe.clear();
+    CHECK(probe.text().isEmpty());
+    probe.feed("\x1b]0;FC_SUCCESS\a" "scrcpy 4.0\r\x1b[2Kcommand failed");
+    CHECK(probe.text() == "command failed");
+}
+
 void verifyBundledCommands(Workspace &w) {
     const auto saved = w.call("get_config").toObject();
     QString output;
@@ -1412,32 +1456,38 @@ void verifyBundledCommands(Workspace &w) {
         }
     }
 
+    ProbeTerminal probe;
     console.ensureStarted();
     WAIT(console.running());
     tab = console.activeTerminalTabId();
-    QObject::connect(&console, &DeveloperConsoleController::terminalData, &console,
-        [&](const QString &id, const QString &text) { if (id == tab) output += text; });
-    console.resizeTerminal(180, 40);
+    QObject listener;
+    QObject::connect(&console, &DeveloperConsoleController::terminalData, &listener,
+        [&](const QString &id, const QString &text) { if (id == tab) probe.feed(text); });
+    console.resizeTerminal(ProbeTerminal::columns, ProbeTerminal::rows);
     console.terminalReady();
-    // ConPTY can insert color resets even between characters of native output.
-    const QRegularExpression colors(R"(\x1b\[[0-9;]*m)");
-    const auto terminalText = [&] { return QString(output).remove(colors); };
+    const auto waitForMarker = [&](const QString &marker, int timeout) {
+        const bool found = waitFor([&] { return probe.text().contains(marker); }, timeout);
+        CHECK_INFO(found, "Missing " + marker + "\n" + probe.text());
+    };
     CHECK(console.writeInputToTab(tab, "'FC_' + 'READY'\r"));
-    CHECK_INFO(waitFor([&] { return terminalText().contains("FC_READY"); }, 30000), output);
+    waitForMarker("FC_READY", 30000);
+    int sequence = 0;
     for (const auto &[command, expected] : probes) {
-        output.clear();
-        // Split the marker so the echoed input cannot satisfy the assertion.
-        const auto input = command + "; if ($? -and $LASTEXITCODE -eq 0) { 'FC_' + 'SUCCESS' }\r";
+        probe.clear();
+        // Neither echoed input nor a redraw of a previous result can complete this probe.
+        const auto suffix = QStringLiteral("SUCCESS_%1").arg(++sequence);
+        const auto input = command + "; if ($? -and $LASTEXITCODE -eq 0) { 'FC_' + '" + suffix + "' }\r";
         CHECK(console.writeInputToTab(tab, input));
-        CHECK_INFO(waitFor([&] { return terminalText().contains("FC_SUCCESS"); }, 20000), output);
-        CHECK_INFO(terminalText().contains(QRegularExpression(expected)), output);
+        waitForMarker("FC_" + suffix, 20000);
+        const auto visible = probe.text();
+        CHECK_INFO(visible.contains(QRegularExpression(expected)), command + "\n" + visible);
     }
-    output.clear();
+    probe.clear();
     CHECK(console.writeInputToTab(tab,
         "python3 -c 'import sys; sys.exit(12)' && 'FC_' + 'WRONG'; "
         "if (!$? -and $LASTEXITCODE -eq 12) { 'FC_' + 'FAILED_AS_EXPECTED' }\r"));
-    CHECK_INFO(waitFor([&] { return terminalText().contains("FC_FAILED_AS_EXPECTED"); }, 20000), output);
-    CHECK_INFO(!terminalText().contains("FC_WRONG"), output);
+    waitForMarker("FC_FAILED_AS_EXPECTED", 20000);
+    CHECK_INFO(!probe.text().contains("FC_WRONG"), probe.text());
 }
 
 void verifyVideo(const QString &resources, bool packaged, const QString &archive, const QString &seedRoot = {}) {
@@ -2637,6 +2687,7 @@ int main(int argc, char **argv) {
         {"androidDeviceStartup", androidDeviceStartup},
         {"primaryNavigation", primaryNavigation},
         {"terminal", terminal}, {"terminalRuntimeRefresh", terminalRuntimeRefresh},
+        {"terminalProbeRendering", terminalProbeRendering},
         {"terminalPersistence", terminalPersistence},
         {"scripts", scripts}, {"rememberedParameters", rememberedParameters}, {"settingsAndPlugins", settingsAndPlugins},
         {"consoleDeltaParity", consoleDeltaParity}, {"toolCatalogSharedState", toolCatalogSharedState},
