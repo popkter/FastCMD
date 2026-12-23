@@ -52,6 +52,9 @@ CommandPaletteController::CommandPaletteController(RustBridge *bridge, AppContro
             &CommandPaletteController::toolParameterValuesChanged);
     connect(m_app, &AppController::executionCapacityRequested, this,
             &CommandPaletteController::executionCapacityRequested);
+    connect(m_app, &AppController::executionReplacementFailed, this, [this](const QString &message) {
+        if (m_visible) emit toastRequested(message, true);
+    });
     connect(m_app, &AppController::toolSortModeChanged, this, [this] {
         emit toolSortModeChanged();
         if (!m_stopped) scheduleRefresh();
@@ -60,6 +63,12 @@ CommandPaletteController::CommandPaletteController(RustBridge *bridge, AppContro
             &CommandPaletteController::pythonDoctorStateChanged);
     connect(m_app, &AppController::pythonDoctorWarning, this, [this](const QString &message) {
         emit toastRequested(message, true);
+    });
+    connect(m_app, &AppController::pythonDoctorInstallSuggestion, this, [this] {
+        // Main.qml hosts the confirmation, even if the palette lost focus during the check.
+        if (m_stopped || !m_main) return;
+        closePalette(false);
+        if (!mainWindowActive()) reactivateMainWindow();
     });
     refreshTools();
 }

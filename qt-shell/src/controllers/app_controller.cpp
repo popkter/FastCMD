@@ -146,12 +146,12 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
             setToolStatus(id,status);
             if (id==scrcpyToolId) emit scrcpyRunningChanged();
             if (id==m_selected) emit runningChanged();
-            refreshMetadata(); emit toolUsageChanged(id); emit recentToolsChanged();
+            refreshMetadata(); emit toolUsageChanged(id);
         } else if (type==QStringLiteral("execution_capacity_requested")) {
             const auto victim=p.value(QStringLiteral("victim_tool_id")).toString();
-            const auto requested=p.value(QStringLiteral("requested_tool_id")).toString();
+            m_pendingReplacementId=p.value(QStringLiteral("requested_tool_id")).toString();
             emit executionCapacityRequested(p.value(QStringLiteral("victim_title")).toString(titleOf(toolData(victim))),
-                                            titleOf(toolData(requested)));
+                                            titleOf(toolData(m_pendingReplacementId)));
         }
     });
     const auto config=bridge->invoke(QStringLiteral("get_config")).object();
@@ -247,9 +247,18 @@ QString AppController::sectionTitle() const {
 void AppController::refreshMetadata() {
     const auto r=m_bridge->invoke(QStringLiteral("get_config"));
     if (!r.ok) return;
-    m_metadata=r.object().value(QStringLiteral("custom_tools")).toObject();
-    const auto sort=m_metadata.value(QStringLiteral("sort_mode")).toString(QStringLiteral("added_time"));
-    if (m_sort!=sort) { m_sort=sort; emit toolSortModeChanged(); }
+    const auto metadata = r.object().value(QStringLiteral("custom_tools")).toObject();
+    const auto sort = metadata.value(QStringLiteral("sort_mode")).toString(QStringLiteral("added_time"));
+    // Keep the shared snapshot in Rust's order, including name/id tie breaks.
+    // A run emits both start and finish events but only increments usage once.
+    if (sort != m_sort || (sort == QStringLiteral("usage")
+            && metadata.value(QStringLiteral("usage_count")) != m_metadata.value(QStringLiteral("usage_count")))) {
+        reloadToolData(false);
+        return;
+    }
+    const bool recentChanged = metadata.value(QStringLiteral("recent_tools")) != m_metadata.value(QStringLiteral("recent_tools"));
+    m_metadata = metadata;
+    if (recentChanged) emit recentToolsChanged();
 }
 void AppController::reloadTools() {
     reloadToolData(true);
@@ -597,8 +606,23 @@ void AppController::dispatchProjection(ProjectionRequest request) {
         if (m_selected == scrcpyToolId) emit runningChanged();
     });
 }
-void AppController::confirmExecutionReplacement() { const auto r=m_bridge->invoke(QStringLiteral("confirm_replacement")); if (!r.ok) setToolStatus(m_selected,r.errorMessage); }
-void AppController::cancelExecutionReplacement() { m_bridge->invoke(QStringLiteral("cancel_replacement")); }
+void AppController::confirmExecutionReplacement() {
+    const auto requested = m_pendingReplacementId;
+    m_pendingReplacementId.clear();
+    const auto result = m_bridge->invoke(QStringLiteral("confirm_replacement"));
+    if (result.ok) return;
+    auto message = result.errorMessage;
+    if (result.errorCode == QStringLiteral("conflict"))
+        message = QStringLiteral("脚本已变更，请重新确认运行。");
+    else if (result.errorCode == QStringLiteral("not_found"))
+        message = QStringLiteral("脚本或替换请求已失效，已取消替换。");
+    if (m_raw.contains(requested)) setToolStatus(requested, message);
+    emit executionReplacementFailed(message);
+}
+void AppController::cancelExecutionReplacement() {
+    m_pendingReplacementId.clear();
+    m_bridge->invoke(QStringLiteral("cancel_replacement"));
+}
 qsizetype AppController::appendLine(Console &c,const QString &line,bool fromRust) {
     c.lines.push_back({line,fromRust}); c.characters+=line.size();
     qsizetype evicted=0;
@@ -974,74 +998,66 @@ bool AppController::checkPythonDependenciesFor(const QString &toolId) {
     // The Python doctor state is shared app-wide: the palette and the main
     // window both observe these signals, so results are never dropped when
     // the main window selection moves while a check runs.
-    m_bridge->invokeAsync(QStringLiteral("python_doctor_check"),args,this,
-        [this](const RustResult &r) {
-            m_pythonChecking=false; emit pythonDoctorStateChanged();
-            if (!r.ok) {
-                m_lastDoctorArgs = {};
-                emit pythonDoctorWarning(r.errorMessage);
-                return;
-            }
-            const auto report=r.object();
-            const auto error=report.value(QStringLiteral("error")).toString();
-            if (!error.isEmpty()) {
-                m_lastDoctorArgs = {};
-                emit pythonDoctorWarning(QStringLiteral("Python 环境检查失败，请检查插件设置：")+error);
-                return;
-            }
-            QStringList missing;
-            for (const auto &v:report.value(QStringLiteral("missing")).toArray()) missing.append(v.toString());
-            if (missing.isEmpty()) m_lastDoctorArgs = {};
-            emit pythonDoctorWarning(missing.isEmpty()?QStringLiteral("未发现缺失的 Python 依赖"):QStringLiteral("发现缺失的 Python 依赖，请确认后安装。"));
-            if (!missing.isEmpty()) emit pythonDoctorInstallSuggestion(missing.join(QStringLiteral(", ")));
-        });
+    m_bridge->invokeAsync(QStringLiteral("python_doctor_check"), args, this,
+        [this](const RustResult &result) { finishPythonDoctorCheck(result); });
     return true;
 }
-bool AppController::installPythonDependencies(const QString &packages) {
-    if (pythonRuntimeBusy() || m_pythonChecking) return false;
-    QJsonArray list;
-    QSet<QString> attempted;
-    for (const auto &name : packages.split(QRegularExpression(QStringLiteral("[,\\s]+")), Qt::SkipEmptyParts)) {
-        list.append(name);
-        attempted.insert(name.trimmed().toLower());
+void AppController::finishPythonDoctorCheck(const RustResult &result) {
+    const bool recheck = m_pythonInstalling;
+    m_pythonChecking = false;
+    m_pythonInstalling = false;
+    const auto report = result.object();
+    const auto packages = report.value(QStringLiteral("missing"));
+    auto error = result.ok ? report.value(QStringLiteral("error")).toString() : result.errorMessage;
+    if (error.isEmpty() && (!result.ok || !packages.isArray()))
+        error = QStringLiteral("未收到有效的依赖检查结果");
+
+    // Retain the original source/path on failed rechecks so the user can retry.
+    if (!error.isEmpty()) {
+        if (!recheck) m_lastDoctorArgs = {};
+        emit pythonDoctorStateChanged();
+        if (recheck)
+            emit pythonDependencyInstallFinished(false, QStringLiteral("Python 依赖复检失败：") + error);
+        else
+            emit pythonDoctorWarning(QStringLiteral("Python 环境检查失败，请检查插件设置：") + error);
+        return;
     }
+    QStringList missing;
+    for (const auto &value : packages.toArray()) missing.append(value.toString());
+    if (missing.isEmpty()) m_lastDoctorArgs = {};
+    emit pythonDoctorStateChanged();
+    if (missing.isEmpty()) {
+        if (recheck) emit pythonDependencyInstallFinished(true, QStringLiteral("依赖已安装"));
+        else emit pythonDoctorWarning(QStringLiteral("未发现缺失的 Python 依赖"));
+        return;
+    }
+    // Both previously attempted and newly discovered packages need confirmation.
+    if (recheck)
+        emit pythonDependencyInstallFinished(false, QStringLiteral("复检仍发现缺失的 Python 依赖，请确认后继续安装。"));
+    else
+        emit pythonDoctorWarning(QStringLiteral("发现缺失的 Python 依赖，请确认后安装。"));
+    emit pythonDoctorInstallSuggestion(missing.join(QStringLiteral(", ")));
+}
+bool AppController::installPythonDependencies(const QString &packages) {
+    if (pythonRuntimeBusy() || m_pythonChecking || m_lastDoctorArgs.isEmpty()) return false;
+    QJsonArray list;
+    for (const auto &name : packages.split(QRegularExpression(QStringLiteral("[,\\s]+")), Qt::SkipEmptyParts))
+        list.append(name);
     if (list.isEmpty()) return false;
     m_pythonInstalling=true; emit pythonDoctorStateChanged();
     emit pythonDependencyInstallStatus(QStringLiteral("正在安装 Python 依赖…"));
     m_bridge->invokeAsync(QStringLiteral("python_install_dependencies"),{{QStringLiteral("packages"),list}},this,
-        [this, attempted](const RustResult &r) {
-            if (!r.ok || m_lastDoctorArgs.isEmpty()) {
+        [this](const RustResult &r) {
+            if (!r.ok) {
                 m_pythonInstalling = false;
                 emit pythonDoctorStateChanged();
-                emit pythonDependencyInstallFinished(r.ok, r.ok ? QStringLiteral("依赖已安装") : r.errorMessage);
+                emit pythonDependencyInstallFinished(false, r.errorMessage);
                 return;
             }
 
             emit pythonDependencyInstallStatus(QStringLiteral("正在复检 Python 依赖…"));
             m_bridge->invokeAsync(QStringLiteral("python_doctor_check"), m_lastDoctorArgs, this,
-                [this, attempted](const RustResult &checkResult) {
-                    m_pythonInstalling = false;
-                    emit pythonDoctorStateChanged();
-
-                    const auto report = checkResult.object();
-                    QStringList remaining;
-                    bool hasNewMissingPackage = false;
-                    if (checkResult.ok && report.value(QStringLiteral("error")).toString().isEmpty()) {
-                        for (const auto &value : report.value(QStringLiteral("missing")).toArray()) {
-                            const auto name = value.toString();
-                            remaining.append(name);
-                            if (!attempted.contains(name.trimmed().toLower())) hasNewMissingPackage = true;
-                        }
-                    }
-                    if (hasNewMissingPackage) {
-                        emit pythonDoctorWarning(QStringLiteral("已安装所选依赖，但仍发现缺失的传递依赖，请确认后继续安装。"));
-                        emit pythonDoctorInstallSuggestion(remaining.join(QStringLiteral(", ")));
-                        return;
-                    }
-
-                    m_lastDoctorArgs = {};
-                    emit pythonDependencyInstallFinished(true, QStringLiteral("依赖已安装"));
-                });
+                [this](const RustResult &result) { finishPythonDoctorCheck(result); });
         });
     return true;
 }

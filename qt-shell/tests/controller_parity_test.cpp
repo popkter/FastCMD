@@ -57,6 +57,15 @@ struct AndroidControllerTestAccess {
     }
 };
 
+struct AppControllerTestAccess {
+    static void finishRecheck(AppController &app, const RustResult &result) {
+        // Exercise the real post-install callback without running pip.
+        app.m_pythonInstalling = true;
+        app.finishPythonDoctorCheck(result);
+    }
+    static QJsonObject doctorArgs(const AppController &app) { return app.m_lastDoctorArgs; }
+};
+
 struct UpdateControllerTestAccess {
     static void finishCheck(UpdateController &controller, const RustResult &result, bool manual = true) {
         // Exercise the real completion path without a GitHub request. Pending
@@ -816,6 +825,27 @@ void toolCatalogSharedState() {
     WAIT(launcher.runningScriptCount() == 0);
     WAIT(!palette.runningFor(plain));
 
+    // Equal usage falls back to name. Running the second script must reorder
+    // all three unfiltered views without changing their selections.
+    auto *drawer = qobject_cast<ToolListModel *>(launcher.toolsModel());
+    CHECK(drawer);
+    CHECK(app.setToolSortMode(QStringLiteral("usage")));
+    const auto plainAt = [&](int index) {
+        return app.toolsModel()->indexOfTool(plain) == index
+            && palette.toolsModel()->indexOfTool(plain) == index
+            && drawer->indexOfTool(plain) == index;
+    };
+    WAIT(plainAt(1));
+    palette.selectTool(adbTool);
+    CHECK(app.runTool(plain, {}));
+    WAIT(app.usageFor(plain) == 1 && !app.runningFor(plain) && plainAt(0));
+    CHECK(selectedId(app) == plain && palette.selectedToolId() == adbTool);
+    CHECK(app.parameterValuesFor(plain).value("Name").toString() == QStringLiteral("batched"));
+    palette.setToolSearchQuery(QStringLiteral("Catalog"));
+    CHECK(plainAt(0));
+    palette.setToolSearchQuery(QString());
+    CHECK(plainAt(0));
+
     // Tool deletion shrinks the shared snapshot everywhere.
     CHECK(app.deleteTool(adbTool));
     WAIT(palette.toolsModel()->count() == 1);
@@ -1191,6 +1221,61 @@ void settingsAndPlugins() {
     CHECK_INFO(report.value("error").toString().isEmpty(), report.value("error").toString());
     CHECK(report.value("missing").toStringList() == QStringList{missing});
     plugins.shutdown();
+}
+void pythonDoctor() {
+    Workspace w;
+    AndroidController android(&w.bridge);
+    android.stopAutoRefresh();
+    ScrcpyDisplayController displays(&w.bridge, &android);
+    AppController app(&w.bridge, &android, &displays);
+    app.navigate("custom");
+    const QString missing = "fastcmd_parity_nonexistent_7462";
+    CHECK(app.createCommand("Doctor", "", "python", "import " + missing));
+    const auto script = selectedId(app);
+    app.navigate("preset");
+    const auto mainSelection = selectedId(app);
+
+    QWindow mainWindow, paletteWindow;
+    CommandPaletteController palette(&w.bridge, &app);
+    palette.setMainWindow(&mainWindow);
+    palette.attachWindow(&paletteWindow);
+    palette.openFromBackground(script);
+    palette.togglePinned();
+    CHECK(palette.visible() && !mainWindow.isVisible());
+    QStringList suggestions;
+    QObject::connect(&app, &AppController::pythonDoctorInstallSuggestion, &app,
+        [&](const QString &packages) { suggestions.append(packages); });
+    CHECK(palette.checkSelectedPythonDependencies());
+    WAIT(!app.pythonDoctorChecking());
+    CHECK(suggestions == QStringList{missing});
+    CHECK(!palette.visible() && mainWindow.isVisible());
+    CHECK(selectedId(app) == mainSelection);
+
+    const auto args = AppControllerTestAccess::doctorArgs(app);
+    CHECK(args.value("source").toString() == "import " + missing);
+    QList<bool> results;
+    QString status;
+    QObject::connect(&app, &AppController::pythonDependencyInstallFinished, &app,
+        [&](bool success, const QString &message) { results.append(success); status = message; });
+    const auto recheck = [&](const RustResult &result, bool success) {
+        const auto previous = results.size();
+        AppControllerTestAccess::finishRecheck(app, result);
+        CHECK(!app.pythonDependencyInstalling());
+        CHECK(results.size() == previous + 1 && results.last() == success);
+        CHECK(AppControllerTestAccess::doctorArgs(app) == (success ? QJsonObject{} : args));
+    };
+    recheck({false, {}, "io", "script unreadable"}, false);
+    CHECK(status.contains("script unreadable"));
+    recheck({true, QJsonObject{{"error", "probe failed"}, {"missing", QJsonArray{}}}}, false);
+    CHECK(status.contains("probe failed"));
+    recheck({true, QJsonObject{}}, false);
+    CHECK(suggestions.size() == 1);
+    recheck({true, QJsonObject{{"missing", QJsonArray{missing}}}}, false);
+    CHECK(suggestions.size() == 2 && suggestions.last() == missing);
+    recheck({true, QJsonObject{{"missing", QJsonArray{"transitive"}}}}, false);
+    CHECK(suggestions.size() == 3 && suggestions.last() == "transitive");
+    recheck({true, QJsonObject{{"missing", QJsonArray{}}}}, true);
+    CHECK(suggestions.size() == 3);
 }
 void videoMissingPlugin() {
     Workspace w(QStringLiteral(FASTCMD_TEST_RESOURCES), true);
@@ -2115,6 +2200,26 @@ void commandPalette() {
         WAIT(capacity->property("pending").toBool());
         palette.closePalette(false);
         CHECK(!capacity->property("pending").toBool());
+        WAIT(!capacity->property("visible").toBool());
+
+        // An edit during a capacity prompt must leave the victim and its status intact.
+        palette.openFromBackground(beta);
+        CHECK(palette.runSelected({}));
+        WAIT(capacity->property("opened").toBool());
+        CHECK(app.saveTool(beta, "Palette beta", "", "batch", "echo changed"));
+        app.selectTool(longrun);
+        const auto originalStatus = app.statusFor(longrun);
+        QString replacementError;
+        const auto connection = QObject::connect(&palette, &CommandPaletteController::toastRequested,
+            &palette, [&](const QString &message, bool error) { if (error) replacementError = message; });
+        auto *replace = capacity->findChild<QObject *>("confirmReplacementButton");
+        CHECK(replace && QMetaObject::invokeMethod(replace, "clicked"));
+        QObject::disconnect(connection);
+        CHECK(replacementError.contains(QStringLiteral("重新确认")));
+        CHECK(app.statusFor(beta) == replacementError && app.statusFor(longrun) == originalStatus);
+        WAIT(!capacity->property("visible").toBool());
+        CHECK(app.runningFor(longrun) && !app.runningFor(beta));
+        palette.closePalette(false);
         palette.selectTool(longrun);
         palette.stopExecution();
         WAIT(!qmlSelectedRunning());
@@ -2535,6 +2640,7 @@ int main(int argc, char **argv) {
         {"terminalPersistence", terminalPersistence},
         {"scripts", scripts}, {"rememberedParameters", rememberedParameters}, {"settingsAndPlugins", settingsAndPlugins},
         {"consoleDeltaParity", consoleDeltaParity}, {"toolCatalogSharedState", toolCatalogSharedState},
+        {"pythonDoctor", pythonDoctor},
         {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"videoYcgco", videoYcgco},
         {"globalHotkeys", globalHotkeys}, {"commandPalette", commandPalette},
         {"floatingLauncher", floatingLauncher},

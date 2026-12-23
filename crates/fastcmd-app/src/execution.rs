@@ -308,8 +308,14 @@ enum StartIntent {
     ConfirmReplacement(String),
     SwitchDisplay,
 }
+#[derive(Clone, Copy)]
+enum ToolSource {
+    Catalog,
+    Standalone,
+}
 struct Pending {
     tool: ToolDefinition,
+    source: ToolSource,
     values: Values,
     victim: String,
 }
@@ -339,6 +345,7 @@ impl Sessions {
         &mut self,
         events: &EventSender,
         tool: ToolDefinition,
+        source: ToolSource,
         values: Values,
         victim_id: &str,
     ) {
@@ -355,6 +362,7 @@ impl Sessions {
         });
         self.pending = Some(Pending {
             tool,
+            source,
             values,
             victim: victim_id.into(),
         });
@@ -451,11 +459,13 @@ impl ExecutionCoordinator {
         values: Values,
         expected_revision: Option<u32>,
     ) -> AppResult<CapacityDecision> {
+        let _gate = self.gate.lock().await;
         let tool = self.resolve_tool(id)?;
         if expected_revision.is_some_and(|revision| revision != tool.revision) {
             return Err(AppError::Conflict("脚本已更新，请重新确认运行".into()));
         }
-        self.start(tool, values).await
+        self.start_locked(tool, ToolSource::Catalog, values, StartIntent::New)
+            .await
     }
     fn resolve_tool(&self, id: &str) -> AppResult<ToolDefinition> {
         match self.scripts.resolve(id) {
@@ -495,7 +505,12 @@ impl ExecutionCoordinator {
             ("displayId".into(), Value::from(display_id)),
         ]);
         match self
-            .start_locked(tool, values, StartIntent::SwitchDisplay)
+            .start_locked(
+                tool,
+                ToolSource::Catalog,
+                values,
+                StartIntent::SwitchDisplay,
+            )
             .await?
         {
             CapacityDecision::StartScrcpy => Ok(()),
@@ -504,11 +519,19 @@ impl ExecutionCoordinator {
     }
     pub async fn start(&self, tool: ToolDefinition, values: Values) -> AppResult<CapacityDecision> {
         let _gate = self.gate.lock().await;
-        self.start_locked(tool, values, StartIntent::New).await
+        // Direct callers may supply a standalone definition with no catalog entry.
+        let source = match self.resolve_tool(&tool.id) {
+            Ok(_) => ToolSource::Catalog,
+            Err(AppError::NotFound(_)) => ToolSource::Standalone,
+            Err(error) => return Err(error),
+        };
+        self.start_locked(tool, source, values, StartIntent::New)
+            .await
     }
     async fn start_locked(
         &self,
         tool: ToolDefinition,
+        source: ToolSource,
         values: Values,
         intent: StartIntent,
     ) -> AppResult<CapacityDecision> {
@@ -551,7 +574,7 @@ impl ExecutionCoordinator {
             match &decision {
                 CapacityDecision::Replace { victim_id } if !matches!(&intent, StartIntent::ConfirmReplacement(id) if id == victim_id) =>
                 {
-                    state.request_replacement(&self.events, tool, values, victim_id);
+                    state.request_replacement(&self.events, tool, source, values, victim_id);
                     return Ok(decision);
                 }
                 CapacityDecision::Start
@@ -595,7 +618,7 @@ impl ExecutionCoordinator {
             self.stop_locked(victim_id).await;
             let mut state = self.sessions.lock();
             if let CapacityDecision::Replace { victim_id } = state.decide(&policy, &tool) {
-                state.request_replacement(&self.events, tool, values, &victim_id);
+                state.request_replacement(&self.events, tool, source, values, &victim_id);
                 return Ok(CapacityDecision::Replace { victim_id });
             }
         }
@@ -730,8 +753,16 @@ impl ExecutionCoordinator {
             .pending
             .take()
             .ok_or_else(|| AppError::NotFound("pending replacement".into()))?;
+        // Reject edits (including a restore with the same revision) and deletions
+        // before preparing the command or stopping the confirmed victim.
+        if matches!(pending.source, ToolSource::Catalog)
+            && self.resolve_tool(&pending.tool.id)? != pending.tool
+        {
+            return Err(AppError::Conflict("脚本已更新，请重新确认运行".into()));
+        }
         self.start_locked(
             pending.tool,
+            pending.source,
             pending.values,
             StartIntent::ConfirmReplacement(pending.victim),
         )

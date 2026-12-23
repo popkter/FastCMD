@@ -79,6 +79,7 @@ AppDialog {
                 onClicked: root.close()
             }
             DialogActionButton {
+                objectName: "confirmReplacementButton"
                 implicitHeight: Theme.controlHeight
                 text: "停止并运行"
                 primaryAction: true

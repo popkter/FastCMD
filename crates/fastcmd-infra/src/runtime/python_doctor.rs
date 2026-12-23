@@ -166,6 +166,7 @@ fn collect_statement<'a>(words: &[&'a str], modules: &mut BTreeSet<&'a str>) {
 }
 
 // Top-level CPython standard library names across the supported 3.11–3.14 runtimes.
+// Leave distutils to the interpreter probe: Python 3.12 removed it, setuptools can supply it.
 const STDLIB: &str = "
 __future__ _abc _aix_support _android_support _apple_support _ast _ast_unparse _asyncio _bisect
 _blake2 _bz2 _codecs _codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw
@@ -182,7 +183,7 @@ _xxsubinterpreters _zoneinfo _zstd abc aifc annotationlib antigravity argparse a
 asyncio asyncore atexit audioop base64 bdb binascii bisect builtins bz2 cProfile calendar cgi
 cgitb chunk cmath cmd code codecs codeop collections colorsys compileall compression concurrent
 configparser contextlib contextvars copy copyreg crypt csv ctypes curses dataclasses datetime dbm
-decimal difflib dis distutils doctest email encodings ensurepip enum errno faulthandler fcntl
+decimal difflib dis doctest email encodings ensurepip enum errno faulthandler fcntl
 filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob
 graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp importlib inspect io
 ipaddress itertools json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal
@@ -215,6 +216,7 @@ fn probe_missing_packages(
         r#"import contextlib, importlib.util, io, json, sys
 mods = list(sys.argv[1:])
 stdlib = set(getattr(sys, 'stdlib_module_names', ())) | set(sys.builtin_module_names)
+stdlib.discard('distutils')
 missing = []
 for mod in mods:
     if mod in stdlib:
@@ -420,6 +422,33 @@ mod tests {
         );
         assert_eq!(PythonDoctor::pip_package("win32gui"), "pywin32");
         assert_eq!(PythonDoctor::pip_package("PIL"), "Pillow");
+    }
+    #[test]
+    fn probes_direct_distutils_imports() -> Result<(), Box<dyn std::error::Error>> {
+        let imports = PythonDoctor::inspect_source("from distutils.version import LooseVersion");
+        assert_eq!(imports, ["distutils"]);
+
+        // Ignore site-packages so an installed setuptools cannot mask a missing distutils.
+        let isolated = ["-I", "-S"];
+        let Ok(probe) = Command::new("python")
+            .args(isolated)
+            .args([
+                "-c",
+                "import importlib.util; print(importlib.util.find_spec('distutils') is None)",
+            ])
+            .output()
+        else {
+            return Ok(());
+        };
+        if probe.status.success() {
+            let missing = probe_missing_packages(Command::new("python").args(isolated), &imports)?;
+            if String::from_utf8(probe.stdout)?.trim() == "True" {
+                assert_eq!(missing, ["setuptools"]);
+            } else {
+                assert!(missing.is_empty());
+            }
+        }
+        Ok(())
     }
     #[test]
     fn probes_real_python_if_available() {

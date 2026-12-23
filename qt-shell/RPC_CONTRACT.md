@@ -42,7 +42,7 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `project_scrcpy_display` accepts `{"serial": string, "display_id": number}` and returns `null` on success. The serial must identify a device and the display ID must be an integer from 0 to 2147483647. This starts the projection preset when idle, reuses the same device and display, or waits for its old process to exit before starting the selected target.
 - `scrcpy_window_session` returns `{"pid": number, "title": string}` for the active Windows embedded projection, or `null`. Pass `{}` and refresh after projection execution state changes.
 - `stop_scrcpy_window_session` accepts `{"pid": number, "title": string}` and returns true when it stops that exact launch. Stale window notifications return false.
-- `confirm_replacement`: `{}` -> `CapacityDecision`
+- `confirm_replacement`: `{}` -> `CapacityDecision`. Revalidates the requested script before stopping the running task. An edited script returns `conflict`, a deleted script returns `not_found`. Both consume the pending request and leave the running task intact.
 - `cancel_replacement`: `{}` -> `bool`
 - `get_console_snapshot`: `{ "tool_id": string }` -> `ConsoleLine[]`
 - `clear_console`: `{ "tool_id": string }` -> `ConsoleDelta`

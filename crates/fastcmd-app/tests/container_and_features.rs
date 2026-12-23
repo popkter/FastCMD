@@ -286,6 +286,39 @@ async fn running_process_replacement_and_cancellation_wait_for_exit(
     invalid.executor.command = String::new();
     app.execution.start(invalid, Default::default()).await?;
     assert!(app.execution.confirm_replacement().await.is_err());
+    let mut target = app.scripts.create(second.clone())?;
+    assert_eq!(
+        app.execution
+            .start_tool_with_revision(&target.id, Default::default(), Some(target.revision))
+            .await?,
+        CapacityDecision::Replace {
+            victim_id: first_id.clone()
+        }
+    );
+    target.executor.args = vec!["--help".into()];
+    let updated = app.scripts.update(target)?;
+    assert!(matches!(
+        app.execution.confirm_replacement().await,
+        Err(AppError::Conflict(_))
+    ));
+    assert_eq!(
+        app.execution.running().as_slice(),
+        std::slice::from_ref(&first_id)
+    );
+    assert_eq!(
+        app.execution
+            .start_tool(&updated.id, Default::default())
+            .await?,
+        CapacityDecision::Replace {
+            victim_id: first_id.clone()
+        }
+    );
+    app.scripts.delete(&updated.id)?;
+    assert!(matches!(
+        app.execution.confirm_replacement().await,
+        Err(AppError::NotFound(id)) if id == updated.id
+    ));
+    assert!(!app.execution.cancel_replacement().await);
     assert_eq!(
         app.execution.running().as_slice(),
         std::slice::from_ref(&first_id)
@@ -304,6 +337,19 @@ async fn running_process_replacement_and_cancellation_wait_for_exit(
         CapacityDecision::Start
     );
     assert_eq!(app.execution.running(), ["custom.two"]);
+    assert_eq!(
+        app.execution
+            .start_tool(&first_id, Default::default())
+            .await?,
+        CapacityDecision::Replace {
+            victim_id: "custom.two".into()
+        }
+    );
+    assert_eq!(
+        app.execution.confirm_replacement().await?,
+        CapacityDecision::Start
+    );
+    assert_eq!(app.execution.running(), [first_id]);
     app.lifecycle.shutdown_all().await;
     assert!(app.execution.running().is_empty());
     Ok(())

@@ -450,6 +450,11 @@ ApplicationWindow {
             executionCapacityDialog.openForCapacity(victimTitle, requestedTitle)
         }
 
+        function onExecutionReplacementFailed(message) {
+            if (!commandPaletteWindow.visible)
+                customTransferToast.showMessage(message, true)
+        }
+
         function onPythonDoctorWarning(message) {
             window.preparePythonDoctorDialog(function (dialog) {
                 dialog.message = message

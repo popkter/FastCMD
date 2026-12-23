@@ -13,6 +13,7 @@
 #include <optional>
 
 class RustBridge;
+struct RustResult;
 class AndroidController;
 class ScrcpyWindowHost;
 class QQuickImageProvider;
@@ -178,6 +179,7 @@ signals:
     void pythonDependencyInstallFinished(bool success, const QString &message);
     void pythonDependencyInstallStatus(const QString &message);
     void executionCapacityRequested(const QString &victimTitle, const QString &requestedTitle);
+    void executionReplacementFailed(const QString &message);
     void recentToolDialogRequested(const QString &toolId);
     void presetToolFromTrayRequested(const QString &toolId);
     void paletteToolRequested(const QString &toolId);
@@ -196,6 +198,8 @@ signals:
     void toolUsageChanged(const QString &toolId);
     void commandSaveFailed(const QString &message);
 private:
+    friend struct AppControllerTestAccess;
+    void finishPythonDoctorCheck(const RustResult &result);
     struct Console {
         struct Line { QString text; bool fromRust; };
         std::deque<Line> lines;
@@ -248,6 +252,7 @@ private:
     QJsonObject m_metadata;
     QString m_section = QStringLiteral("custom"), m_selected, m_sort = QStringLiteral("added_time");
     QString m_importText, m_importId;
+    QString m_pendingReplacementId;
     QJsonObject m_lastDoctorArgs;
     bool m_pythonInstalling = false, m_pythonBusy = false, m_pythonChecking = false;
     bool m_ready = false;
