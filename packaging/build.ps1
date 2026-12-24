@@ -194,6 +194,9 @@ try {
     if ($version -notmatch "^(?:(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})_)?(?<semver>$semver)$") {
         throw "Invalid build version: $version"
     }
+    if ($Matches.semver -cne $baseVersion) {
+        throw "Installer version must match Cargo.toml ($baseVersion). Only a date prefix is allowed."
+    }
     $versionCore = $Matches.semver -split '[-+]', 2
     if ($Matches.date) {
         [void][datetime]::ParseExact($Matches.date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
