@@ -171,6 +171,18 @@ fastcmd-ffi ──► fastcmd-app ──► fastcmd-infra ──► fastcmd-plat
 - **C++ / 构建工具**：Visual Studio 2022 / 18 MSVC x64、CMake 3.21+、Ninja
 - **Qt**：Qt 6.10.3 MSVC 2022 x64 SDK（含 `Core`、`Gui`、`Widgets`、`Qml`、`Quick`、`QuickControls2`）
 
+### 更新应用版本
+
+版本号统一取自根目录 [Cargo.toml](Cargo.toml) 的 `[workspace.package].version`。在仓库根目录使用 Python 3.11+ 和 Cargo 运行以下命令，版本号不带 `v` 前缀。
+
+```powershell
+python tools/version.py 2.0.0
+```
+
+命令会同步工作区版本、`Cargo.lock`、README、架构文档和官网静态版本标注。已手动修改 `Cargo.toml` 时，运行 `python tools/version.py` 即可补齐其余文件。只检查是否一致可运行 `python tools/version.py --check`。
+
+桌面端、OTA 和安装包在构建时读取工作区版本。发布流程会先检查版本一致性，再按版本号识别预发行版。推送标签时需使用 `v` 加版本号。手动发布时可额外将正式版标记为预发行版。官网的下载卡片始终显示实际发布的版本。
+
 ### 1. 构建 Rust FFI 与 Qt 桌面端
 
 在 x64 Visual Studio 开发者命令行（或先执行 `vcvars64.bat`）中运行，并将 `$env:QTDIR` 指向 Qt SDK 路径（例如 `...\6.10.3\msvc2022_64`）：
@@ -191,6 +203,9 @@ cmake --build qt-shell/build --target fastcmd
 ### 2. 运行质量门禁与自动化测试
 
 ```powershell
+# 在临时目录中验证版本同步与失败回滚
+python -m unittest tools.test_version
+
 # Rust 格式、静态检查与全量单测
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings

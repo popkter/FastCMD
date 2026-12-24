@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: 发布为预发行版本
+        description: 将正式版标记为预发行版（alpha、beta 等版本会自动识别）
         type: boolean
-        default: true
+        default: false
       build_portable:
         description: 构建免安装版
         type: boolean
@@ -48,18 +48,15 @@ jobs:
           python3 - <<'PY'
           import datetime
           import os
-          import tomllib
+          from tools.version import ROOT, sync
           from zoneinfo import ZoneInfo
 
-          with open("Cargo.toml", "rb") as f:
-              version = tomllib.load(f)["workspace"]["package"]["version"]
+          version = sync(ROOT, check=True)
           tag = f"v{version}"
-          prerelease = os.environ["PRERELEASE"]
+          prerelease = str("-" in version.split("+", 1)[0] or os.environ["PRERELEASE"] == "true").lower()
           if os.environ["GITHUB_EVENT_NAME"] == "push":
               if os.environ["GITHUB_REF_NAME"] != tag:
                   raise SystemExit("Release tag must match Cargo.toml workspace version")
-              tag = os.environ["GITHUB_REF_NAME"]
-              prerelease = str("-" in version.split("+", 1)[0]).lower()
           editions = {key.lower(): os.environ[key] for key in ("PORTABLE", "CLEAN", "BUNDLED")}
           if "true" not in editions.values():
               raise SystemExit("Select at least one Windows edition")
