@@ -8,12 +8,14 @@
 #include <QSet>
 #include <QSize>
 #include <QStringList>
+#include <QVector>
 #include <deque>
 #include <memory>
 #include <optional>
 
 class RustBridge;
 struct RustResult;
+struct RustConsoleLine;
 class AndroidController;
 class ScrcpyWindowHost;
 class QQuickImageProvider;
@@ -201,7 +203,9 @@ private:
     friend struct AppControllerTestAccess;
     void finishPythonDoctorCheck(const RustResult &result);
     struct Console {
-        struct Line { QString text; bool fromRust; };
+        // A local message is ordered immediately after the last Rust sequence
+        // visible when it was written. Rust rows have no local anchor.
+        struct Line { QString text; std::optional<qint64> localAfter; };
         std::deque<Line> lines;
         qsizetype characters = 0;
         qint64 lastSeq = -1;
@@ -217,7 +221,10 @@ private:
     void loadConsole(const QString &id);
     void appendToolConsoleMessage(const QString &toolId, const QString &text);
     void applyConsoleDelta(const QJsonObject &delta);
-    qsizetype appendLine(Console &console, const QString &line, bool fromRust = true);
+    void applyConsoleDelta(const QString &id, bool reset, qsizetype trimmedCount, const QVector<RustConsoleLine> &lines);
+    void replaceConsoleSnapshot(Console &console, const QVector<RustConsoleLine> &lines);
+    bool appendLine(Console &console, const QString &line, std::optional<qint64> localAfter = std::nullopt);
+    void publishConsoleDelta(const QString &id, bool reset, qsizetype previousCount, qsizetype accepted);
     void selectionChanged();
     void setToolStatus(const QString &id, const QString &status);
     QString fillAndroidDeviceParameters(const QString &toolId, QJsonObject &inputs) const;

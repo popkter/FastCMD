@@ -8,7 +8,7 @@
     faq: "faq", terminal: "terminal-guide", scripts: "scripts-guide",
     editor: "editor", execution: "console-step", launcher: "launcher",
     device: "feature-device", projection: "presets", recording: "presets",
-    video: "presets", palette: "presets", runtime: "runtime", python: "python",
+    video: "feature-video", palette: "feature-colors", runtime: "runtime", python: "python",
     backup: "backup", appearance: "appearance", updates: "feature-updates",
     presets: "presets", chapters: "install", films: "terminal-guide"
   };
@@ -20,20 +20,16 @@
   routeBookmark();
   addEventListener("hashchange", routeBookmark);
 
-  const launcherText = {
-    edge: "从屏幕边缘呼出脚本列表，再打开独立卡片。",
-    decade: "卡包形态呈现脚本入口，独立卡片填写参数。",
-    zio: "腰带 Dock 形态提供快捷入口，运行任务可在后台继续。"
-  };
-  const launchers = [...document.querySelectorAll("[data-launcher]")];
-  launchers.forEach(button => button.addEventListener("click", () => {
-    launchers.forEach(other => other.setAttribute("aria-pressed", String(other === button)));
-    document.querySelector("#launcher-art").dataset.mode = button.dataset.launcher;
-    document.querySelector("#launcher-description").textContent = launcherText[button.dataset.launcher];
-  }));
-  const steps = [...document.querySelectorAll("[data-step]")];
-  steps.forEach(button => button.addEventListener("click", () => {
-    steps.forEach(other => other.setAttribute("aria-pressed", String(other === button)));
-    document.querySelectorAll("[data-step-panel]").forEach(panel => { panel.hidden = panel.dataset.stepPanel !== button.dataset.step; });
-  }));
+  // Keep the first example visible until the controls are ready.
+  for (const group of document.querySelectorAll(".preview-switch, .launcher-tabs, .step-tabs")) {
+    const buttons = [...group.querySelectorAll("button")];
+    const panels = buttons.map(button => document.getElementById(button.getAttribute("aria-controls")));
+    buttons.forEach((button, index) => button.addEventListener("click", () => {
+      buttons.forEach((item, i) => {
+        item.setAttribute("aria-pressed", String(i === index));
+        panels[i].hidden = i !== index;
+      });
+    }));
+    group.hidden = false;
+  }
 })();

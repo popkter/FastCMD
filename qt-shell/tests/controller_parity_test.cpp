@@ -32,6 +32,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
@@ -42,7 +43,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
+#include <thread>
 #include <vterm.h>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -67,6 +70,11 @@ struct AppControllerTestAccess {
     static QJsonObject doctorArgs(const AppController &app) { return app.m_lastDoctorArgs; }
 };
 
+struct VideoPreviewControllerTestAccess {
+    static auto previewCancel(const VideoPreviewController &controller) { return controller.m_previewCancel; }
+    static auto previewGeneration(const VideoPreviewController &controller) { return controller.m_previewGeneration; }
+};
+
 struct UpdateControllerTestAccess {
     static void finishCheck(UpdateController &controller, const RustResult &result, bool manual = true) {
         // Exercise the real completion path without a GitHub request. Pending
@@ -74,6 +82,41 @@ struct UpdateControllerTestAccess {
         controller.m_checking = true;
         controller.setState(QStringLiteral("checking"), QStringLiteral("Offline check fixture"));
         controller.finishCheck(result, manual);
+    }
+};
+
+struct RustBridgeTestAccess {
+    static QThreadPool &rpc(RustBridge &bridge) { return bridge.m_rpcPool; }
+    static QThreadPool &control(RustBridge &bridge) { return bridge.m_controlPool; }
+    static QThreadPool &media(RustBridge &bridge) { return bridge.m_mediaPool; }
+    static bool workerClaimed(RustBridge &bridge, const QString &key) {
+        std::lock_guard lock(bridge.m_pendingOpsMutex);
+        const auto op = bridge.m_pendingOps.constFind(key);
+        return op != bridge.m_pendingOps.cend() && !op->queuedReply;
+    }
+    static void holdHandle(RustBridge &bridge, QSemaphore &ready, QSemaphore &resume) {
+        std::unique_lock lock(bridge.m_handleMutex);
+        ready.release();
+        (void)resume.tryAcquire(1, 5000);
+    }
+    static bool observeVideoShutdown(RustBridge &bridge, QSemaphore &ready) {
+        // Model an in-flight media call. The shared lock must remain held until
+        // the Rust service sees shutdown, even if no actual decoder is installed.
+        std::shared_lock lock(bridge.m_handleMutex);
+        ready.release();
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 5000) {
+            if (bridge.m_shuttingDown.load(std::memory_order_acquire)) {
+                auto *raw = fastcmd_invoke(bridge.m_handle, "video_seek", R"({"seconds":0})");
+                if (!raw) return false;
+                const auto reply = QJsonDocument::fromJson(QByteArray(raw)).object();
+                fastcmd_free_string(raw);
+                if (reply.value("error").toObject().value("code") == "closed") return true;
+            }
+            QThread::msleep(2);
+        }
+        return false;
     }
 };
 
@@ -313,14 +356,41 @@ void terminal() {
     CHECK(row(console.terminalTabs(), "tabId", first).value("title") == "Parity shell");
     console.resizeTerminal(100, 35);
     console.terminalReady();
+    const auto generation = row(console.terminalTabs(), "tabId", first).value("generation").toULongLong();
+    CHECK(generation > 0);
+    // 64 KiB coalescing must trim precisely instead of dropping whole chunks.
+    emit w.bridge.terminalDataReceived(first, QString(65536, QLatin1Char('a')) + QLatin1Char('$'), generation);
+    CHECK(console.output().size() == 65536);
+    CHECK(console.output().endsWith(QLatin1Char('$')));
+    // Replace the history with a chunk starting with a surrogate pair, then
+    // force a one-unit head trim so it must skip the whole pair, not orphan
+    // the low surrogate.
+    emit w.bridge.terminalDataReceived(first, QString(65536, QLatin1Char('a')), generation);
+    emit w.bridge.terminalDataReceived(first,
+        QStringLiteral("\U0001F600") + QString(65534, QLatin1Char('b')), generation);
+    emit w.bridge.terminalDataReceived(first, QStringLiteral("$"), generation);
+    CHECK(console.output().size() == 65535);
+    CHECK(!console.output().at(0).isLowSurrogate());
+    CHECK(console.output().startsWith(QLatin1Char('b')));
+    CHECK(console.output().endsWith(QLatin1Char('$')));
     QString output;
     QObject::connect(&console, &DeveloperConsoleController::terminalData, &console,
         [&](const QString &id, const QString &text) { if (id == first) output += text; });
     const QString selection = "Write-Output ('PARITY_' + 'TERMINAL')";
     CHECK(console.writeInputToTab(first, selection + "\r"));
     WAIT(output.contains("PARITY_TERMINAL"));
+    QMetaObject::invokeMethod(&w.bridge, [&] {
+        emit w.bridge.terminalDataReceived(first, "old-session-tail", generation);
+    }, Qt::QueuedConnection);
     console.restart();
     WAIT(console.running());
+    const auto restarted = row(console.terminalTabs(), "tabId", first).value("generation").toULongLong();
+    CHECK(restarted > generation);
+    QCoreApplication::sendPostedEvents(&w.bridge, QEvent::MetaCall);
+    CHECK(!output.contains("old-session-tail"));
+    CHECK(!console.output().contains("old-session-tail"));
+    emit w.bridge.terminalDataReceived(first, "new-session", restarted);
+    CHECK(console.output().endsWith("new-session"));
     console.ensureStarted(); // Resume the persisted tabs; do not create duplicates.
     CHECK(console.terminalTabs().size() == 3);
     AndroidController appAndroid(&w.bridge);
@@ -332,8 +402,18 @@ void terminal() {
     CHECK(app.selectedTool().value("executor").toMap().value("command") == selection);
     CHECK(console.closeTerminalGroup(other));
     CHECK(console.closeTerminalTab(third));
+    QMetaObject::invokeMethod(&w.bridge, [&] {
+        emit w.bridge.terminalDataReceived(first, "closed-session-tail", restarted);
+    }, Qt::QueuedConnection);
     CHECK(console.closeTerminalTab(first));
     CHECK(console.terminalTabs().isEmpty());
+    QCoreApplication::sendPostedEvents(&w.bridge, QEvent::MetaCall);
+    CHECK(!output.contains("closed-session-tail"));
+    bool replayed = false;
+    QObject::connect(&console, &DeveloperConsoleController::terminalSnapshotData, &console,
+        [&](const QString &id, const QString &) { if (id == first) replayed = true; });
+    console.terminalReady();
+    CHECK(!replayed);
     console.shutdown();
 }
 void terminalPersistence() {
@@ -712,6 +792,49 @@ void consoleDeltaParity() {
     CHECK(app.consoleFor(id) == QStringLiteral("fresh-start\n"));
     CHECK(rebuilt == app.consoleFor(id) && resetDeltas == 1);
 
+    // A coalesced delta straddling the last snapshot sequence must not trim
+    // already-present lines twice: 10,000 lines (seq 2..10001) plus an
+    // overlapping batch trimmed_count=2 with [10001, 10002] stays 10,000 lines.
+    {
+        QStringList initial;
+        initial.reserve(10000);
+        for (int seq = 2; seq <= 10001; ++seq) initial.append(QString::number(seq));
+        pushDelta(id, true, 0, initial, 2);
+        CHECK(app.consoleFor(id) == initial.join(QLatin1Char('\n')) + QLatin1Char('\n'));
+        pushDelta(id, false, 2, {"10001", "10002"}, 10001);
+        const auto text = app.consoleFor(id);
+        CHECK(text.count(QLatin1Char('\n')) == 10000);
+        CHECK(text.startsWith(QStringLiteral("3\n")));
+        CHECK(text.endsWith(QStringLiteral("10002\n")));
+        CHECK(rebuilt == text && selectedRebuilt == text);
+
+        // A lag recovery replays the complete ring. Keep local rows at their
+        // original sequence, exactly once, and count their local evictions.
+        app.appendConsoleMessage(QStringLiteral("local A\nlocal B\n"));
+        QVector<RustConsoleLine> snapshot;
+        for (int seq = 4; seq <= 10003; ++seq) snapshot.append({seq, QString::number(seq)});
+        for (int replay = 0; replay < 2; ++replay) {
+            w.bridge.consoleDeltaReceived(id, true, 0, snapshot);
+            CHECK(rebuilt.count(QLatin1Char('\n')) == 10000);
+            CHECK(rebuilt.startsWith(QStringLiteral("6\n")));
+            CHECK(rebuilt.endsWith(QStringLiteral("10002\nlocal A\nlocal B\n10003\n")));
+            CHECK(rebuilt == app.consoleFor(id) && selectedRebuilt == rebuilt);
+        }
+        pushDelta(id, false, 1, {"10004"}, 10004);
+        CHECK(rebuilt.startsWith(QStringLiteral("7\n")));
+        CHECK(rebuilt.count(QLatin1Char('\n')) == 10000);
+        CHECK(rebuilt == app.consoleFor(id) && selectedRebuilt == rebuilt);
+
+        // A disjoint generation clears old local rows. A partial diagnostic
+        // must also evict cleanly even when QML cannot trim it as a whole row.
+        pushDelta(id, true, 0, {"new-generation"}, 20000);
+        CHECK(rebuilt == QStringLiteral("new-generation\n"));
+        app.appendConsoleMessage(QStringLiteral("partial"));
+        pushDelta(id, false, 0, initial, 20001);
+        CHECK(rebuilt == initial.join(QLatin1Char('\n')) + QLatin1Char('\n'));
+        CHECK(rebuilt == app.consoleFor(id) && selectedRebuilt == rebuilt);
+    }
+
     // The session controller forwards the same stream for its own tool. Like
     // the QML card console, a late listener starts from a full snapshot.
     auto *session = qobject_cast<ToolSessionController *>(app.createToolSession(id));
@@ -723,7 +846,7 @@ void consoleDeltaParity() {
             sessionRebuilt += appended;
             if (!reset) trimLines(sessionRebuilt, trimmedLines);
         });
-    pushDelta(id, false, 1, {"session-visible"}, 30000);
+    pushDelta(id, false, 1, {"session-visible"}, 30001);
     CHECK(sessionRebuilt == session->consoleText() && sessionRebuilt == app.consoleFor(id));
 
     // A lazily loaded tool reports its full snapshot as a reset delta even
@@ -743,6 +866,30 @@ void consoleDeltaParity() {
     WAIT(app.consoleText().isEmpty());
     CHECK(rebuilt.isEmpty() && sessionRebuilt.isEmpty());
     CHECK(rebuilt == app.consoleFor(id));
+
+    // Force a partially overlapping delivery against a real Rust snapshot.
+    // Placeholder text proves that reconciliation used the authoritative
+    // source while keeping the local message ahead of the newly arrived row.
+    CHECK(app.runSelected({}));
+    WAIT(!app.running() && app.consoleText().contains(QStringLiteral("delta\n")));
+    const auto snapshot = w.call("get_console_snapshot", {{"tool_id", id}}).toArray();
+    CHECK(snapshot.size() >= 2);
+    const auto anchor = snapshot.at(snapshot.size()-2).toObject()["seq"].toInteger();
+    const auto last = snapshot.last().toObject()["seq"].toInteger();
+    w.bridge.consoleDeltaReceived(id, true, 0, {{anchor, "placeholder"}});
+    app.appendConsoleMessage(QStringLiteral("local diagnostic\n"));
+    w.bridge.consoleDeltaReceived(id, false, 1, {{anchor, "placeholder"}, {last, "placeholder"}});
+    QString expected;
+    for (const auto &entry : snapshot) {
+        const auto row = entry.toObject();
+        expected += row["text"].toString() + QLatin1Char('\n');
+        if (row["seq"].toInteger() == anchor) expected += QStringLiteral("local diagnostic\n");
+    }
+    CHECK(app.consoleFor(id) == expected && rebuilt == expected);
+    CHECK(sessionRebuilt == expected && selectedRebuilt == expected);
+    app.clearConsole();
+    WAIT(app.consoleText().isEmpty());
+    CHECK(rebuilt.isEmpty() && sessionRebuilt.isEmpty() && selectedRebuilt.isEmpty());
 
     // ── Performance: 2000 high-frequency batches on the main thread.
     qint64 deltaNanos = 0, readNanos = 0;
@@ -1349,7 +1496,43 @@ void videoMissingPlugin() {
     CHECK(completions == 0);
     plugins.completed("ffmpeg", false, QStringLiteral("invalid request: resource busy: resource is busy: invalid value: 安装失败"));
     CHECK(completions == 1 && !completedSuccessfully && completionMessage == QStringLiteral("安装失败"));
+
+    // All clicks below use the same visible rows. Volume persistence posts its
+    // completion to the GUI thread, so the edits stay queued until WAIT pumps it.
+    const auto c = w.directory.filePath("C.mp4");
+    const auto d = w.directory.filePath("D.mp4");
+    const auto e = w.directory.filePath("E.mp4");
+    for (const auto &path : {c, d, e}) CHECK(QFile::copy(history, path));
+    controller.addFiles({dropped, c, d, e});
+    CHECK(controller.playlist().size() == 5);
+    controller.setVolume(.45);
+    controller.removeVideo(0);     // history
+    controller.removeVideo(1);     // dropped
+    controller.reorderVideo(4, 2); // E before C
+    controller.selectVideo(3);     // D
+    controller.removeVideo(1);     // already removed, never delete its successor
+    controller.reorderVideo(3, 0); // drop target already removed
+    CHECK(controller.busy() && controller.playlist().size() == 5);
+    WAIT(!controller.busy());
+    const auto rows = controller.playlist();
+    CHECK(rows.size() == 3);
+    CHECK(rows.at(0).toMap().value("name") == "E.mp4");
+    CHECK(rows.at(1).toMap().value("name") == "C.mp4");
+    CHECK(rows.at(2).toMap().value("name") == "D.mp4");
+    CHECK(controller.fileName() == "D.mp4");
+
+    // Shutdown drains edits without processing any GUI refreshes.
+    controller.setVolume(.55);
+    controller.removeVideo(0);
+    controller.selectVideo(1);     // C
+    controller.reorderVideo(2, 1); // D before C
     controller.shutdown();
+    const auto stored = w.call("video_get_state").toObject().value("playlist").toObject();
+    const auto savedRows = stored.value("playlist").toArray();
+    CHECK(savedRows.size() == 2);
+    CHECK(savedRows.at(0).toObject().value("name") == "D.mp4");
+    CHECK(savedRows.at(1).toObject().value("name") == "C.mp4");
+    CHECK(stored.value("selected") == savedRows.at(1).toObject().value("path"));
     plugins.shutdown();
 }
 // ConPTY can move the cursor, redraw a line or toggle cursor visibility even
@@ -1667,11 +1850,40 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     verifyFrame(2.85);
     controller.seek(0);
     WAIT(!controller.busy());
+    // Queue two superseding ranges before Qt can deliver the first reply.
+    // The initial busy notifications have no images and must never expose
+    // either stale batch, even transiently while starting its successor.
+    bool staleRange = false;
+    const auto rangeObserver = QObject::connect(&controller, &VideoPreviewController::thumbnailsChanged,
+        &controller, [&] {
+            const auto frames = controller.thumbnails();
+            if (!frames.isEmpty() && frames.first().toMap().value("start").toDouble() > 0)
+                staleRange = true;
+        });
+    controller.requestThumbnails(1.5, 2.5, 100);
+    controller.requestThumbnails(.5, 1.5, 100);
     controller.requestThumbnails(0, 3, 100);
     WAIT(!controller.thumbnailBusy() && !controller.thumbnails().isEmpty());
+    QObject::disconnect(rangeObserver);
+    CHECK(!staleRange && controller.thumbnails().first().toMap().value("start").toDouble() == 0);
     const auto thumbnailId = controller.thumbnails().first().toMap().value("source").toString().section('/', -1);
     const auto thumbnail = provider->requestImage(thumbnailId, nullptr, {});
     CHECK(!thumbnail.isNull());
+    // Superseding a hover cancels work before the original reply is delivered.
+    // Invalidate its failure path too, even when extraction has already finished.
+    controller.requestPreview(.25);
+    const auto original = VideoPreviewControllerTestAccess::previewCancel(controller);
+    const auto initialGeneration = VideoPreviewControllerTestAccess::previewGeneration(controller);
+    controller.requestPreview(.25);
+    CHECK(original && !original->load());
+    controller.requestPreview(.75);
+    CHECK(original->load());
+    CHECK(VideoPreviewControllerTestAccess::previewGeneration(controller) > initialGeneration);
+    controller.requestPreview(1.25);
+    WAIT(!controller.previewBusy());
+    CHECK(!controller.previewSource().isEmpty() && controller.previewTime() == 1.25);
+    CHECK(controller.mediaAvailable() && controller.message().isEmpty());
+    controller.clearPreview();
     // Evict previously warmed frames so the pause assertion requires stream lookahead.
     controller.setResolution(240);
     WAIT(!controller.busy());
@@ -1733,7 +1945,7 @@ void verifyVideo(const QString &resources, bool packaged, const QString &archive
     verifyFrame(duration - framePeriod);
     CHECK(waitFor([&] { return !controller.previewOptimizing() && controller.previewReady(); }, 30000));
     controller.clearPlaylist();
-    CHECK(!controller.loaded() && controller.playlist().isEmpty());
+    WAIT(!controller.loaded() && controller.playlist().isEmpty());
     // After the desktop releases FFmpeg, Rust jobs keep their leases until their
     // child processes exit. Both removal and repair must wait for those jobs.
     auto mutateAfterMediaJobs = [&](const QString &method, const QJsonObject &args) {
@@ -1863,9 +2075,40 @@ void videoYcgco() {
     controller.play();
     WAIT(controller.position() > 0 || !controller.playing());
     CHECK_INFO(controller.position() > 0 && controller.message().isEmpty(), controller.message());
-    controller.selectVideo(1);
-    verifyFirstFrame(QStringLiteral(""));
-    controller.shutdown();
+    {
+        // A saturated general pool must not delay a pause/seek barrier, the
+        // next selection or final shutdown. No nested event loop is allowed.
+        auto &pool = RustBridgeTestAccess::rpc(w.bridge);
+        const int workers = pool.maxThreadCount();
+        QSemaphore held, resume;
+        std::atomic_bool timedOut = false;
+        const auto unblock = qScopeGuard([&] { resume.release(workers); pool.waitForDone(); });
+        for (int i = 0; i < workers; ++i) {
+            pool.start([&] {
+                held.release();
+                if (!resume.tryAcquire(1, 15000)) timedOut = true;
+            });
+        }
+        CHECK(held.tryAcquire(workers, 5000));
+        QObject sentinel;
+        bool reentered = false;
+        QMetaObject::invokeMethod(&sentinel, [&] { reentered = true; }, Qt::QueuedConnection);
+        const auto oldPosition = controller.position();
+        controller.setVolume(.37);
+        controller.selectVideo(1);
+        CHECK(!reentered);
+        verifyFirstFrame(QStringLiteral(""));
+        CHECK(controller.fileName() == "ordinary.mp4");
+        const auto entries = w.call("video_get_state").toObject().value("playlist").toObject().value("playlist").toArray();
+        CHECK(std::abs(entries.at(0).toObject().value("position").toDouble() - oldPosition) < .002);
+        CHECK(entries.at(1).toObject().value("position").toDouble() == 0);
+        CHECK(std::abs(controller.volume() - .37) < .001);
+        controller.setVolume(.5);
+        controller.setVolume(.6);
+        controller.shutdown();
+        CHECK(!timedOut);
+        CHECK(std::abs(w.call("video_get_state").toObject().value("playback").toObject().value("volume").toDouble() - .6) < .001);
+    }
     plugins.shutdown();
 }
 void globalHotkeys() {
@@ -2399,6 +2642,237 @@ void floatingLauncher() {
     launcher.shutdown();
     CHECK(!launcher.visible());
 }
+void videoBridgeShutdown() {
+    Workspace w;
+    QSemaphore ready;
+    bool stopped = false;
+    std::jthread reader([&] { stopped = RustBridgeTestAccess::observeVideoShutdown(w.bridge, ready); });
+    CHECK(ready.tryAcquire(1, 2000));
+    w.bridge.shutdown();
+    reader.join();
+    CHECK(stopped);
+    CHECK(!w.bridge.isReady());
+}
+
+void cancellationHandoff() {
+    Workspace w;
+    auto &rpc = RustBridgeTestAccess::rpc(w.bridge);
+    {
+        // Cancel between the initial check and the handle becoming available.
+        QSemaphore ready, resume;
+        std::jthread holder([&] { RustBridgeTestAccess::holdHandle(w.bridge, ready, resume); });
+        const auto unblock = qScopeGuard([&] { resume.release(); });
+        CHECK(ready.tryAcquire(1, 2000));
+        auto cancelled = std::make_shared<std::atomic_bool>(false);
+        std::optional<QString> error;
+        QObject context;
+        w.bridge.requestFilmstripAsync({0.0}, 80, &context,
+            [&](bool ok, const QVector<RustFilmstripFrame> &frames, const QString &message) {
+                error = ok || !frames.isEmpty() ? QStringLiteral("unexpected result") : message;
+            }, cancelled);
+        CHECK(!RustBridgeTestAccess::media(w.bridge).waitForDone(100));
+        cancelled->store(true, std::memory_order_release);
+        resume.release();
+        WAIT(error.has_value());
+        CHECK(*error == "Cancelled");
+    }
+    const QByteArray archive = QByteArray::fromHex("504b0506000000000000000000000000000000000000");
+    const auto source = w.directory.filePath("source.zip");
+    writeFile(source, archive);
+    const auto url = QUrl::fromLocalFile(source).toString(QUrl::FullyEncoded);
+    const QJsonObject release{{"version", "99.0.0"}, {"name", "handoff.zip"}, {"url", url},
+        {"size", archive.size()}, {"sha256", QString::fromLatin1(
+            QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex())}};
+    const QJsonObject download{{"release", release}};
+    const auto checkHandoff = [&](const QString &start, const QJsonObject &args,
+                                  const QString &stop, const QJsonObject &target, bool sync) {
+        // Hold the handle between the worker's initial cancellation check and
+        // FFI entry, including for longer than the former 10 x 5 ms retry loop.
+        QSemaphore ready, resume;
+        std::jthread holder([&] { RustBridgeTestAccess::holdHandle(w.bridge, ready, resume); });
+        const auto unblock = qScopeGuard([&] { resume.release(); });
+        CHECK(ready.tryAcquire(1, 2000));
+        std::optional<RustResult> result, ack;
+        QObject context;
+        w.bridge.invokeAsync(start, args, &context, [&](const RustResult &r) { result = r; });
+        CHECK(!rpc.waitForDone(100));
+        if (sync)
+            ack = w.bridge.invoke(stop, target);
+        else
+            w.bridge.invokeAsync(stop, target, &context, [&](const RustResult &r) { ack = r; });
+        CHECK(waitFor([&] { return ack.has_value(); }, 2000));
+        CHECK(ack->ok && ack->boolValue());
+        CHECK(!rpc.waitForDone(100));
+        resume.release();
+        WAIT(result.has_value());
+        CHECK_INFO(!result->ok && result->errorMessage.contains(QStringLiteral("取消")),
+                   start + " " + result->errorMessage);
+        CHECK(w.call(stop, target) == false);
+    };
+    checkHandoff("update_download", download, "update_cancel_download", {}, false);
+    CHECK(w.call("update_get_pending").isNull());
+    CHECK(!QFile::exists(w.directory.filePath("updates/handoff.zip")));
+    // Keep even the failure paths offline, with no valid package to install.
+    const QJsonObject package{{"version", "1.0"}, {"url", url}, {"digest", QString(64, '0')}};
+    checkHandoff("install_plugin", {{"kind", "ffmpeg"}, {"package", package}, {"archive", source}},
+                 "plugin_cancel_install", {{"kind", "ffmpeg"}}, false);
+    checkHandoff("python_install_dependencies", {{"packages", QJsonArray{}}},
+                 "python_cancel_install", {}, true);
+
+    {
+        // Exercise both directions without downloading a package. Hold the
+        // worker at FFI entry and feed the same events Rust emits while busy.
+        PluginController plugins(&w.bridge);
+        DeveloperConsoleController terminal(&w.bridge);
+        const auto pluginStatus = [&] {
+            return row(plugins.plugins(), "id", "powershell").value("status").toString();
+        };
+        const auto progress = [&](const QString &status, bool busy = true) {
+            w.bridge.appEventReceived("plugin_state_changed", QJsonObject{
+                {"plugin", "powershell"}, {"status", status}, {"busy", busy}});
+        };
+        for (const auto fromSettings : {true, false}) {
+            QSemaphore ready, resume;
+            std::jthread holder([&] { RustBridgeTestAccess::holdHandle(w.bridge, ready, resume); });
+            const auto unblock = qScopeGuard([&] { resume.release(); });
+            CHECK(ready.tryAcquire(1, 2000));
+            std::optional<RustResult> result;
+            QObject context;
+            w.bridge.invokeAsync("install_plugin", {{"kind", "powershell"}, {"package", false}},
+                &context, [&](const RustResult &r) { result = r; });
+            CHECK(waitFor([&] { return RustBridgeTestAccess::workerClaimed(w.bridge, "install_plugin:powershell"); }, 2000));
+            progress("discovering");
+            CHECK(terminal.pluginInstalling() && pluginStatus() == QStringLiteral("正在查找发行包…"));
+            if (fromSettings) plugins.cancel("powershell");
+            else CHECK(terminal.cancelPowerShellPluginInstall());
+            CHECK(pluginStatus() == QStringLiteral("正在取消…"));
+            CHECK(terminal.pluginInstallStatus() == pluginStatus());
+            progress("downloading:75");
+            CHECK(pluginStatus() == QStringLiteral("正在取消…"));
+            CHECK(terminal.pluginInstallStatus() == pluginStatus());
+            resume.release();
+            WAIT(result.has_value());
+            CHECK(!result->ok);
+            progress("cancelled", false);
+            CHECK(!terminal.pluginInstalling() && !plugins.mutating());
+            QCoreApplication::processEvents();
+        }
+    }
+
+    // A direct status listener can synchronously cancel even an offline
+    // download that would otherwise finish immediately.
+    UpdateController updater(&w.bridge);
+    bool attempted = false, accepted = false;
+    const auto listener = QObject::connect(&updater, &UpdateController::stateChanged, &updater, [&] {
+        if (attempted || updater.state() != "downloading") return;
+        attempted = true;
+        accepted = updater.cancelDownload();
+    }, Qt::DirectConnection);
+    CHECK(updater.downloadUpdate(release));
+    QObject::disconnect(listener);
+    CHECK(attempted && accepted);
+    WAIT(updater.state() != "downloading");
+    CHECK(updater.state() == "available" && updater.downloadPath().isEmpty());
+    CHECK(w.call("update_get_pending").isNull());
+    CHECK(!QFile::exists(w.directory.filePath("updates/handoff.zip")));
+
+    // A cancel submitted while the control pool is full must not find B by
+    // name when that pool drains. Hold each request in the ordinary queue.
+    auto &control = RustBridgeTestAccess::control(w.bridge);
+    rpc.setMaxThreadCount(1);
+    control.setMaxThreadCount(1);
+    QSemaphore held, resumeControl, resumeRpc;
+    const auto releaseWorkers = qScopeGuard([&] {
+        resumeControl.release();
+        resumeRpc.release(2);
+        w.bridge.shutdown();
+    });
+    const auto blockRpc = [&] { held.release(); resumeRpc.acquire(); };
+    // The controller must become usable again while every ordinary worker
+    // is still blocked, including for a second attempt with the same key.
+    rpc.start(blockRpc);
+    CHECK(held.tryAcquire(1, 5000));
+    std::optional<RustResult> invalidInstall;
+    QObject invalidContext;
+    w.bridge.invokeAsync("install_plugin", {}, &invalidContext, [&](const RustResult &r) { invalidInstall = r; });
+    for (const auto &kind : QJsonArray{QJsonValue::Null, 42, "", "unknown"}) {
+        CHECK(w.bridge.invoke("install_plugin", {{"kind", kind}}).errorCode == "invalid");
+        CHECK(w.bridge.invoke("plugin_cancel_install", {{"kind", kind}}).errorCode == "invalid");
+    }
+    CHECK(w.bridge.invoke("plugin_cancel_install").errorCode == "invalid");
+    // The first Python job is still queued, so Rust has not announced a busy
+    // plugin yet. The other view must neither start nor cancel the wrong job.
+    const QJsonObject pythonTarget{{"kind", "python"}};
+    const QJsonObject pythonRuntime{{"kind", "python"}, {"package", false}};
+    const QJsonObject pythonDependencies{{"packages", false}};
+    for (const bool runtimeFirst : {true, false}) {
+        std::optional<RustResult> first, second;
+        QObject context;
+        w.bridge.invokeAsync(runtimeFirst ? "install_plugin" : "python_install_dependencies",
+            runtimeFirst ? pythonRuntime : pythonDependencies, &context,
+            [&](const RustResult &r) { first = r; });
+        w.bridge.invokeAsync(runtimeFirst ? "python_install_dependencies" : "install_plugin",
+            runtimeFirst ? pythonDependencies : pythonRuntime, &context,
+            [&](const RustResult &r) { second = r; });
+        CHECK(waitFor([&] { return second.has_value(); }, 2000));
+        CHECK(!second->ok && second->errorCode == "busy" && !first.has_value());
+        CHECK(w.call(runtimeFirst ? "python_cancel_install" : "plugin_cancel_install",
+                     runtimeFirst ? QJsonObject{} : pythonTarget) == false);
+        CHECK(w.call(runtimeFirst ? "plugin_cancel_install" : "python_cancel_install",
+                     runtimeFirst ? pythonTarget : QJsonObject{}) == true);
+        CHECK(waitFor([&] { return first.has_value(); }, 2000));
+        CHECK(!first->ok && first->errorCode == "cancelled");
+    }
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        CHECK(updater.downloadUpdate());
+        CHECK(w.bridge.invoke("update_download", download).errorCode == "busy");
+        CHECK(updater.cancelDownload());
+        CHECK(!updater.cancelDownload()); // The key is gone, but the UI reply is still queued.
+        CHECK(waitFor([&] { return updater.state() == "available"; }, 2000));
+        CHECK(updater.canChangeUpdateChannel());
+    }
+    resumeRpc.release();
+    CHECK(rpc.waitForDone(5000));
+    WAIT(invalidInstall.has_value());
+    CHECK(invalidInstall->errorCode == "invalid");
+    CHECK(w.call("update_get_pending").isNull());
+    updater.shutdown();
+
+    const auto checkSuccessor = [&](const QString &start, const QJsonObject &args,
+                                    const QString &stop, const QJsonObject &target) {
+        control.start([&] { held.release(); resumeControl.acquire(); });
+        rpc.start(blockRpc);
+        CHECK(held.tryAcquire(2, 5000));
+        std::optional<RustResult> a, b, cancelA;
+        QObject context;
+        int completions = 0;
+        w.bridge.invokeAsync(start, args, &context, [&](const RustResult &r) { a = r; ++completions; });
+        // A duplicate must not replace A's token before the cancellation.
+        CHECK(w.bridge.invoke(start, args).errorCode == "busy");
+        w.bridge.invokeAsync(stop, target, &context, [&](const RustResult &r) { cancelA = r; });
+        CHECK(waitFor([&] { return a.has_value(); }, 2000));
+        CHECK(w.call(stop, target) == false);
+        w.bridge.invokeAsync(start, args, &context, [&](const RustResult &r) { b = r; });
+        resumeControl.release();
+        CHECK(control.waitForDone(5000));
+        WAIT(cancelA.has_value());
+        CHECK(cancelA->ok && cancelA->boolValue());
+        resumeRpc.release();
+        WAIT(b.has_value());
+        CHECK(completions == 1);
+        CHECK(!a->ok && a->errorCode == "cancelled");
+        return *b;
+    };
+    const auto b = checkSuccessor("update_download", download, "update_cancel_download", {});
+    CHECK_INFO(b.ok, b.errorMessage);
+    CHECK(readFile(b.stringValue()) == archive);
+    // Invalid payloads prove B reached Rust validation without starting an installer.
+    CHECK(checkSuccessor("install_plugin", {{"kind", "ffmpeg"}, {"package", false}},
+                         "plugin_cancel_install", {{"kind", "ffmpeg"}}).errorCode == "invalid");
+    CHECK(checkSuccessor("python_install_dependencies", {{"packages", false}},
+                         "python_cancel_install", {}).errorCode == "invalid");
+}
+
 void presetsLauncherUpdate() {
     Workspace w;
     PresetController preset(&w.bridge, nullptr);
@@ -2530,11 +3004,11 @@ void presetsLauncherUpdate() {
     WAIT(updater.state() == "error");
     CHECK(updater.status().contains("checksum", Qt::CaseInsensitive));
     CHECK(updater.downloadPath().isEmpty());
-    // A local file may finish before the cancel worker runs. Either completion
-    // or cancellation is legitimate; neither may leave an error/partial file.
+    // A local file may finish before the cancel request reaches the bridge.
     CHECK(updater.downloadUpdate(release));
-    CHECK(updater.cancelDownload());
+    const bool cancelAccepted = updater.cancelDownload();
     WAIT(updater.state() == "available" || updater.state() == "downloaded");
+    CHECK(cancelAccepted || updater.state() == "downloaded");
     if (updater.state() == "available") {
         CHECK(updater.downloadUpdate());
         WAIT(updater.state() == "downloaded");
@@ -2611,6 +3085,80 @@ void presetsLauncherUpdate() {
     CHECK(w.call("update_cancel_download") == false);
     updater.shutdown();
     restored.shutdown();
+
+    // Queued cancel race: cancel must stop a cancellable RPC that is still
+    // waiting in a saturated RPC pool before it ever enters Rust.
+    {
+        Workspace slow;
+        const auto startsDir = slow.directory.filePath("probe-starts");
+#ifdef Q_OS_WIN
+        const auto scriptPath = slow.directory.filePath("slow-adb.cmd");
+        const auto startsNative = QDir::toNativeSeparators(startsDir);
+        writeFile(scriptPath, QStringLiteral(
+            "@echo off\r\n"
+            "if not exist \"%1\" mkdir \"%1\" 2>nul\r\n"
+            ":mark\r\n"
+            "mkdir \"%1\\%random%_%time:~9,2%\" 2>nul\r\n"
+            "if errorlevel 1 goto mark\r\n"
+            "ping -n 2 127.0.0.1 >nul\r\n"
+            "echo Android Debug Bridge version 1.0.41\r\n").arg(startsNative).toUtf8());
+#else
+        const auto scriptPath = slow.directory.filePath("slow-adb");
+        writeFile(scriptPath, QStringLiteral(
+            "#!/bin/sh\n"
+            "mkdir -p '%1' 2>/dev/null\n"
+            "mkdir \"%1/$$\"\n"
+            "sleep 1\n"
+            "printf 'Android Debug Bridge version 1.0.41\\n'\n").arg(startsDir).toUtf8());
+        QFile scriptFile(scriptPath);
+        CHECK(scriptFile.setPermissions(
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+#endif
+        auto slowConfig = slow.call("get_config").toObject();
+        auto slowAndroid = slowConfig["android"].toObject();
+        slowAndroid["provider"] = "custom";
+        slowAndroid["custom_executable"] = scriptPath;
+        slowConfig["android"] = slowAndroid;
+        slow.call("save_config", {{"config", slowConfig}});
+
+        UpdateController racing(&slow.bridge);
+        const QByteArray archive = QByteArray::fromHex("504b0506000000000000000000000000000000000000");
+        const auto source = slow.directory.filePath("source.zip");
+        writeFile(source, archive);
+        QJsonObject release{{"version", "99.0.0"}, {"name", "parity.zip"},
+            {"url", QUrl::fromLocalFile(source).toString(QUrl::FullyEncoded)},
+            {"size", archive.size()},
+            {"sha256", QString::fromLatin1(
+                QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex())}};
+
+        QObject probeContext;
+        int probesDone = 0;
+        for (int i = 0; i < 8; ++i) {
+            slow.bridge.invokeAsync(QStringLiteral("probe_runtime"),
+                {{QStringLiteral("kind"), QStringLiteral("adb")}}, &probeContext,
+                [&](const RustResult &r) {
+                    CHECK(r.ok);
+                    ++probesDone;
+                });
+        }
+        // Each probe creates a unique marker before sleeping, so once all eight
+        // exist every RPC worker is inside its slow probe.
+        const auto probeMarkers = [&] {
+            return QDir(startsDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size();
+        };
+        CHECK(waitFor([&] { return probeMarkers() >= 8; }, 5000));
+        CHECK(racing.downloadUpdate(release));
+        CHECK(racing.cancelDownload());
+        WAIT(racing.state() == QStringLiteral("available"));
+        CHECK(racing.state() == QStringLiteral("available"));
+        CHECK(racing.downloadPath().isEmpty());
+        CHECK(QDir(slow.directory.filePath("updates"))
+            .entryList(QDir::Files | QDir::Hidden | QDir::System).isEmpty());
+        CHECK(slow.call("update_get_pending").isNull());
+        WAIT(probesDone == 8);
+        racing.shutdown();
+        slow.bridge.shutdown();
+    }
 
     const auto storedPending = w.call("get_config").toObject()["update"].toObject()["pending_update"].toObject();
     // Equal-length tampering passed the former C++ existence/size checks. Startup
@@ -2695,6 +3243,7 @@ int main(int argc, char **argv) {
         {"videoMissingPlugin", videoMissingPlugin}, {"video", video}, {"videoYcgco", videoYcgco},
         {"globalHotkeys", globalHotkeys}, {"commandPalette", commandPalette},
         {"floatingLauncher", floatingLauncher},
+        {"videoBridgeShutdown", videoBridgeShutdown}, {"cancellationHandoff", cancellationHandoff},
         {"presetsLauncherUpdate", presetsLauncherUpdate}}) {
         if (argc > 1 && QString::fromLocal8Bit(argv[1]) != QString::fromLatin1(name)) continue;
         ran = true;

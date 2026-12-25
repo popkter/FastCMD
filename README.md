@@ -1,10 +1,12 @@
 # FastCmd
 
-**当前版本：`2.0.0`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：仅支持 Windows 10/11 x64**
+**当前版本：`2.0.1`** · **架构：Pure Rust + C-ABI FFI + Qt 6 (C++20 / QML) + 原生 `libvterm`** · **平台：仅支持 Windows 10/11 x64**
 
 > [架构设计](docs/ARCHITECTURE.md) · [V1 → V2 更新日志](CHANGELOG.md) · [FFI RPC 契约](qt-shell/RPC_CONTRACT.md) · [C++ 控制器接口](qt-shell/CPP_INTERFACES.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
 
-[FastCMD 产品网站](docs/website/index.html)提供操作短片和动手练习。Windows 安装包可从 [GitHub Releases](https://github.com/popkter/FastCMD/releases) 下载。学习使用方法和自托管步骤可分别查看[中文使用指南](docs/website/guide.html)和[网站部署说明](docs/WEBSITE.md)。
+[FastCmd 用户手册（中文 HTML）](docs/FastCmd-用户手册.html)包含带截图的分步教程、脚本示例、快捷键速查和常见问题排查。将 HTML 文件保存到本机，用浏览器打开即可离线阅读、搜索和按章打印。
+
+[FastCMD 产品网站](docs/website/index.html)提供[用户手册索引](docs/website/index.html#manual)、[图文使用指南](docs/website/guide.html)和[参数表单练习](docs/website/parameters.html)。Windows 安装包可从 [GitHub Releases](https://github.com/popkter/FastCMD/releases) 下载。自托管步骤见[网站部署说明](docs/website/DEPLOY.md)。
 
 ---
 
@@ -18,7 +20,7 @@
 
 ## 二、核心功能总览
 
-应用包含四个主工作区与可独立呼出的后台悬浮入口：
+默认的联调工作台将 Android 投屏和终端放在同一窗口。按 `Ctrl+Shift+R` 可切换排列方向，也可以从左侧导航栏拆分为独立页面。
 
 | 模块 | 核心能力 |
 | --- | --- |
@@ -26,7 +28,7 @@
 | **自定义脚本（Custom Scripts）** | 管理 PowerShell、Bash、Batch、Python 四类脚本；自动解析参数占位符生成表单，支持实时语法高亮与模板预览、必填拦截、全控件保存默认值、剪贴板分享（自动剥离默认值）、关键词与拼音/标签搜索、Android 设备自动检测 |
 | **预设工具（Presets）** | 内置四大即用工具：**记录日志与视频**（同步录制 Android 画面/系统音频/麦克风 + Logcat）、**Android 设备投屏**（内嵌 scrcpy 多屏切换）、**视频预览**（剪映风格帧级时间轴、毫秒/帧号跳转与裁剪截图）、**调色盘**（`#RRGGBB`/`#AARRGGBB` 与系统屏幕取色） |
 | **设置与运行环境（Settings）** | 多套主题与外观切换、托管插件与本地运行环境管理（Python / PowerShell 7 / Android ADB & scrcpy / FFmpeg 视频组件）、Python Doctor 依赖体检、脚本整库备份与迁移、GitHub Release 自动检查更新 |
-| **后台悬浮窗（Floating Launcher）** | 切出主窗口后随时调用全部自定义脚本；支持默认边缘抽屉、Decade 卡包与 ZIO 腰带 Dock 形态，多脚本可各自打开独立运行卡片并在后台持续执行 |
+| **后台悬浮窗（Floating Launcher）** | 在主窗口按 `Ctrl+K` 搜索脚本。默认全局快捷键 `Ctrl+Alt+K` 可呼出面板悬浮窗或卡片抽屉。卡片模式下可为不同脚本打开独立运行卡片 |
 
 ---
 

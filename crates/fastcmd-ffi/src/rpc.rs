@@ -2,8 +2,9 @@ use crate::FastCmdHandle;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fastcmd_app::{AppError, AppResult, ApplicationContainer};
 use fastcmd_domain::{
-    normalize_global_hotkey, synchronize_parameters, ConfigRepository, ParameterDefinition,
-    PluginKind, ThemeCatalogPort, ToolSection, ToolSortMode,
+    normalize_global_hotkey, synchronize_parameters, AdbAnalysis, ConfigRepository,
+    CustomToolMetadataConfig, ParameterDefinition, PluginKind, ThemeCatalogPort, ToolDefinition,
+    ToolSection, ToolSortMode,
 };
 use fastcmd_infra::{
     runtime::{
@@ -14,7 +15,11 @@ use fastcmd_infra::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{atomic::AtomicBool, Arc},
+    time::Duration,
+};
 
 struct Args(Map<String, Value>);
 
@@ -40,27 +45,70 @@ impl Args {
     }
 }
 
-fn value<T: Serialize>(result: T) -> AppResult<Value> {
-    Ok(serde_json::to_value(result)?)
+#[derive(Serialize)]
+struct OkEnvelope<T> {
+    ok: T,
 }
 
-pub(super) fn response(result: AppResult<Value>) -> Value {
+#[derive(Serialize)]
+struct ErrorEnvelope<'a> {
+    error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    code: &'a str,
+    message: &'a str,
+}
+
+pub(super) enum RpcPayload {
+    Json(String),
+    Value(Value),
+}
+
+fn value<T: Serialize>(result: T) -> AppResult<RpcPayload> {
+    Ok(RpcPayload::Json(serde_json::to_string(&OkEnvelope {
+        ok: result,
+    })?))
+}
+
+fn raw(value: Value) -> AppResult<RpcPayload> {
+    Ok(RpcPayload::Value(value))
+}
+
+fn error_code(error: &AppError) -> &'static str {
+    match error {
+        AppError::Domain(_) => "domain",
+        AppError::Platform(_) => "platform",
+        AppError::Infra(_) => "infra",
+        AppError::Io(_) => "io",
+        AppError::Json(_) => "json",
+        AppError::Busy(_) => "busy",
+        AppError::NotFound(_) => "not_found",
+        AppError::Invalid(_) => "invalid",
+        AppError::Conflict(_) => "conflict",
+        AppError::Closed => "closed",
+    }
+}
+
+pub(super) fn response_string(result: AppResult<RpcPayload>) -> String {
     match result {
-        Ok(value) => json!({ "ok": value }),
+        Ok(RpcPayload::Json(json)) => json,
+        Ok(RpcPayload::Value(value)) => serde_json::to_string(&OkEnvelope { ok: value })
+            .unwrap_or_else(|_| {
+                r#"{"error":{"code":"json","message":"failed to serialize response"}}"#.into()
+            }),
         Err(error) => {
-            let code = match &error {
-                AppError::Domain(_) => "domain",
-                AppError::Platform(_) => "platform",
-                AppError::Infra(_) => "infra",
-                AppError::Io(_) => "io",
-                AppError::Json(_) => "json",
-                AppError::Busy(_) => "busy",
-                AppError::NotFound(_) => "not_found",
-                AppError::Invalid(_) => "invalid",
-                AppError::Conflict(_) => "conflict",
-                AppError::Closed => "closed",
-            };
-            json!({ "error": { "code": code, "message": error.to_string() } })
+            let message = error.to_string();
+            serde_json::to_string(&ErrorEnvelope {
+                error: ErrorBody {
+                    code: error_code(&error),
+                    message: &message,
+                },
+            })
+            .unwrap_or_else(|_| {
+                r#"{"error":{"code":"json","message":"failed to serialize error"}}"#.into()
+            })
         }
     }
 }
@@ -74,11 +122,27 @@ enum PlaybackSetting {
     Resolution(Option<u32>),
 }
 
+#[derive(Serialize)]
+struct ToolCatalogEntry<'a> {
+    #[serde(flatten)]
+    tool: &'a ToolDefinition,
+    adb_analysis: &'a AdbAnalysis,
+}
+
+#[derive(Serialize)]
+struct ToolCatalogResponse<'a> {
+    custom_tools: &'a CustomToolMetadataConfig,
+    running_tools: &'a [String],
+    tools: Vec<ToolCatalogEntry<'a>>,
+    parameter_values: Map<String, Value>,
+}
+
 pub(super) async fn dispatch(
     handle: &FastCmdHandle,
     method: &str,
     args: Value,
-) -> AppResult<Value> {
+    cancel: Option<Arc<AtomicBool>>,
+) -> AppResult<RpcPayload> {
     let mut a = Args::new(args)?;
     let c = &handle.container;
     match method {
@@ -109,22 +173,18 @@ pub(super) async fn dispatch(
             if let Some(section) = section {
                 tools.retain(|tool| tool.section == section);
             }
-            let mut tool_entries = Vec::with_capacity(tools.len());
-            for tool in &tools {
-                let analysis = c.scripts.analysis.analyze(tool);
-                let mut entry = match serde_json::to_value(tool)? {
-                    Value::Object(map) => map,
-                    _ => {
-                        return Err(AppError::Invalid(format!(
-                            "tool {} did not serialize to an object",
-                            tool.id
-                        )))
-                    }
-                };
-                // Identical shape to the `analyze_tool_adb` response.
-                entry.insert("adb_analysis".into(), serde_json::to_value(&*analysis)?);
-                tool_entries.push(Value::Object(entry));
-            }
+            let analyses: Vec<_> = tools
+                .iter()
+                .map(|tool| c.scripts.analysis.analyze(tool))
+                .collect();
+            let tool_entries = tools
+                .iter()
+                .zip(analyses.iter())
+                .map(|(tool, analysis)| ToolCatalogEntry {
+                    tool,
+                    adb_analysis: analysis.as_ref(),
+                })
+                .collect();
             let running = c.execution.running();
             let mut parameter_values = Map::new();
             if let Some(ids) = parameter_tool_ids {
@@ -135,15 +195,12 @@ pub(super) async fn dispatch(
                     }
                 }
             }
-            let mut result = Map::new();
-            result.insert(
-                "custom_tools".into(),
-                serde_json::to_value(config.custom_tools)?,
-            );
-            result.insert("running_tools".into(), serde_json::to_value(running)?);
-            result.insert("tools".into(), Value::Array(tool_entries));
-            result.insert("parameter_values".into(), Value::Object(parameter_values));
-            Ok(Value::Object(result))
+            value(ToolCatalogResponse {
+                custom_tools: &config.custom_tools,
+                running_tools: &running,
+                tools: tool_entries,
+                parameter_values,
+            })
         }
         "create_custom_tool" => value(c.scripts.create(a.take("tool")?)?),
         "update_custom_tool" => value(c.scripts.update(a.take("tool")?)?),
@@ -172,7 +229,7 @@ pub(super) async fn dispatch(
         "inspect_clipboard_import" => {
             let tool = decode_custom_tool(&a.take::<String>("text")?)?;
             let existing = c.tool_registry.get(&tool.id);
-            Ok(json!({
+            raw(json!({
                 "tool": tool,
                 "duplicate": existing.is_some(),
                 "existing_title": existing.map(|tool| tool.title),
@@ -195,7 +252,7 @@ pub(super) async fn dispatch(
             c.execution
                 .project_scrcpy_display(serial, display_id)
                 .await?;
-            Ok(Value::Null)
+            raw(Value::Null)
         }
         "scrcpy_window_session" => value(c.execution.scrcpy_window_session()),
         "stop_scrcpy_window_session" => {
@@ -264,7 +321,15 @@ pub(super) async fn dispatch(
             let package = a.optional("package")?;
             let archive: Option<PathBuf> = a.optional("archive")?;
             let service = c.plugin_service.clone();
-            blocking(move || service.install_plugin(kind, package, archive.as_deref())).await
+            blocking(move || {
+                service.install_plugin_with_cancel(
+                    kind,
+                    package,
+                    archive.as_deref(),
+                    cancel.unwrap_or_default(),
+                )
+            })
+            .await
         }
         "plugin_cancel_install" => value(c.plugin_service.cancel_install(a.take("kind")?)),
         "android_stop_services" => {
@@ -280,7 +345,11 @@ pub(super) async fn dispatch(
         "python_install_dependencies" => {
             let packages: Vec<String> = a.take("packages")?;
             let service = c.plugin_service.clone();
-            blocking(move || service.python_install_dependencies(&packages)).await
+            blocking(move || {
+                service
+                    .python_install_dependencies_with_cancel(&packages, cancel.unwrap_or_default())
+            })
+            .await
         }
         "python_cancel_install" => value(c.plugin_service.python_cancel_install()),
         "uninstall_plugin" => value(c.plugin_service.uninstall(a.take("kind")?)?),
@@ -288,7 +357,7 @@ pub(super) async fn dispatch(
         "video_acquire_runtime" => value(c.media_runtime.acquire_desktop()?),
         "video_release_runtime" => {
             c.media_runtime.release_desktop();
-            Ok(Value::Null)
+            raw(Value::Null)
         }
         "probe_runtime" => {
             let kind: String = a.take("kind")?;
@@ -327,7 +396,7 @@ pub(super) async fn dispatch(
             let service = c.updater.clone();
             blocking(move || {
                 service
-                    .download_release(&release)
+                    .download_release_with_cancel(&release, cancel.unwrap_or_default())
                     .map(strip_verbatim_prefix)
             })
             .await
@@ -349,13 +418,13 @@ pub(super) async fn dispatch(
         }
         "update_clear_pending" => {
             c.updater.clear()?;
-            Ok(Value::Null)
+            raw(Value::Null)
         }
         "update_install_and_restart" => {
             let service = c.updater.clone();
             blocking(move || service.install_and_restart()).await
         }
-        "get_app_info" => Ok(json!({
+        "get_app_info" => raw(json!({
             "product_name": "FastCmd",
             "version": env!("CARGO_PKG_VERSION"),
             "edition": c.updater.current_edition().map(|edition| edition.as_str()).unwrap_or("development"),
@@ -364,7 +433,7 @@ pub(super) async fn dispatch(
             "resources_dir": handle.resources_dir,
             "scripts_dir": c.paths.scripts_dir(),
         })),
-        "get_user_guide" => c.user_guide(),
+        "get_user_guide" => raw(c.user_guide()?),
 
         // Terminal groups and PTY sessions.
         "terminal_list_tabs" => value(c.terminal.groups()),
@@ -447,7 +516,7 @@ pub(super) async fn dispatch(
         "video_clear" => value(c.video_preview.clear()?),
         "video_probe" => {
             let metadata = c.video_preview.probe().await?;
-            Ok(json!({
+            raw(json!({
                 "duration_secs": metadata.duration_secs,
                 "fps": metadata.fps,
                 "width": metadata.width,
@@ -467,7 +536,7 @@ pub(super) async fn dispatch(
                 PlaybackSetting::Volume(volume) => c.video_preview.set_volume(volume),
                 PlaybackSetting::Resolution(height) => c.video_preview.set_resolution(height),
             }?;
-            Ok(Value::Null)
+            raw(Value::Null)
         }
         "video_request_filmstrip" => {
             let frames = c
@@ -531,15 +600,14 @@ pub(super) async fn dispatch(
 // and cancellation RPCs must remain callable while an operation is active.
 async fn blocking<T: Serialize + Send + 'static>(
     operation: impl FnOnce() -> AppResult<T> + Send + 'static,
-) -> AppResult<Value> {
-    value(
-        tokio::task::spawn_blocking(operation)
-            .await
-            .map_err(std::io::Error::other)??,
-    )
+) -> AppResult<RpcPayload> {
+    let result = tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(std::io::Error::other)??;
+    value(result)
 }
 
-fn list_plugins(c: &ApplicationContainer) -> AppResult<Value> {
+fn list_plugins(c: &ApplicationContainer) -> AppResult<RpcPayload> {
     let config = c.config_repo.load()?;
     let mut plugins = Vec::new();
     for (kind, executable) in [

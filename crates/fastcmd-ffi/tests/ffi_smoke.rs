@@ -291,6 +291,594 @@ fn invalid_ffi_inputs() {
     }
 }
 
+#[derive(Debug)]
+struct ConsoleBatch {
+    tool_id: String,
+    reset: bool,
+    trimmed_count: usize,
+    lines: Vec<(u64, String, String)>,
+}
+
+extern "C" fn console_delta_callback(
+    user_data: *mut c_void,
+    tool_id: *const c_char,
+    tool_id_len: usize,
+    reset: i32,
+    trimmed_count: usize,
+    lines: *const FastCmdConsoleLine,
+    line_count: usize,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let sender = unsafe { &*user_data.cast::<Sender<ConsoleBatch>>() };
+    let tool_id = if tool_id.is_null() || tool_id_len == 0 {
+        String::new()
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(tool_id.cast::<u8>(), tool_id_len) };
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let mut parsed = Vec::with_capacity(line_count);
+    if !lines.is_null() {
+        for line in unsafe { std::slice::from_raw_parts(lines, line_count) } {
+            let text = if line.text.is_null() || line.text_len == 0 {
+                String::new()
+            } else {
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(line.text.cast::<u8>(), line.text_len) };
+                String::from_utf8_lossy(bytes).into_owned()
+            };
+            let stream = if line.stream.is_null() || line.stream_len == 0 {
+                String::new()
+            } else {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(line.stream.cast::<u8>(), line.stream_len)
+                };
+                String::from_utf8_lossy(bytes).into_owned()
+            };
+            parsed.push((line.seq, text, stream));
+        }
+    }
+    let _ = sender.send(ConsoleBatch {
+        tool_id,
+        reset: reset != 0,
+        trimmed_count,
+        lines: parsed,
+    });
+}
+
+#[test]
+fn stream_output_fixture() {
+    use std::io::Write;
+    if std::env::var_os("FASTCMD_STREAM_FIXTURE").is_none() {
+        return;
+    }
+    for index in 0..5 {
+        {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "stream-line-{index}").unwrap();
+            out.flush().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut err = std::io::stderr().lock();
+    writeln!(err, "stream-err").unwrap();
+    err.flush().unwrap();
+}
+
+#[test]
+fn stream_callbacks_coalesce_and_preserve_order() {
+    let data = tempfile::tempdir().unwrap();
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+    let resources = CString::new(resources.to_str().unwrap()).unwrap();
+    let data_dir = CString::new(data.path().to_str().unwrap()).unwrap();
+    let (event_sender, event_receiver) = mpsc::channel::<String>();
+    let (console_sender, console_receiver) = mpsc::channel::<ConsoleBatch>();
+    let mut error = ptr::null_mut();
+    let raw = unsafe {
+        fastcmd_create(
+            resources.as_ptr(),
+            data_dir.as_ptr(),
+            Some(event_callback),
+            ptr::from_ref(&event_sender).cast_mut().cast(),
+            &mut error,
+        )
+    };
+    if raw.is_null() {
+        panic!("create: {}", take_string(error));
+    }
+    let handle = Handle(raw);
+    unsafe {
+        fastcmd_set_stream_callbacks(
+            handle.0,
+            Some(console_delta_callback),
+            None,
+            ptr::from_ref(&console_sender).cast_mut().cast(),
+        );
+    }
+    let tool = handle.ok(
+        "create_custom_tool",
+        json!({"tool": {
+            "id": "stream-fixture", "section": "custom", "title": "Stream fixture",
+            "executor": {
+                "kind": "process",
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "stream_output_fixture", "--nocapture"],
+                "env": {"FASTCMD_STREAM_FIXTURE": "1"}
+            }
+        }}),
+    );
+    let id = tool["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        handle.ok("run_tool", json!({"tool_id": id, "values": {}}))["decision"],
+        "start"
+    );
+    let expected = [
+        "stream-line-0",
+        "stream-line-1",
+        "stream-line-2",
+        "stream-line-3",
+        "stream-line-4",
+        "stream-err",
+    ];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut ordered: Vec<(String, String)> = Vec::new();
+    let mut last_seq = 0u64;
+    loop {
+        if expected
+            .iter()
+            .all(|line| ordered.iter().any(|(item, _)| item == line))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for streamed console output: {ordered:?}"
+        );
+        let batch = match console_receiver.recv_timeout(Duration::from_millis(500)) {
+            Ok(batch) => batch,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(error) => panic!("console callback channel closed: {error:?}"),
+        };
+        // Console output is mirrored to the empty tool id for the aggregate view.
+        if batch.tool_id != id {
+            continue;
+        }
+        assert!(
+            batch.trimmed_count <= 512,
+            "trimmed count {}",
+            batch.trimmed_count
+        );
+        if batch.reset {
+            ordered.clear();
+        }
+        for (seq, text, stream) in batch.lines {
+            assert!(seq > last_seq, "sequence regressed: {seq} <= {last_seq}");
+            last_seq = seq;
+            ordered.push((text, stream));
+        }
+    }
+    let positions: Vec<_> = expected
+        .iter()
+        .map(|line| {
+            ordered
+                .iter()
+                .position(|(item, _)| item == line)
+                .unwrap_or_else(|| panic!("missing {line}: {ordered:?}"))
+        })
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    for (text, stream) in &ordered {
+        if text.starts_with("stream-line-") {
+            assert_eq!(stream, "stdout", "{ordered:?}");
+        } else if text == "stream-err" {
+            assert_eq!(stream, "stderr", "{ordered:?}");
+        }
+    }
+    assert!(
+        ordered.iter().any(|(_, stream)| stream == "meta"),
+        "expected run header meta lines: {ordered:?}"
+    );
+
+    // Clearing the callback restores JSON `event_cb` delivery for new events.
+    unsafe { fastcmd_set_stream_callbacks(handle.0, None, None, ptr::null_mut()) };
+    handle.ok("clear_console", json!({"tool_id": id}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let event = event_receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        let event: Value = serde_json::from_str(&event).unwrap();
+        if event["type"] == "console_delta"
+            && event["payload"]["tool_id"] == id
+            && event["payload"]["reset"] == true
+        {
+            break;
+        }
+    }
+}
+
+#[test]
+fn overflow_output_fixture() {
+    use std::io::Write;
+    if std::env::var_os("FASTCMD_OVERFLOW_FIXTURE").is_none() {
+        return;
+    }
+    let mut output = String::new();
+    for index in 0..10_128 {
+        output.push_str(&format!("line-{index}\n"));
+    }
+    let mut out = std::io::stdout().lock();
+    out.write_all(output.as_bytes()).unwrap();
+    out.flush().unwrap();
+}
+
+struct BlockingConsoleContext {
+    entered: Sender<()>,
+    release: std::sync::Mutex<mpsc::Receiver<()>>,
+}
+
+extern "C" fn blocking_console_callback(
+    user_data: *mut c_void,
+    _tool_id: *const c_char,
+    _tool_id_len: usize,
+    _reset: i32,
+    _trimmed_count: usize,
+    _lines: *const FastCmdConsoleLine,
+    _line_count: usize,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let context = unsafe { &*user_data.cast::<BlockingConsoleContext>() };
+    let _ = context.entered.send(());
+    if let Ok(release) = context.release.lock() {
+        let _ = release.recv();
+    }
+}
+
+#[test]
+fn stream_callback_deregistration_waits_for_inflight() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let context = BlockingConsoleContext {
+        entered: entered_tx,
+        release: std::sync::Mutex::new(release_rx),
+    };
+    unsafe {
+        fastcmd_set_stream_callbacks(
+            handle.0,
+            Some(blocking_console_callback),
+            None,
+            ptr::from_ref(&context).cast_mut().cast(),
+        );
+    }
+    let tool = handle.ok(
+        "create_custom_tool",
+        json!({"tool": {
+            "id": "dereg-fixture", "section": "custom", "title": "Dereg fixture",
+            "executor": {
+                "kind": "process",
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "stream_output_fixture", "--nocapture"],
+                "env": {"FASTCMD_STREAM_FIXTURE": "1"}
+            }
+        }}),
+    );
+    let id = tool["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        handle.ok("run_tool", json!({"tool_id": id, "values": {}}))["decision"],
+        "start"
+    );
+    entered_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("console callback was not invoked");
+
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let handle_addr = handle.0 as usize;
+    let deregister = std::thread::spawn(move || {
+        unsafe {
+            fastcmd_set_stream_callbacks(
+                handle_addr as *mut FastCmdHandle,
+                None,
+                None,
+                ptr::null_mut(),
+            );
+        }
+        let _ = done_tx.send(());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "fastcmd_set_stream_callbacks returned while a callback was in flight"
+    );
+    let _ = release_tx.send(());
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("fastcmd_set_stream_callbacks did not return after callback exited");
+    deregister.join().unwrap();
+}
+
+fn apply_console_batch(client: &mut Vec<(u64, String, String)>, batch: &ConsoleBatch) {
+    if batch.reset {
+        client.clear();
+    }
+    let trim = batch.trimmed_count.min(client.len());
+    client.drain(..trim);
+    client.extend(batch.lines.iter().cloned());
+}
+
+fn parse_console_delta_event(event: &Value, tool_id: &str) -> Option<ConsoleBatch> {
+    if event["type"] != "console_delta" || event["payload"]["tool_id"].as_str() != Some(tool_id) {
+        return None;
+    }
+    let payload = &event["payload"];
+    let lines = payload["appended"]
+        .as_array()?
+        .iter()
+        .map(|line| {
+            (
+                line["seq"].as_u64().unwrap(),
+                line["text"].as_str().unwrap().to_owned(),
+                line["stream"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    Some(ConsoleBatch {
+        tool_id: tool_id.to_owned(),
+        reset: payload["reset"].as_bool().unwrap(),
+        trimmed_count: payload["trimmed_count"].as_u64().unwrap() as usize,
+        lines,
+    })
+}
+
+fn run_overflow_fixture(use_stream_callback: bool) -> Vec<(u64, String, String)> {
+    let data = tempfile::tempdir().unwrap();
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+    let resources = CString::new(resources.to_str().unwrap()).unwrap();
+    let data_dir = CString::new(data.path().to_str().unwrap()).unwrap();
+    let (event_sender, event_receiver) = mpsc::channel::<String>();
+    let (console_sender, console_receiver) = mpsc::channel::<ConsoleBatch>();
+    let mut error = ptr::null_mut();
+    let raw = unsafe {
+        fastcmd_create(
+            resources.as_ptr(),
+            data_dir.as_ptr(),
+            Some(event_callback),
+            ptr::from_ref(&event_sender).cast_mut().cast(),
+            &mut error,
+        )
+    };
+    if raw.is_null() {
+        panic!("create: {}", take_string(error));
+    }
+    let handle = Handle(raw);
+    if use_stream_callback {
+        unsafe {
+            fastcmd_set_stream_callbacks(
+                handle.0,
+                Some(console_delta_callback),
+                None,
+                ptr::from_ref(&console_sender).cast_mut().cast(),
+            );
+        }
+    }
+    let tool = handle.ok(
+        "create_custom_tool",
+        json!({"tool": {
+            "id": "overflow-fixture", "section": "custom", "title": "Overflow fixture",
+            "executor": {
+                "kind": "process",
+                "command": std::env::current_exe().unwrap(),
+                "args": ["--exact", "overflow_output_fixture", "--nocapture"],
+                "env": {"FASTCMD_OVERFLOW_FIXTURE": "1"}
+            }
+        }}),
+    );
+    let id = tool["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        handle.ok("run_tool", json!({"tool_id": id, "values": {}}))["decision"],
+        "start"
+    );
+    let mut reconstructed: Vec<(u64, String, String)> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let event = event_receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("timed out waiting for overflow fixture to finish");
+        let event: Value = serde_json::from_str(&event).unwrap();
+        if !use_stream_callback {
+            if let Some(batch) = parse_console_delta_event(&event, &id) {
+                apply_console_batch(&mut reconstructed, &batch);
+            }
+        }
+        if event["type"] == "execution_state_changed"
+            && event["payload"]["tool_id"].as_str() == Some(id.as_str())
+            && event["payload"]["running"].as_bool() == Some(false)
+        {
+            break;
+        }
+    }
+    if use_stream_callback {
+        while let Ok(batch) = console_receiver.try_recv() {
+            if batch.tool_id == id {
+                apply_console_batch(&mut reconstructed, &batch);
+            }
+        }
+    }
+    let snapshot = handle.ok("get_console_snapshot", json!({"tool_id": id}));
+    let snapshot: Vec<(u64, String, String)> = snapshot
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            (
+                line["seq"].as_u64().unwrap(),
+                line["text"].as_str().unwrap().to_owned(),
+                line["stream"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(snapshot.len(), 10_000, "ring buffer should be full");
+    assert_eq!(
+        reconstructed, snapshot,
+        "replayed deltas diverged from snapshot"
+    );
+    assert!(
+        snapshot
+            .iter()
+            .any(|(_, text, stream)| text == "line-10127" && stream == "stdout"),
+        "final fixture line missing from snapshot"
+    );
+    reconstructed
+}
+
+#[test]
+fn console_delta_coalescing_matches_snapshot_after_ring_overflow() {
+    let native = run_overflow_fixture(true);
+    let json_fallback = run_overflow_fixture(false);
+    assert_eq!(native, json_fallback);
+}
+
+#[test]
+fn video_shutdown_rejects_late_jobs_without_destroying_the_handle() {
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("selected.mp4");
+    std::fs::write(&file, []).unwrap();
+    let handle = open_workspace(data.path());
+    handle.ok("video_add_files", json!({"files": [file]}));
+    unsafe {
+        fastcmd_video_request_shutdown(ptr::null());
+        fastcmd_video_request_shutdown(handle.0);
+        fastcmd_video_request_shutdown(handle.0);
+    }
+    for (method, args) in [
+        ("video_probe", json!({})),
+        ("video_prepare_proxy", json!({"height": 720})),
+        ("video_scrub", json!({"position": 0})),
+        (
+            "video_request_filmstrip",
+            json!({"times": [0], "height": 80}),
+        ),
+    ] {
+        assert_eq!(handle.invoke(method, args)["error"]["code"], "closed");
+    }
+    assert!(handle.ok("get_app_info", json!({})).is_object());
+}
+
+#[test]
+fn video_filmstrip_fast_path_handles_edge_cases() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let times = [1.0_f64];
+    let mut frames: *mut FastCmdFilmstripFrame = ptr::null_mut();
+    let mut count = 0usize;
+    let mut error = ptr::null_mut();
+
+    for (input, len) in [(times.as_ptr(), times.len()), (ptr::null(), 0)] {
+        frames = std::ptr::NonNull::<FastCmdFilmstripFrame>::dangling().as_ptr();
+        count = 99;
+        assert_eq!(
+            unsafe {
+                fastcmd_video_request_filmstrip(
+                    ptr::null_mut(),
+                    input,
+                    len,
+                    80,
+                    &mut frames,
+                    &mut count,
+                    &mut error,
+                )
+            },
+            0
+        );
+        assert!(frames.is_null());
+        assert_eq!(count, 0);
+        let message = take_string(error);
+        assert!(message.to_ascii_lowercase().contains("handle"), "{message}");
+    }
+
+    assert_eq!(
+        unsafe {
+            fastcmd_video_request_filmstrip(
+                handle.0,
+                times.as_ptr(),
+                times.len(),
+                80,
+                ptr::null_mut(),
+                &mut count,
+                &mut error,
+            )
+        },
+        0
+    );
+    let message = take_string(error);
+    assert!(
+        message.to_ascii_lowercase().contains("out_frames"),
+        "{message}"
+    );
+
+    assert_eq!(
+        unsafe {
+            fastcmd_video_request_filmstrip(
+                handle.0,
+                times.as_ptr(),
+                times.len(),
+                80,
+                &mut frames,
+                ptr::null_mut(),
+                &mut error,
+            )
+        },
+        0
+    );
+    let message = take_string(error);
+    assert!(
+        message.to_ascii_lowercase().contains("out_count"),
+        "{message}"
+    );
+
+    assert_eq!(
+        unsafe {
+            fastcmd_video_request_filmstrip(
+                handle.0,
+                ptr::null(),
+                1,
+                80,
+                &mut frames,
+                &mut count,
+                &mut error,
+            )
+        },
+        0
+    );
+    let message = take_string(error);
+    assert!(message.to_ascii_lowercase().contains("times"), "{message}");
+
+    frames = std::ptr::NonNull::<FastCmdFilmstripFrame>::dangling().as_ptr();
+    count = 99;
+    error = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+    assert_eq!(
+        unsafe {
+            fastcmd_video_request_filmstrip(
+                handle.0,
+                ptr::null(),
+                0,
+                80,
+                &mut frames,
+                &mut count,
+                &mut error,
+            )
+        },
+        1
+    );
+    assert!(frames.is_null());
+    assert_eq!(count, 0);
+    assert!(error.is_null());
+    unsafe { fastcmd_free_filmstrip(ptr::null_mut(), 0) };
+}
+
 fn open_workspace(data: &Path) -> Handle {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
     open_workspace_with_resources(data, &resources)
@@ -817,6 +1405,58 @@ fn python_doctor_inline_source() {
     }
     assert!(report["error"].is_null(), "{report}");
     assert_eq!(report["missing"], json!([missing]));
+}
+
+#[test]
+fn cancellation_before_dispatch_is_sticky_and_request_scoped() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_workspace(data.path());
+    let source = data.path().join("offline.zip");
+    std::fs::write(&source, b"offline fixture").unwrap();
+    let url = reqwest::Url::from_file_path(&source).unwrap().to_string();
+    let update = json!({"release": {
+        "version": "99.0.0", "name": "fixture.zip", "url": url, "size": 15,
+        "sha256": null, "checksum_url": null
+    }});
+    let invoke = |method: &str, args: &Value, token| {
+        let method = CString::new(method).unwrap();
+        let args = CString::new(args.to_string()).unwrap();
+        let result =
+            unsafe { fastcmd_invoke_cancellable(handle.0, method.as_ptr(), args.as_ptr(), token) };
+        serde_json::from_str::<Value>(&take_string(result)).unwrap()
+    };
+    for (method, args) in [
+        ("update_download", update.clone()),
+        (
+            "install_plugin",
+            json!({
+                "kind": "ffmpeg", "archive": source,
+                "package": {"version": "test", "url": url, "digest": "a".repeat(64)}
+            }),
+        ),
+        ("python_install_dependencies", json!({"packages": []})),
+    ] {
+        let token = fastcmd_cancellation_create();
+        unsafe {
+            assert_eq!(fastcmd_cancellation_is_cancelled(token), 0);
+            fastcmd_cancellation_cancel(token);
+            fastcmd_cancellation_cancel(token);
+            assert_eq!(fastcmd_cancellation_is_cancelled(token), 1);
+        }
+        let reply = invoke(method, &args, token);
+        unsafe { fastcmd_cancellation_free(token) };
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("取消")),
+            "{method}: {reply}"
+        );
+    }
+    assert!(handle.ok("update_get_pending", json!({})).is_null());
+    let next = fastcmd_cancellation_create();
+    let reply = invoke("update_download", &update, next);
+    unsafe { fastcmd_cancellation_free(next) };
+    assert!(reply["ok"].is_string(), "{reply}");
 }
 
 #[test]

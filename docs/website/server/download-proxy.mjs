@@ -8,9 +8,10 @@ import { pipeline } from "node:stream/promises";
 import { createReleaseProxy, allowedAsset, allowedTag } from "../functions/_lib/release-proxy.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const manualName = "FastCmd-用户手册.html";
 const types = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
+  ".js": "text/javascript; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp",
   ".mp4": "video/mp4", ".vtt": "text/vtt; charset=utf-8", ".zip": "application/zip"
 };
 const inside = (base, file) => {
@@ -33,18 +34,27 @@ async function sendResponse(res, response, method) {
 }
 
 async function serveStatic(req, res, pathname, base) {
+  // Browsers resolve ../FastCmd-用户手册.html relative to the site root.
+  // Redirect only this exact name. The browser carries the chapter fragment.
+  if (pathname === "/" + manualName) {
+    res.writeHead(302, { Location: "/manual.html" });
+    return res.end();
+  }
   const page = pathname === "/" ? "/index.html" : pathname;
   // Only public site resources, not deployment files, tests or server code.
   // Screenshot names include both full-window .jpg and hyphenated -focus.jpg variants.
   if (!/^\/[a-zA-Z0-9_-]+\.(?:html|css|js)$/.test(page) &&
       !/^\/assets\/[a-zA-Z0-9_.-]+\.(?:png|jpg|mp4|vtt|zip)$/.test(page) &&
-      !/^\/assets\/screenshots\/[a-zA-Z0-9_-]+\.jpg$/.test(page)) return error(res, 404);
-  const file = resolve(base, "." + page);
-  if (!inside(base, file)) return error(res, 403);
+      !/^\/assets\/screenshots\/[a-zA-Z0-9_-]+\.(?:jpg|webp)$/.test(page)) return error(res, 404);
+  // The one public document outside the site is an exact file, never a
+  // user-supplied path. Reject symlinks that would expose a different file.
+  const manual = page === "/manual.html";
+  const file = manual ? resolve(base, "..", manualName) : resolve(base, "." + page);
+  if (!manual && !inside(base, file)) return error(res, 403);
   let actual, info;
   try {
     actual = await realpath(file);
-    if (!inside(base, actual)) return error(res, 403);
+    if (manual ? relative(file, actual) !== "" : !inside(base, actual)) return error(res, 403);
     info = await stat(actual);
     if (!info.isFile()) return error(res, 404);
   } catch {

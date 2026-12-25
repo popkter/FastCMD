@@ -89,11 +89,20 @@ impl UpdateService {
         Ok(result?)
     }
     pub fn download_release(&self, release: &UpdateRelease) -> AppResult<PathBuf> {
-        let cancel = Arc::new(AtomicBool::new(false));
+        self.download_release_with_cancel(release, Arc::default())
+    }
+    pub fn download_release_with_cancel(
+        &self,
+        release: &UpdateRelease,
+        cancel: Arc<AtomicBool>,
+    ) -> AppResult<PathBuf> {
         {
             let mut active = self.cancel.lock().unwrap_or_else(|e| e.into_inner());
             if self.closed.load(Ordering::Acquire) {
                 return Err(AppError::Closed);
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err(fastcmd_infra::InfraError::Invalid("更新下载已取消".into()).into());
             }
             if active.is_some() {
                 return Err(AppError::Busy("update download".into()));

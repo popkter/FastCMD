@@ -2,6 +2,15 @@
 
 本目录可以直接双击 `index.html` 预览（包括交互示例与本地字幕）。正式站点应部署在域名根路径，而不是子目录；下载走同源接口，不需要浏览器访问 GitHub。
 
+## 用户手册和章节索引
+
+首页的 [15 章索引](index.html#manual)、全站导航和离线下载都指向同一份 [FastCmd 用户手册](../FastCmd-用户手册.html)。部署时需要一并提供仓库中的 `docs/FastCmd-用户手册.html`。手册已经内嵌截图、样式与脚本，下载后可以直接打开。
+
+- 双击源码中的页面时，浏览器通过相对路径打开上级目录的手册。
+- Pages 构建将手册原样复制为 `.pages-static/manual.html`，并把公开页面中的手册链接改成 `manual.html`，保留章节锚点。
+- Node 服务将手册文件名精确重定向至 `/manual.html`，只读取指定文件。仅部署静态资源时，请使用构建输出目录。
+- 修改手册章节时同步调整首页索引，重跑下方自测以检查章节、站内链接、截图和部署文件。
+
 ## 方案 A：Cloudflare Pages + Functions
 
 适合不想维护服务器的部署。新建 Pages 项目并连接此仓库，在构建设置中填写：
@@ -38,7 +47,7 @@ npx wrangler pages deploy .pages-static --project-name=fastcmd
 node docs/website/server/download-proxy.mjs
 ```
 
-打开 `http://127.0.0.1:8080`。服务同时提供 HTML、CSS、JS、真机截图、视频、字幕、练习 ZIP 和下载接口。建议生产使用仍处于维护期的 Node.js LTS。
+打开 `http://127.0.0.1:8080`。访问 `http://127.0.0.1:8080/manual.html#keymap` 可直接核对快捷键章节。服务同时提供 HTML、CSS、JS、真机截图、视频、字幕、练习 ZIP 和下载接口。建议生产使用仍处于维护期的 Node.js LTS。
 
 环境变量：
 
@@ -63,7 +72,10 @@ node docs/website/server/download-proxy.mjs
 
 ## 自测
 
+在仓库根目录执行以下命令。
+
 ```sh
+node docs/website/server/build-pages.mjs
 node --test --test-isolation=none docs/website/tests/*.test.mjs
 python docs/website/tests/check-site.py
 ```
@@ -71,6 +83,8 @@ python docs/website/tests/check-site.py
 测试使用模拟 GitHub API 与文件流，不需要 Token，也不会下载真实安装包。
 
 ## 使用指南截图来源
+
+首页的参数表单、快捷面板和视频预览分别使用手册的 `fig-summary`、`fig-palette` 和 `fig-review` 三张原始 WebP 截图。访问首页只加载预览图片。更新这些插图时，将相同的图片同步到 `assets/screenshots/` 下的 `script-form.webp`、`script-panel.webp` 和 `video-timeline.webp`。静态检查会比较图片内容和尺寸。
 
 `assets/screenshots/` 中的五张 JPEG 直接提取自本目录原始 FastCMD Windows 录屏，统一缩放至 1280×720；未重绘软件界面。
 

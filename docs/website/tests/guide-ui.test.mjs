@@ -70,6 +70,12 @@ test("feature catalog starts collapsed, searches and reveals deep links", () => 
   search.fire("input");
   assert.equal(features.filter(feature => !feature.hidden).length, 1);
   assert.equal(count.textContent, "1 项功能");
+  for (const [term, target] of [["ffmpeg", "feature-runtime"], ["Ctrl+Alt+K", "launcher"], ["播放列表", "feature-video"]]) {
+    search.value = term;
+    search.fire("input");
+    assert.equal(ids.get(target).hidden, false, term);
+    assert.ok(features.some(feature => feature.hidden), term);
+  }
   search.value = "not-a-feature";
   search.fire("input");
   assert.ok(features.every(feature => feature.hidden));

@@ -27,6 +27,13 @@ use std::{
 
 type ActiveInstalls = Arc<Mutex<HashMap<PluginKind, Arc<AtomicBool>>>>;
 
+fn check_install_cancel(cancel: &AtomicBool) -> Result<(), InfraError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(InfraError::Invalid("已取消安装".into()));
+    }
+    Ok(())
+}
+
 fn bundled_scrcpy_manifest_name() -> Option<&'static str> {
     match fastcmd_domain::platform_key().ok()? {
         "windows-x64" => Some("scrcpy-manifest.json"),
@@ -205,17 +212,31 @@ impl ManagedPluginService {
         package_opt: Option<PluginPackage>,
         archive_opt: Option<&Path>,
     ) -> AppResult<PluginInstallRecord> {
+        self.install_plugin_with_cancel(kind, package_opt, archive_opt, Arc::default())
+    }
+    pub fn install_plugin_with_cancel(
+        &self,
+        kind: PluginKind,
+        package_opt: Option<PluginPackage>,
+        archive_opt: Option<&Path>,
+        cancel: Arc<AtomicBool>,
+    ) -> AppResult<PluginInstallRecord> {
+        check_install_cancel(&cancel)?;
         let mut mutation = self.begin(kind, "discovering")?;
-        let cancel = Arc::new(AtomicBool::new(false));
         self.active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(kind, cancel.clone());
         mutation.active = Some(self.active.clone());
         let result = (|| {
+            check_install_cancel(&cancel)?;
             let package = match package_opt {
                 Some(p) => p,
-                None => self.inner.discover_latest_package(kind)?,
+                None => {
+                    let discovered = self.inner.discover_latest_package(kind);
+                    check_install_cancel(&cancel)?;
+                    discovered?
+                }
             };
             if let Some(archive) = archive_opt {
                 self.status(kind, "extracting");
@@ -331,9 +352,19 @@ impl ManagedPluginService {
         Ok(report)
     }
     pub fn python_install_dependencies(&self, packages: &[String]) -> AppResult<()> {
+        self.python_install_dependencies_with_cancel(packages, Arc::default())
+    }
+    pub fn python_install_dependencies_with_cancel(
+        &self,
+        packages: &[String],
+        cancel: Arc<AtomicBool>,
+    ) -> AppResult<()> {
+        check_install_cancel(&cancel)?;
         let mutation = self.begin(PluginKind::Python, "正在安装 Python 依赖")?;
-        let interpreter = self.resolve(Executable::Python)?;
-        let cancel = Arc::new(AtomicBool::new(false));
+        check_install_cancel(&cancel)?;
+        let interpreter = self.resolve(Executable::Python);
+        check_install_cancel(&cancel)?;
+        let interpreter = interpreter?;
         *self.python_cancel.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
         let result = install_packages(&interpreter, packages, &cancel, |line| {
             self.status(PluginKind::Python, line)
@@ -395,7 +426,7 @@ mod tests {
         let executable = if cfg!(windows) { "pwsh.exe" } else { "pwsh" };
         std::fs::write(seed.join("runtime").join(executable), b"seed")?;
 
-        let (events, _) = tokio::sync::broadcast::channel(16);
+        let (events, _) = EventSender::channel(16);
         let service = ManagedPluginService::new(
             paths,
             &temp.path().join("resources"),
@@ -428,7 +459,7 @@ mod tests {
             b"local download cache is not an installer seed",
         )?;
         let start = || {
-            let (events, _) = tokio::sync::broadcast::channel(16);
+            let (events, _) = EventSender::channel(16);
             ManagedPluginService::new(
                 paths.clone(),
                 &resources,
@@ -529,7 +560,7 @@ mod tests {
         }
         std::fs::write(vendor.join(manifest_name), serde_json::to_vec(&manifest)?)?;
         let start = || {
-            let (events, _) = tokio::sync::broadcast::channel(16);
+            let (events, _) = EventSender::channel(16);
             ManagedPluginService::new(
                 paths.clone(),
                 &resources,
@@ -559,10 +590,50 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_during_resource_checks_prevents_installation() -> AppResult<()> {
+        use fastcmd_domain::{ResourceGuard, ResourceKind};
+
+        // Simulate cancellation after admission starts but before registration
+        // in the service's active installation map.
+        struct CancelDuringAdmission(Arc<AtomicBool>);
+        impl ResourceGuard for CancelDuringAdmission {
+            fn occupation_reason(&self, _: &ResourceKind) -> Option<String> {
+                self.0.store(true, Ordering::Release);
+                None
+            }
+        }
+
+        let temp = tempfile::tempdir()?;
+        let occupation = Arc::new(ResourceOccupationCoordinator::default());
+        let (events, _) = EventSender::channel(16);
+        let service = ManagedPluginService::new(
+            AppPaths::new(temp.path()),
+            &temp.path().join("resources"),
+            occupation.clone(),
+            events,
+        )?;
+        let kind = PluginKind::Ffmpeg;
+        let plugin = Arc::<AtomicBool>::default();
+        occupation.register(Arc::new(CancelDuringAdmission(plugin.clone())));
+        let result = service.install_plugin_with_cancel(kind, None, Some(temp.path()), plugin);
+        assert!(matches!(result, Err(error) if error.to_string().contains("已取消安装")));
+        assert!(!service.cancel_install(kind));
+        assert!(!occupation.any_mutating());
+
+        let python = Arc::<AtomicBool>::default();
+        occupation.register(Arc::new(CancelDuringAdmission(python.clone())));
+        let result = service.python_install_dependencies_with_cancel(&[], python);
+        assert!(matches!(result, Err(error) if error.to_string().contains("已取消安装")));
+        assert!(!service.python_cancel_install());
+        assert!(!occupation.any_mutating());
+        Ok(())
+    }
+
+    #[test]
     fn active_install_cancel_token_is_removed_on_completion() -> AppResult<()> {
         let temp = tempfile::tempdir()?;
         let occupation = Arc::new(ResourceOccupationCoordinator::default());
-        let (events, mut receiver) = tokio::sync::broadcast::channel(16);
+        let (events, mut receiver) = EventSender::channel(16);
         let service = ManagedPluginService::new(
             AppPaths::new(temp.path()),
             &temp.path().join("resources"),

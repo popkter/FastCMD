@@ -70,6 +70,7 @@ Item {
         property int resolution: 0
         property var resolutionOptions: [{label: "Original", value: 0}, {label: "240p", value: 240}]
         property var playlist: []
+        property bool deferPlaylistEdits: false
         property bool listVisible: false
         property string fileName: "fixture.mp4"
         property string frameSource: ""
@@ -155,6 +156,7 @@ Item {
             if (index < 0 || index >= playlist.length) return
             ++removeVideoCalls
             lastRemovedVideo = index
+            if (deferPlaylistEdits) return
             const next = playlist.slice()
             next.splice(index, 1)
             playlist = next
@@ -165,6 +167,7 @@ Item {
             ++reorderVideoCalls
             lastReorderFrom = from
             lastReorderTo = to
+            if (deferPlaylistEdits) return
             const next = playlist.slice()
             next.splice(to, 0, next.splice(from, 1)[0])
             playlist = next
@@ -611,6 +614,22 @@ Item {
     Component {
         id: ffmpegDialogComponent
         FfmpegPluginDialog {}
+    }
+    Component {
+        id: powerShellDialogComponent
+        PowerShellPluginDialog {
+            controller: QtObject {
+                property bool pluginInstalling: true
+                property bool pluginInstalled: false
+                property string pluginVersion: "7"
+                property string pluginInstallStatus: "正在解压…"
+                property string pluginDirectory: "test"
+                property int pluginInstallProgress: 70
+                signal pluginStateChanged()
+                signal pluginInstallFinished(bool success, string message)
+                function cancelPowerShellPluginInstall() { return true }
+            }
+        }
     }
     Component {
         id: pluginPanelComponent
@@ -1427,6 +1446,8 @@ Item {
             backend.mediaCancelCalls = 0
             backend.mediaCancelDeferred = false
             backend.playlist = []
+            backend.deferPlaylistEdits = false
+            backend.busy = false
             backend.listVisible = false
             backend.openCalls = 0
             backend.clearPlaylistCalls = 0
@@ -3891,6 +3912,37 @@ Item {
             tryCompare(drawer, "visible", false)
             compare(backend.listVisible, false)
         }
+        function test_videoPlaylistDeferredKeyboardFocus() {
+            backend.playlist = playlistFixture()
+            backend.deferPlaylistEdits = true
+            const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
+            verify(workspace)
+            waitForRendering(workspace)
+            click(findChild(workspace, "videoPlaylistButton"))
+            const drawer = findChild(workspace, "videoPlaylistDrawer")
+            tryCompare(drawer, "opened", true)
+            compare(drawer.contentItem.keyboardIndex, 0)
+
+            keyClick(Qt.Key_Down, Qt.AltModifier)
+            compare(backend.lastReorderFrom, 0)
+            compare(backend.lastReorderTo, 1)
+            backend.busy = true
+            compare(drawer.contentItem.keyboardIndex, 0)
+            keyClick(Qt.Key_Delete)
+            compare(backend.lastRemovedVideo, 0)
+            const removedPath = backend.playlist[backend.lastRemovedVideo].path
+
+            // Replay the row identities in submission order, like the controller.
+            backend.deferPlaylistEdits = false
+            backend.reorderVideo(backend.lastReorderFrom, backend.lastReorderTo)
+            compare(drawer.contentItem.keyboardIndex, 1)
+            backend.removeVideo(backend.playlist.findIndex(row => row.path === removedPath))
+            backend.busy = false
+            compare(backend.playlist.map(row => row.name), ["second.mp4", "third.mp4"])
+            compare(drawer.contentItem.keyboardIndex, 1)
+            backend.closeList()
+            tryCompare(drawer, "visible", false)
+        }
         function test_videoPlaylistDragReorder() {
             backend.playlist = playlistFixture()
             const workspace = createTemporaryObject(videoWorkspaceComponent, harness, {controller: backend})
@@ -3903,12 +3955,17 @@ Item {
             tryVerify(() => list.itemAtIndex(2) !== null)
             const first = list.itemAtIndex(0)
             const destinationY = first.height / 2 + 2 * (first.height + list.spacing)
+            backend.deferPlaylistEdits = true
             mousePress(first, 18, first.height / 2)
             mouseMove(first, 18, destinationY, 20, Qt.LeftButton)
             mouseRelease(first, 18, destinationY)
             compare(backend.reorderVideoCalls, 1)
             compare(backend.lastReorderFrom, 0)
             compare(backend.lastReorderTo, 2)
+            compare(drawer.contentItem.keyboardIndex, 0)
+            backend.deferPlaylistEdits = false
+            backend.reorderVideo(backend.lastReorderFrom, backend.lastReorderTo)
+            compare(drawer.contentItem.keyboardIndex, 2)
             compare(backend.playlist[2].name, "first.mp4")
             compare(backend.selectVideoCalls, 0)
             verify(drawer.opened)
@@ -4084,6 +4141,22 @@ Item {
                 status: "已安装", latest: "", canUpdate: false, progress: 0
             }]
             verify(findChild(panel, "checkPluginUpdate_python").visible)
+        }
+        function test_powerShellCancelExternalInstall() {
+            const dialog = createTemporaryObject(powerShellDialogComponent, harness, {
+                parentWindow: harness.Window.window
+            })
+            verify(dialog)
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            dialog.cancel()
+            verify(dialog.cancelRequested)
+            dialog.controller.pluginStateChanged()
+            verify(dialog.opened)
+            dialog.controller.pluginInstalling = false
+            dialog.controller.pluginStateChanged()
+            tryCompare(dialog, "visible", false)
+            verify(!dialog.cancelRequested)
         }
         function test_ffmpegPluginDialogInstallProgressCancel() {
             backend.mediaAvailable = false

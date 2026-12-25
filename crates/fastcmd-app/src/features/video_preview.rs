@@ -506,8 +506,14 @@ impl VideoPreviewService {
         })
         .await
     }
-    pub async fn shutdown(&self) {
+    /// Signal active jobs and reject new ones without waiting for process cleanup.
+    /// The desktop must do this before draining calls that hold its handle lock.
+    pub fn request_shutdown(&self) {
         self.shutdown.send_replace(true);
+    }
+
+    pub async fn shutdown(&self) {
+        self.request_shutdown();
         let _drain = self.jobs.write().await;
         let mut s = self.state.lock();
         if s.store.data.selected.is_some() {
@@ -564,7 +570,7 @@ mod tests {
         let paths = AppPaths::new(dir.path());
         let input = dir.path().join("source.mp4");
         fs::write(&input, [])?;
-        let (events, _) = broadcast::channel(16);
+        let (events, _) = EventSender::channel(16);
         service(&paths, events.clone())?.add(std::slice::from_ref(&input))?;
         let restored = service(&paths, events)?;
         restored.add(&[input])?;
@@ -575,6 +581,7 @@ mod tests {
     enum CancelWork {
         Clear,
         Switch,
+        RequestShutdown,
         Shutdown,
     }
 
@@ -601,7 +608,7 @@ mod tests {
             Arc::downgrade(&occupation),
         ));
         occupation.register(media.clone());
-        let (events, _) = broadcast::channel(16);
+        let (events, _) = EventSender::channel(16);
         let video = Arc::new(
             VideoPreviewService::new(
                 &paths,
@@ -650,6 +657,10 @@ mod tests {
                 video.select(1)?;
                 None
             }
+            CancelWork::RequestShutdown => {
+                video.request_shutdown();
+                None
+            }
             CancelWork::Shutdown => {
                 let video = video.clone();
                 Some(tokio::spawn(async move { video.shutdown().await }))
@@ -664,6 +675,9 @@ mod tests {
         if let Some(closing) = closing {
             assert!(matches!(result, Err(AppError::Closed)));
             tokio::time::timeout(Duration::from_secs(2), closing).await??;
+        } else if matches!(action, CancelWork::RequestShutdown) {
+            assert!(matches!(result, Err(AppError::Closed)));
+            video.shutdown().await;
         } else {
             assert!(
                 matches!(result, Err(AppError::Invalid(ref message)) if message == "stale selection")
@@ -693,13 +707,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutdown_signal_alone_cancels_work_before_the_lifecycle_drain(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        cancellation_drains_before_releasing_media(CancelWork::RequestShutdown).await
+    }
+
+    #[tokio::test]
     async fn stale_selection_does_not_start_queued_work() -> Result<(), Box<dyn std::error::Error>>
     {
         let dir = tempfile::tempdir()?;
         let paths = AppPaths::new(dir.path());
         let input = dir.path().join("source.mp4");
         fs::write(&input, [])?;
-        let (events, _) = broadcast::channel(16);
+        let (events, _) = EventSender::channel(16);
         let video = service(&paths, events)?;
         video.add(&[input])?;
         let (revision, _) = video.selection()?;
@@ -741,7 +761,7 @@ mod tests {
             .output()
             .await?;
         assert!(output.status.success(), "{:?}", output.stderr);
-        let (events, mut receiver) = broadcast::channel(16);
+        let (events, mut receiver) = EventSender::channel(16);
         let video = service(&paths, events.clone())?;
         video.add(&[input])?;
         video.probe().await?;

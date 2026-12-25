@@ -4,7 +4,6 @@
   const cards = [...document.querySelectorAll("[data-edition]")];
   const status = document.querySelector("#release-status");
   const fallback = document.querySelector(".download-fallback");
-  const unavailable = "当前未启用站内下载中转，或服务暂不可用。本地静态预览可运行 node docs/website/server/download-proxy.mjs；正式站点可部署 Cloudflare Pages Functions。也可使用下方备用通道。";
 
   function sizeText(bytes) {
     return bytes >= 1024 ** 2 ? (bytes / 1024 ** 2).toFixed(1).replace(/\.0$/, "") + " MB" :
@@ -74,7 +73,9 @@
   }
 
   async function loadRelease() {
-    if (location.protocol === "file:") return setUnavailable(unavailable);
+    if (location.protocol === "file:") {
+      return setUnavailable("离线预览时请使用下方备用通道下载。开发者可运行 node docs/website/server/download-proxy.mjs 测试站内下载。");
+    }
     try {
       const response = await fetch("/api/release", { cache: "no-store" });
       if (!response.ok) throw new Error("Release unavailable");
@@ -102,7 +103,7 @@
       if (!available) throw new Error("No editions");
       status.textContent = "下载从本站开始，无需跳转。";
     } catch {
-      setUnavailable(unavailable);
+      setUnavailable("暂时无法获取最新版本，请稍后重试或从下方备用通道下载。");
     }
   }
   loadRelease();

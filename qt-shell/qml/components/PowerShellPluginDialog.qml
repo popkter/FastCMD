@@ -26,6 +26,14 @@ AppDialog {
     onClosed: cancelRequested = false
     Connections {
         target: root.controller
+        // Settings may own the install and receive its completion callback.
+        // The shared idle notification also completes a cancellation here.
+        function onPluginStateChanged() {
+            if (root.cancelRequested && !root.controller.pluginInstalling) {
+                root.cancelRequested = false
+                root.close()
+            }
+        }
         function onPluginInstallFinished(success, message) {
             if (root.cancelRequested) { root.cancelRequested = false; root.close() }
         }

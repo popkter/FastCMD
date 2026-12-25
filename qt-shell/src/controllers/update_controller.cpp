@@ -181,7 +181,6 @@ bool UpdateController::downloadUpdate(const QJsonObject &release) {
     const auto size=m_release.value(QStringLiteral("size")).toInteger();
     m_totalSize=size>0?QLocale().formattedDataSize(size):QString();
     m_downloading=true; m_progress=0; m_downloadPath.clear(); m_downloadedSize.clear();
-    setState(QStringLiteral("downloading"),QStringLiteral("正在下载更新…"));
     m_bridge->invokeAsync(QStringLiteral("update_download"),{{QStringLiteral("release"),m_release}},this,[this](const RustResult &r){
         m_downloading=false; if (m_closed) return;
         if (!r.ok) {
@@ -192,6 +191,9 @@ bool UpdateController::downloadUpdate(const QJsonObject &release) {
         m_downloadPath=r.stringValue(); m_progress=100; m_downloadedSize=m_totalSize;
         setState(QStringLiteral("downloaded"),QStringLiteral("更新已准备好"));
         if (m_background) { m_background=false; emit backgroundDownloadFinished(); }
+    },[this]{
+        // A direct stateChanged listener can cancel before the download starts.
+        setState(QStringLiteral("downloading"),QStringLiteral("正在下载更新…"));
     });
     return true;
 }
@@ -202,9 +204,12 @@ bool UpdateController::downloadInBackground() {
 }
 bool UpdateController::cancelDownload() {
     if (m_closed || !m_downloading) return false;
-    m_bridge->invokeAsync(QStringLiteral("update_cancel_download"),{},this,[this](const RustResult &r){
-        if (!m_closed && m_downloading && r.ok && r.boolValue()) setState(QStringLiteral("downloading"),QStringLiteral("正在取消下载…"));
-    });
+    // Only signals the local token. An async acknowledgement could outlive
+    // this request and overwrite the status of a retry.
+    const auto result=m_bridge->invoke(QStringLiteral("update_cancel_download"));
+    if (!result.ok || !result.boolValue()) return false;
+    if (m_status!=QStringLiteral("正在取消下载…"))
+        setState(QStringLiteral("downloading"),QStringLiteral("正在取消下载…"));
     return true;
 }
 void UpdateController::skipVersion() {

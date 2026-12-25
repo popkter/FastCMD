@@ -1,7 +1,7 @@
 use crate::{AppEvent, EventSender};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsoleLine {
@@ -15,6 +15,10 @@ pub struct ConsoleDelta {
     pub reset: bool,
     pub trimmed_count: usize,
     pub appended: Vec<ConsoleLine>,
+    /// Orders queued events against a recovery snapshot, including empty clears.
+    /// This cursor is internal to the Rust event bus.
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 #[derive(Default)]
@@ -22,6 +26,9 @@ struct Buffer {
     seq: u64,
     lines: HashMap<String, VecDeque<ConsoleLine>>,
     tails: HashMap<(String, String), String>,
+    // A view can have local text even when no delta has reached the receiver.
+    // Remember recent explicit clears independently of high-volume output.
+    clears: VecDeque<(u64, String)>,
 }
 
 pub struct ConsoleRingBuffer {
@@ -47,6 +54,9 @@ impl ConsoleRingBuffer {
             events: Some(events),
             ..Self::new(capacity)
         }
+    }
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     /// Keep incomplete lines until a newline or flush. Split unusually long lines
@@ -113,6 +123,7 @@ impl ConsoleRingBuffer {
                 }
             })
             .collect();
+        let revision = b.seq;
         std::iter::once(tool_id)
             .chain((!tool_id.is_empty()).then_some(""))
             .map(|id| {
@@ -127,6 +138,7 @@ impl ConsoleRingBuffer {
                     reset: false,
                     trimmed_count,
                     appended: added,
+                    revision,
                 };
                 self.emit(&delta);
                 delta
@@ -143,12 +155,65 @@ impl ConsoleRingBuffer {
             .cloned()
             .collect()
     }
+    /// Capture the changed rings and the event watermark in one critical section.
+    /// The receiver can then retain unrelated events and skip only console events
+    /// already represented by this snapshot. Never run callbacks under this lock.
+    pub fn recover(
+        &self,
+        observed: &HashMap<String, u64>,
+        observed_through: u64,
+    ) -> (u64, Vec<ConsoleDelta>) {
+        let b = self.buffer.lock();
+        let mut changes = Vec::new();
+        for (id, lines) in &b.lines {
+            if lines.back().map(|line| line.seq) != observed.get(id).copied() {
+                changes.push(ConsoleDelta {
+                    tool_id: id.clone(),
+                    revision: b.seq,
+                    reset: true,
+                    trimmed_count: 0,
+                    appended: lines.iter().cloned().collect(),
+                });
+            }
+        }
+        let cleared = b
+            .clears
+            .iter()
+            .rev()
+            .take_while(|(revision, _)| *revision > observed_through)
+            .map(|(_, id)| id);
+        // A newer append wins over a clear. Its full snapshot is already above.
+        let empty: HashSet<_> = observed
+            .keys()
+            .chain(cleared)
+            .filter(|id| !b.lines.contains_key(*id))
+            .collect();
+        for id in empty {
+            changes.push(ConsoleDelta {
+                tool_id: id.clone(),
+                revision: b.seq,
+                reset: true,
+                trimmed_count: 0,
+                appended: Vec::new(),
+            });
+        }
+        (b.seq, changes)
+    }
+
     pub fn clear(&self, id: &str) -> ConsoleDelta {
+        const CLEAR_HISTORY_LIMIT: usize = 2048;
         let mut b = self.buffer.lock();
         b.lines.remove(id);
         b.tails.retain(|(tool, _), _| tool != id);
+        b.seq += 1;
+        let revision = b.seq;
+        if b.clears.len() == CLEAR_HISTORY_LIMIT {
+            b.clears.pop_front();
+        }
+        b.clears.push_back((revision, id.into()));
         let delta = ConsoleDelta {
             tool_id: id.into(),
+            revision: b.seq,
             reset: true,
             trimmed_count: 0,
             appended: vec![],

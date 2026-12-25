@@ -66,7 +66,7 @@ impl ApplicationContainer {
             tracing::warn!(%error, "failed to migrate legacy PopTools data");
         }
         ensure_app_paths(&paths)?;
-        let events = tokio::sync::broadcast::channel(256).0;
+        let events = EventSender::channel(2048).0;
         let config_repo = Arc::new(JsonConfigRepository::new(paths.clone()));
         let tool_registry = Arc::new(WorkspaceCatalog::load(&paths, resources.join("tools"))?);
         let theme_catalog = Arc::new(ThemeCatalog::load(&resources.join("themes"), &paths)?);

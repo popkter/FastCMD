@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createWebsiteServer } from "../server/download-proxy.mjs";
 import { createReleaseProxy } from "../functions/_lib/release-proxy.js";
 import { onRequest as pagesRelease } from "../functions/api/release.js";
@@ -61,6 +62,26 @@ test("Node serves public site, validates paths, proxies metadata and streams byt
   assert.equal(page.status, 200);
   const home = await page.text();
   assert.match(home, /FastCMD/);
+  const manual = await readFile(new URL("../../FastCmd-用户手册.html", import.meta.url));
+  const manualLink = home.match(/<a href="([^"]+)">用户手册<\/a>/)[1];
+  const manualResponse = await fetch(new URL(manualLink, origin));
+  assert.equal(manualResponse.url, origin + "/manual.html");
+  assert.equal(manualResponse.status, 200);
+  assert.match(manualResponse.headers.get("Content-Type"), /text\/html; charset=utf-8/);
+  assert.deepEqual(Buffer.from(await manualResponse.arrayBuffer()), manual);
+  const manualHead = await fetch(origin + "/manual.html", { method: "HEAD" });
+  assert.equal(manualHead.status, 200);
+  assert.equal(Number(manualHead.headers.get("Content-Length")), manual.length);
+  assert.equal((await manualHead.arrayBuffer()).byteLength, 0);
+  for (const path of ["/ARCHITECTURE.md", "/README.md", "/docs/manual.html", "/manual.html.bak"]) {
+    assert.equal((await fetch(origin + path)).status, 404, path);
+  }
+  for (const name of ["script-form", "script-panel", "video-timeline"]) {
+    const preview = await fetch(origin + "/assets/screenshots/" + name + ".webp");
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("Content-Type"), "image/webp");
+    assert.equal(Buffer.from(await preview.arrayBuffer()).toString("ascii", 8, 12), "WEBP");
+  }
   for (const path of ["/index.html", "/parameters.html", "/guide.html", "/parameters.js", "/parameters-visual.css"]) {
     const response = await fetch(origin + path, { method: "HEAD" });
     assert.equal(response.status, 200, path);

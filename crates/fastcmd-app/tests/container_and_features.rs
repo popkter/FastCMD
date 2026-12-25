@@ -171,6 +171,7 @@ async fn composition_restores_playlists_and_groups_and_shutdown_releases_resourc
             if let AppEvent::TerminalData {
                 tab_id,
                 data_base64_or_utf8,
+                ..
             } = events.recv().await?
             {
                 assert_eq!(tab_id, tab);

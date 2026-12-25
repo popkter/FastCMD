@@ -55,6 +55,8 @@ test("file preview never fetches; static HTTP failure offers fallback", async ()
   const staticSite = mount("https:", async () => new Response("Not found", { status: 404 }));
   await tick();
   assert.equal(staticSite.elements.get(".download-fallback").open, true);
+  assert.match(staticSite.elements.get("#release-status").textContent, /备用通道/);
+  assert.doesNotMatch(staticSite.elements.get("#release-status").textContent, /download-proxy|Cloudflare/);
   assert.equal(staticSite.cards[0].querySelector("[data-download]").getAttribute("aria-disabled"), "true");
 });
 

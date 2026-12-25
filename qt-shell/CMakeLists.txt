@@ -146,6 +146,14 @@ target_link_libraries(fastcmd PRIVATE
 )
 
 if(WIN32)
+    # Windows loads a DLL beside the executable before searching PATH.
+    # Refresh it even when Cargo only rebuilt the DLL, without relinking Qt.
+    add_custom_target(fastcmd_ffi_runtime
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:fastcmd>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${FASTCMD_FFI_LIB_DIR}/fastcmd_ffi.dll" "$<TARGET_FILE_DIR:fastcmd>"
+        VERBATIM)
+    add_dependencies(fastcmd fastcmd_ffi_runtime)
     target_link_libraries(fastcmd PRIVATE
         dwmapi
         user32
@@ -205,6 +213,7 @@ if(WIN32 AND BUILD_TESTING)
         tests/controller_parity_test.cpp
         ${FASTCMD_CONTROLLER_SOURCES}
     )
+    add_dependencies(controller_parity_test fastcmd_ffi_runtime)
     # Reuse the shell's exact controller compilation and linking contract.
     foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
         get_target_property(value fastcmd ${prop})

@@ -64,6 +64,9 @@ pub struct TerminalTabState {
     pub spec: TerminalTabSpec,
     pub running: bool,
     pub exit_code: Option<u32>,
+    /// A restart reuses the tab ID but replaces its output stream.
+    #[serde(default)]
+    pub generation: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,6 +99,7 @@ impl TerminalGroupState {
                     spec,
                     running: false,
                     exit_code: None,
+                    generation: 0,
                 })
                 .collect(),
         }
@@ -113,7 +117,7 @@ impl TerminalGroupState {
 }
 
 struct Live {
-    generation: Uuid,
+    generation: u64,
     session: Arc<PortablePtySession>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -512,6 +516,7 @@ impl TerminalSessionManager {
                 spec,
                 running: false,
                 exit_code: None,
+                generation: 0,
             });
             Ok(id)
         })
@@ -630,7 +635,17 @@ impl TerminalSessionManager {
                 let session = Arc::new(session);
                 let id = tab_id.to_owned();
                 let weak = Arc::downgrade(self);
-                let generation = Uuid::new_v4();
+                // Publish the new session before the reader can check its generation.
+                // Fast shells may have already produced their first prompt.
+                let mut s = self.state.lock();
+                if s.closed {
+                    return Err(AppError::Closed);
+                }
+                let t = tab(&mut s.groups, tab_id)?;
+                t.generation += 1;
+                t.running = true;
+                t.exit_code = None;
+                let generation = t.generation;
                 let reader = handle.spawn(async move {
                     let mut parser = Osc7Parser::new();
                     let mut decoder = Utf8Stream::default();
@@ -650,6 +665,7 @@ impl TerminalSessionManager {
                         if !text.is_empty() {
                             let _ = manager.events.send(AppEvent::TerminalData {
                                 tab_id: id.clone(),
+                                generation,
                                 data_base64_or_utf8: text,
                             });
                         }
@@ -676,6 +692,7 @@ impl TerminalSessionManager {
                             if !tail.is_empty() {
                                 let _ = manager.events.send(AppEvent::TerminalData {
                                     tab_id: id.clone(),
+                                    generation,
                                     data_base64_or_utf8: tail,
                                 });
                             }
@@ -693,24 +710,9 @@ impl TerminalSessionManager {
                     session,
                     reader,
                 };
-                let old_live = {
-                    let mut s = self.state.lock();
-                    if s.closed {
-                        drop(s);
-                        drop(new_live);
-                        return Err(AppError::Closed);
-                    }
-                    let Ok(t) = tab(&mut s.groups, tab_id) else {
-                        drop(s);
-                        drop(new_live);
-                        return Err(AppError::NotFound(tab_id.into()));
-                    };
-                    t.running = true;
-                    t.exit_code = None;
-                    let replaced = s.live.insert(tab_id.into(), new_live);
-                    self.changed();
-                    replaced
-                };
+                let old_live = s.live.insert(tab_id.into(), new_live);
+                self.changed();
+                drop(s);
                 drop(old_live);
                 Ok(())
             },
@@ -783,7 +785,7 @@ mod tests {
     fn test_manager(dir: &Path) -> Result<TestHarness, Box<dyn Error>> {
         let paths = AppPaths::new(dir);
         fastcmd_infra::storage::workspace_paths::ensure_app_paths(&paths)?;
-        let (events, rx) = tokio::sync::broadcast::channel(256);
+        let (events, rx) = EventSender::channel(256);
         let config = Arc::new(JsonConfigRepository::new(paths.clone()));
         let terminator = create_platform_integration().process_terminator();
         let runtime = Arc::new(RuntimeEnvironment::new(paths, terminator));
@@ -1196,6 +1198,7 @@ mod tests {
                 Ok(Ok(AppEvent::TerminalData {
                     tab_id: event_tab,
                     data_base64_or_utf8,
+                    ..
                 })) if event_tab == tab_id => {
                     received.push_str(&data_base64_or_utf8);
                     if received.contains("POPTOOLS_TERM_OK") {

@@ -21,6 +21,13 @@ const auto collapsedKey = QStringLiteral("collapsed");
 const auto persistentKey = QStringLiteral("persistent");
 const auto activeKey = QStringLiteral("active");
 const auto runningKey = QStringLiteral("running");
+QString trimLeadingUtf16(const QString &text, qsizetype drop) {
+    if (drop <= 0) return text;
+    if (drop >= text.size()) return {};
+    // Never start a trimmed slice on an orphaned UTF-16 low surrogate.
+    if (text.at(drop).isLowSurrogate()) ++drop;
+    return drop >= text.size() ? QString() : text.mid(drop);
+}
 }
 DeveloperConsoleController::DeveloperConsoleController(RustBridge *bridge, const QString &initialWorkingDir, QObject *parent)
     : QObject(parent), m_bridge(bridge), m_initialDir(initialWorkingDir.isEmpty() ? QDir::homePath() : initialWorkingDir) {
@@ -34,42 +41,60 @@ DeveloperConsoleController::DeveloperConsoleController(RustBridge *bridge, const
     m_python = QStringLiteral("不可用");
     refreshPlugin();
     refreshTabs();
-    connect(bridge, &RustBridge::appEventReceived, this, [this](const QString &type, const QJsonValue &payload) {
+    const auto handleTerminalData = [this](const QString &id, const QString &data, quint64 generation) {
+        // A queued callback can arrive after a synchronous close or restart.
+        if (m_closed || !generation || m_generations.value(id) != generation) return;
+        m_pendingOutput[id].append(data);
+        emit terminalOutput(id, data);
+        if (m_attached && m_generations.value(id) == generation) emit terminalData(id, data);
+        if (id == m_active) emit outputChanged();
+    };
+    connect(bridge, &RustBridge::terminalDataReceived, this, handleTerminalData);
+    connect(bridge, &RustBridge::appEventReceived, this, [this, handleTerminalData](const QString &type, const QJsonValue &payload) {
         if (m_closed) return;
         const auto object = payload.toObject();
         if (type == QStringLiteral("terminal_data")) {
-            const auto id = object.value(idKey).toString();
-            const auto data = object.value(QStringLiteral("data_base64_or_utf8")).toString();
-            if (id.isEmpty()) return;
-            emit terminalOutput(id, data);
-            m_pendingOutput[id].append(data);
-            if (m_attached) emit terminalData(id, data);
-            if (id == m_active) emit outputChanged();
+            handleTerminalData(object.value(idKey).toString(), object.value(QStringLiteral("data_base64_or_utf8")).toString(),
+                object.value(QStringLiteral("generation")).toInteger());
         } else if (type == QStringLiteral("terminal_tabs_changed")) refreshTabs();
-        else if (type == QStringLiteral("plugin_state_changed") && object.value(QStringLiteral("plugin")).toString() == QStringLiteral("powershell")) {
+    });
+    connect(bridge, &RustBridge::pluginStatusChanged, this,
+        [this](const QString &plugin, bool busy, const QString &status) {
+            if (m_closed || plugin != QStringLiteral("powershell")) return;
             m_progress = 0;
-            m_status = object.value(QStringLiteral("status")).toString();
-            const auto status = object.value(QStringLiteral("status")).toString();
+            m_status = status;
             if (status==QStringLiteral("discovering")) { m_progress=1; m_status=QStringLiteral("正在查找发行包…"); }
             else if (status==QStringLiteral("downloading")) m_status=QStringLiteral("正在下载…");
             else if (status.startsWith(QStringLiteral("downloading:"))) { m_progress=status.section(QLatin1Char(':'),1).toInt(); m_status=QStringLiteral("正在下载…"); }
             else if (status==QStringLiteral("extracting")) { m_progress=70; m_status=QStringLiteral("正在解压…"); }
             else if (status==QStringLiteral("complete")) { m_progress=100; m_status=QStringLiteral("操作完成"); }
-            m_installing = object.value(QStringLiteral("busy")).toBool();
+            m_installing = busy;
             if (!m_installing) {
                 // Defer the probe until the Rust mutation lease is released.
                 QTimer::singleShot(0, this, [this] { if (!m_closed && !m_installing) refreshPlugin(); });
             } else emit pluginStateChanged();
-        }
-    });
+        });
 }
 void DeveloperConsoleController::TerminalHistory::append(const QString &data) {
     constexpr qsizetype limit = 65536;
     if (data.isEmpty()) return;
-    const auto chunk = data.size() > limit ? data.right(limit) : data;
+    const auto chunk = data.size() > limit ? trimLeadingUtf16(data, data.size() - limit) : data;
+    if (chunk.isEmpty()) return;
     chunks.enqueue(chunk);
     size += chunk.size();
-    while (size > limit && !chunks.isEmpty()) size -= chunks.dequeue().size();
+    while (size > limit && !chunks.isEmpty()) {
+        const qsizetype excess = size - limit;
+        if (chunks.head().size() <= excess) {
+            size -= chunks.dequeue().size();
+        } else {
+            auto &head = chunks.head();
+            const qsizetype oldSize = head.size();
+            head = trimLeadingUtf16(head, excess);
+            size -= (oldSize - head.size());
+            if (head.isEmpty()) chunks.dequeue();
+            break;
+        }
+    }
 }
 QString DeveloperConsoleController::TerminalHistory::snapshot() const {
     QString result;
@@ -134,7 +159,6 @@ bool DeveloperConsoleController::installPowerShellPlugin() {
     m_installing = true;
     m_progress = 0;
     m_status = QStringLiteral("正在安装 PowerShell…");
-    emit pluginStateChanged();
     m_bridge->invokeAsync(QStringLiteral("install_plugin"), {{QStringLiteral("kind"), QStringLiteral("powershell")}}, this,
         [this](const RustResult &result) {
             if (m_closed) return;
@@ -145,17 +169,16 @@ bool DeveloperConsoleController::installPowerShellPlugin() {
             refreshPlugin();
             emit pluginInstallFinished(result.ok, message);
             if (m_installed) emit terminalAccessGranted();
-        });
+        }, [this] { emit pluginStateChanged(); });
     return true;
 }
 bool DeveloperConsoleController::cancelPowerShellPluginInstall() {
     if (m_closed || !m_installing) return false;
-    m_bridge->invokeAsync(QStringLiteral("plugin_cancel_install"), {{QStringLiteral("kind"), QStringLiteral("powershell")}}, this,
-        [this](const RustResult &r) {
-            if (!m_closed && m_installing && r.ok && r.boolValue()) {
-                m_status=QStringLiteral("正在取消…"); emit pluginStateChanged();
-            }
-        });
+    const auto r = m_bridge->invoke(QStringLiteral("plugin_cancel_install"),
+        {{QStringLiteral("kind"), QStringLiteral("powershell")}});
+    if (!r.ok || !r.boolValue()) return false;
+    m_status = QStringLiteral("正在取消…");
+    emit pluginStateChanged();
     return true;
 }
 QVariantMap DeveloperConsoleController::tab(const QString &id) const {
@@ -188,7 +211,7 @@ void DeveloperConsoleController::refreshTabs() {
     const auto result = m_bridge->invoke(QStringLiteral("terminal_list_tabs"));
     if (!result.ok) return;
     QVariantList groups, tabs;
-    QSet<QString> current;
+    QHash<QString, quint64> current;
     QString active;
     for (const auto &entry : result.array()) {
         const auto g = entry.toObject();
@@ -197,7 +220,7 @@ void DeveloperConsoleController::refreshTabs() {
         for (const auto &item : g.value(QStringLiteral("tabs")).toArray()) {
             auto t = item.toObject().toVariantMap();
             const auto tid = t.value(QStringLiteral("id")).toString();
-            current.insert(tid);
+            current.insert(tid, t.value(QStringLiteral("generation")).toULongLong());
             t.insert(tabIdKey, tid);
             t.insert(groupIdKey, gid);
             t.insert(QStringLiteral("hasCustomTitle"), m_customTitles.contains(tid) || (!t.value(titleKey).toString().isEmpty() && t.value(titleKey).toString() != QStringLiteral("PowerShell")));
@@ -211,12 +234,16 @@ void DeveloperConsoleController::refreshTabs() {
         map.insert(activeKey, groupActive);
         groups.append(map);
     }
+    m_generations.swap(current);
     for (const auto &old : m_tabs) {
         const auto tid = old.toMap().value(tabIdKey).toString();
-        if (!current.contains(tid)) {
+        if (!m_generations.contains(tid)) {
             m_pendingOutput.remove(tid);
             m_customTitles.remove(tid);
             emit terminalSessionRemoved(tid);
+        } else if (current.value(tid) != m_generations.value(tid)) {
+            m_pendingOutput.remove(tid);
+            emit terminalResetRequested(tid);
         }
     }
     const bool wasRunning = running();
@@ -455,8 +482,6 @@ void DeveloperConsoleController::clear() { writeInput(QString(QChar(12))); }
 bool DeveloperConsoleController::interrupt() { return writeInput(QString(QChar(3))); }
 void DeveloperConsoleController::restart() {
     if (m_active.isEmpty()) return;
-    m_pendingOutput.remove(m_active);
-    emit terminalResetRequested(m_active);
     mutate(QStringLiteral("terminal_restart_tab"), {{idKey, m_active}});
 }
 void DeveloperConsoleController::stop() {
@@ -467,7 +492,7 @@ void DeveloperConsoleController::stop() {
 void DeveloperConsoleController::shutdown() {
     if (!m_closed && m_installing)
         m_bridge->invoke(QStringLiteral("plugin_cancel_install"),{{QStringLiteral("kind"),QStringLiteral("powershell")}});
-    m_closed = true; m_pendingOutput.clear();
+    m_closed = true; m_pendingOutput.clear(); m_generations.clear();
 }
 QString DeveloperConsoleController::formatDroppedPaths(const QVariantList &urls) const {
     QStringList paths;

@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <QProcess>
-#include <QEventLoop>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -712,9 +711,6 @@ private:
     std::shared_ptr<VideoFrameStore> m_store;
 };
 const auto sourcePrefix = QStringLiteral("image://video/");
-QImage decodeThumbnail(const QJsonObject &value) {
-    return QImage::fromData(QByteArray::fromBase64(value.value(QStringLiteral("png_base64")).toString().toLatin1()), "PNG");
-}
 }
 VideoPreviewController::VideoPreviewController(RustBridge *bridge, PluginController *plugins, QObject *parent)
     : QObject(parent), m_bridge(bridge), m_plugins(plugins), m_store(std::make_shared<VideoFrameStore>()),
@@ -723,6 +719,7 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, PluginControl
       m_seekDecoder(std::make_unique<VideoSeekDecoder>()),
       m_cache(std::make_unique<ScrubCache>()),
       m_warmer(std::make_unique<ScrubCacheWarmer>(*m_cache)) {
+    m_writer.setMaxThreadCount(1);
     m_timer.setTimerType(Qt::PreciseTimer);
     m_timer.setInterval(8);
     m_proxyTimer.setSingleShot(true);
@@ -741,7 +738,11 @@ VideoPreviewController::VideoPreviewController(RustBridge *bridge, PluginControl
     connect(&m_positionTimer, &QTimer::timeout, this, &VideoPreviewController::persistPosition);
     connect(&m_timer, &QTimer::timeout, this, &VideoPreviewController::tick);
     connect(bridge, &RustBridge::appEventReceived, this, [this](const QString &type, const QJsonValue &) {
-        if (!m_closed && type == QStringLiteral("video_state_changed")) refreshState();
+        // The writer may still hold the Rust state lock. Its completion refreshes
+        // the final state, so do not read an intermediate snapshot here.
+        if (m_closed || type != QStringLiteral("video_state_changed")) return;
+        if (m_persisting) m_refreshAfterWrite = true;
+        else refreshState();
     });
     connect(m_plugins, &PluginController::changed, this, &VideoPreviewController::refreshMediaState);
     connect(m_plugins, &PluginController::completed, this,
@@ -882,6 +883,8 @@ void VideoPreviewController::refreshState(bool startup) {
 void VideoPreviewController::resetSelection() {
     ++m_generation;
     ++m_thumbnailGeneration;
+    if (m_previewCancel) m_previewCancel->store(true, std::memory_order_release);
+    if (m_thumbCancel) m_thumbCancel->store(true, std::memory_order_release);
     cancelWarm();
     m_audio->stop();
     m_stream->stop();
@@ -908,19 +911,43 @@ void VideoPreviewController::resetSelection() {
     emit thumbnailsChanged(); emit frameChanged();
     fit();
 }
-bool VideoPreviewController::edit(const QString &method, const QJsonObject &args) {
-    if (m_closed) return false;
-    // Selection edits must follow all writes for the previous selection.
+std::optional<QJsonObject> VideoPreviewController::PlaylistEdit::resolve(const QVariantList &playlist) const {
+    if (path.isEmpty()) return args; // Add and clear do not refer to rows.
+    const auto indexOf = [&playlist](const QString &file) {
+        for (int i = 0; i < playlist.size(); ++i)
+            if (playlist.at(i).toMap().value(QStringLiteral("path")).toString() == file) return i;
+        return -1;
+    };
+    const int from = indexOf(path);
+    if (from < 0) return std::nullopt;
+    if (targetPath.isEmpty()) return QJsonObject{{QStringLiteral("index"), from}};
+    const int to = indexOf(targetPath);
+    if (to < 0) return std::nullopt;
+    return QJsonObject{{QStringLiteral("from"), from}, {QStringLiteral("to"), to}};
+}
+void VideoPreviewController::edit(PlaylistEdit command) {
+    if (m_closed) return;
+    // Keep the old selection until its last seek has committed. Never spin
+    // the GUI event loop waiting for a write or an unrelated RPC worker.
     if (m_positionTimer.isActive()) persistPosition();
-    flushPersistence();
-    const auto result = m_bridge->invoke(method, args);
-    if (!result.ok) { m_message = userMessage(result.errorMessage); emit changed(); return false; }
+    if (m_persisting || !m_deferredEdits.isEmpty()) {
+        m_deferredEdits.enqueue(std::move(command));
+        emit changed();
+        return;
+    }
+    applyEdit(command);
+}
+void VideoPreviewController::applyEdit(const PlaylistEdit &command) {
+    const auto args = command.resolve(m_playlist);
+    // An earlier command already removed this file or its drop target.
+    if (!args) { emit changed(); return; }
+    const auto result = m_bridge->invoke(command.method, *args);
+    if (!result.ok) { m_message = userMessage(result.errorMessage); emit changed(); return; }
     const auto previousSelection = m_selected;
     refreshState(false);
-    if ((method == QStringLiteral("video_add_files") || method == QStringLiteral("video_select")) &&
+    if ((command.method == QStringLiteral("video_add_files") || command.method == QStringLiteral("video_select")) &&
         m_selected == previousSelection && !m_selected.isEmpty() && !m_loaded)
         probe();
-    return true;
 }
 void VideoPreviewController::setting(const QString &key, const QJsonValue &value) {
     persist(QStringLiteral("video_set_playback"), {{QStringLiteral("setting"), QJsonObject{{key, value}}}});
@@ -938,21 +965,33 @@ void VideoPreviewController::persist(const QString &method, const QJsonObject &a
     dispatchPersistence();
 }
 void VideoPreviewController::dispatchPersistence() {
-    if (m_persisting || m_persistence.isEmpty()) return;
+    if (m_closed || m_persisting || m_persistence.isEmpty()) return;
     const auto command = m_persistence.dequeue();
     m_persisting = true;
-    m_bridge->invokeAsync(command.first, command.second, this, [this](const RustResult &result) {
-        m_persisting = false;
-        if (!result.ok && !m_closed) { m_message = userMessage(result.errorMessage); emit changed(); }
-        dispatchPersistence();
+    // The controller drains this pool before destruction. Only the posted
+    // completion touches UI state, and it is discarded with the QObject.
+    m_writer.start([this, bridge = m_bridge, command] {
+        const auto result = bridge->invoke(command.first, command.second);
+        QMetaObject::invokeMethod(this, [this, result] {
+            if (m_closed) return;
+            m_persisting = false;
+            if (!result.ok) { m_message = userMessage(result.errorMessage); emit changed(); }
+            if (!m_persistence.isEmpty()) {
+                dispatchPersistence();
+                return;
+            }
+            if (m_deferredEdits.isEmpty()) {
+                if (std::exchange(m_refreshAfterWrite, false)) refreshState();
+                return;
+            }
+            // The user may have scrubbed again while the previous write ran.
+            if (m_positionTimer.isActive()) persistPosition();
+            while (!m_closed && !m_persisting && !m_deferredEdits.isEmpty()) {
+                m_refreshAfterWrite = false; // applyEdit refreshes the resulting state.
+                applyEdit(m_deferredEdits.dequeue());
+            }
+        }, Qt::QueuedConnection);
     });
-}
-void VideoPreviewController::flushPersistence() {
-    QEventLoop loop;
-    while (m_persisting) {
-        loop.processEvents(QEventLoop::ExcludeUserInputEvents);
-        if (m_persisting) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
 }
 void VideoPreviewController::persistPosition() {
     m_positionTimer.stop();
@@ -994,19 +1033,27 @@ void VideoPreviewController::openDroppedFiles(const QStringList &values) {
 }
 void VideoPreviewController::addFiles(const QStringList &values) {
     const auto files = localVideos(values);
-    if (!files.isEmpty()) edit(QStringLiteral("video_add_files"), {{QStringLiteral("files"), QJsonArray::fromStringList(files)}});
+    if (!files.isEmpty()) edit({QStringLiteral("video_add_files"), {{QStringLiteral("files"), QJsonArray::fromStringList(files)}}});
 }
-void VideoPreviewController::selectVideo(int index) { if (index >= 0 && index < m_playlist.size()) { pause(); edit(QStringLiteral("video_select"), {{QStringLiteral("index"), index}}); } }
+void VideoPreviewController::selectVideo(int index) {
+    if (index < 0 || index >= m_playlist.size()) return;
+    const auto path = m_playlist.at(index).toMap().value(QStringLiteral("path")).toString();
+    pause();
+    edit({QStringLiteral("video_select"), {}, path});
+}
 void VideoPreviewController::removeVideo(int index) {
     if (index < 0 || index >= m_playlist.size()) return;
-    if (m_playlist.at(index).toMap().value(QStringLiteral("selected")).toBool()) pause();
-    edit(QStringLiteral("video_remove"), {{QStringLiteral("index"), index}});
+    const auto entry = m_playlist.at(index).toMap();
+    if (entry.value(QStringLiteral("selected")).toBool()) pause();
+    edit({QStringLiteral("video_remove"), {}, entry.value(QStringLiteral("path")).toString()});
 }
 void VideoPreviewController::reorderVideo(int from, int to) {
     if (from >= 0 && to >= 0 && from < m_playlist.size() && to < m_playlist.size())
-        edit(QStringLiteral("video_reorder"), {{QStringLiteral("from"), from}, {QStringLiteral("to"), to}});
+        edit({QStringLiteral("video_reorder"), {},
+              m_playlist.at(from).toMap().value(QStringLiteral("path")).toString(),
+              m_playlist.at(to).toMap().value(QStringLiteral("path")).toString()});
 }
-void VideoPreviewController::clearPlaylist() { pause(); edit(QStringLiteral("video_clear")); }
+void VideoPreviewController::clearPlaylist() { pause(); edit({QStringLiteral("video_clear")}); }
 void VideoPreviewController::probe() {
     if (m_closed || m_probing || m_selected.isEmpty()) return;
     if (m_mediaInstalling) {
@@ -1282,7 +1329,7 @@ void VideoPreviewController::tick() {
     }
 }
 void VideoPreviewController::play() {
-    if (!m_loaded || m_playing || m_closed || !m_previewActive) return;
+    if (!m_loaded || m_playing || m_closed || !m_previewActive || !m_deferredEdits.isEmpty()) return;
     if (m_positionTimer.isActive()) persistPosition();
     if (m_position >= m_duration) {
         updatePosition(0);
@@ -1367,25 +1414,34 @@ void VideoPreviewController::setPreviewActive(bool active) {
 }
 void VideoPreviewController::requestPreview(double position) {
     if (m_closed || !m_loaded || !std::isfinite(position)) return;
-    m_previewTarget = std::clamp(position, 0.0, m_duration);
+    const auto target = std::clamp(position, 0.0, m_duration);
+    if (m_previewPending && target == m_previewTarget) return;
+    m_previewTarget = target;
     m_previewSource.clear();
-    if (m_previewPending) { m_previewQueued = true; emit previewChanged(); return; }
+    if (m_previewPending) {
+        ++m_previewGeneration;
+        m_previewCancel->store(true, std::memory_order_release);
+        m_previewQueued = true;
+        emit previewChanged();
+        return;
+    }
     const auto generation = m_generation;
     const auto previewGeneration = ++m_previewGeneration;
     const auto time = m_previewTarget;
     m_previewPending = true;
     m_previewQueued = false;
+    m_previewCancel = std::make_shared<std::atomic<bool>>(false);
     emit previewChanged();
     // Filmstrip extraction does not mutate the playback position, unlike video_scrub.
-    m_bridge->invokeAsync(QStringLiteral("video_request_filmstrip"),
-        {{QStringLiteral("times"), QJsonArray{time}}, {QStringLiteral("height"), std::min(m_viewHeight, 240)}}, this,
-        [this, generation, previewGeneration, time](const RustResult &result) {
+    m_bridge->requestFilmstripAsync(QVector<double>{time}, static_cast<quint32>(std::min(m_viewHeight, 240)), this,
+        [this, generation, previewGeneration, time](bool ok, const QVector<RustFilmstripFrame> &frames, const QString &errorMessage) {
+            Q_UNUSED(errorMessage);
             m_previewPending = false;
             if (m_closed) return;
-            if (!result.ok && generation == m_generation && previewGeneration == m_previewGeneration)
+            if (!ok && generation == m_generation && previewGeneration == m_previewGeneration)
                 checkMediaRuntimeAfterFailure();
-            if (!m_previewQueued && generation == m_generation && previewGeneration == m_previewGeneration && result.ok && !result.array().isEmpty()) {
-                const auto image = decodeThumbnail(result.array().first().toObject());
+            if (!m_previewQueued && generation == m_generation && previewGeneration == m_previewGeneration && ok && !frames.isEmpty()) {
+                const auto &image = frames.first().image;
                 if (!image.isNull()) {
                     const auto id = QStringLiteral("preview-%1").arg(++m_imageId);
                     m_store->put(id, image);
@@ -1393,11 +1449,15 @@ void VideoPreviewController::requestPreview(double position) {
                     m_previewTime = time;
                 }
             }
-            if (m_previewQueued) requestPreview(m_previewTarget);
+            if (std::exchange(m_previewQueued, false)) {
+                requestPreview(m_previewTarget);
+                if (m_previewPending) return;
+            }
             emit previewChanged();
-        });
+        }, m_previewCancel);
 }
 void VideoPreviewController::clearPreview() {
+    if (m_previewCancel) m_previewCancel->store(true, std::memory_order_release);
     ++m_previewGeneration;
     m_previewQueued = false;
     m_previewSource.clear();
@@ -1407,36 +1467,47 @@ void VideoPreviewController::clearPreview() {
 void VideoPreviewController::requestThumbnails(double start, double end, double pixelsPerSecond) {
     if (m_closed || !m_loaded || !std::isfinite(start) || !std::isfinite(end) ||
         !std::isfinite(pixelsPerSecond) || pixelsPerSecond <= 0 || end <= start) return;
-    if (m_thumbPending) {
-        m_thumbQueued = true; m_thumbStart = start; m_thumbEnd = end; m_thumbScale = pixelsPerSecond; return;
-    }
     start = std::clamp(start, 0.0, m_duration);
     end = std::clamp(end, start, m_duration);
     if (end <= start) return;
+    if (m_thumbPending && (m_thumbQueued || !m_thumbCancel->load(std::memory_order_acquire)) &&
+        m_thumbStart == start && m_thumbEnd == end && m_thumbScale == pixelsPerSecond) return;
+    m_thumbStart = start;
+    m_thumbEnd = end;
+    m_thumbScale = pixelsPerSecond;
+    if (m_thumbPending) {
+        // Invalidate even an already decoded batch whose GUI callback is queued.
+        // Its completion will start only the newest requested range.
+        ++m_thumbnailGeneration;
+        m_thumbCancel->store(true, std::memory_order_release);
+        m_thumbQueued = true;
+        return;
+    }
     const double interval = std::max(1.0 / m_fps, 80.0 / pixelsPerSecond);
     const int count = static_cast<int>(std::clamp(std::ceil((end - start) / interval), 1.0, 48.0));
     const double span = (end - start) / count;
-    QJsonArray times;
+    QVector<double> times;
+    times.reserve(count);
     for (int i = 0; i < count; ++i) times.append(start + i * span);
     const auto generation = m_generation;
     const auto thumbnailGeneration = ++m_thumbnailGeneration;
     m_thumbPending = true;
     m_thumbQueued = false;
     m_detailed = interval <= 1.01 / m_fps;
+    m_thumbCancel = std::make_shared<std::atomic<bool>>(false);
     emit thumbnailsChanged();
-    m_bridge->invokeAsync(QStringLiteral("video_request_filmstrip"),
-        {{QStringLiteral("times"), times}, {QStringLiteral("height"), 80}}, this,
-        [this, generation, thumbnailGeneration, span, end](const RustResult &result) {
+    m_bridge->requestFilmstripAsync(times, 80u, this,
+        [this, generation, thumbnailGeneration, span, end](bool ok, const QVector<RustFilmstripFrame> &frames, const QString &errorMessage) {
+            Q_UNUSED(errorMessage);
             m_thumbPending = false;
             if (m_closed) return;
-            if (!result.ok && generation == m_generation && thumbnailGeneration == m_thumbnailGeneration)
+            if (!ok && generation == m_generation && thumbnailGeneration == m_thumbnailGeneration)
                 checkMediaRuntimeAfterFailure();
-            if (generation == m_generation && thumbnailGeneration == m_thumbnailGeneration && result.ok) {
+            if (generation == m_generation && thumbnailGeneration == m_thumbnailGeneration && ok) {
                 QVariantList next;
-                for (const auto &entry : result.array()) {
-                    const auto object = entry.toObject();
-                    const double time = object.value(QStringLiteral("time")).toDouble();
-                    const auto image = decodeThumbnail(object);
+                for (const auto &frame : frames) {
+                    const double time = frame.time;
+                    const auto &image = frame.image;
                     if (image.isNull()) continue;
                     const auto id = QStringLiteral("thumb-%1").arg(++m_imageId);
                     m_store->put(id, image);
@@ -1444,15 +1515,20 @@ void VideoPreviewController::requestThumbnails(double start, double end, double 
                 }
                 m_thumbnails = next;
             }
-            if (m_thumbQueued) requestThumbnails(m_thumbStart, m_thumbEnd, m_thumbScale);
+            if (std::exchange(m_thumbQueued, false)) {
+                requestThumbnails(m_thumbStart, m_thumbEnd, m_thumbScale);
+                if (m_thumbPending) return;
+            }
             emit thumbnailsChanged();
-        });
+        }, m_thumbCancel);
 }
 void VideoPreviewController::shutdown() {
     if (m_closed) return;
     pause();
     if (m_positionTimer.isActive()) persistPosition();
     m_closed = true;
+    if (m_previewCancel) m_previewCancel->store(true, std::memory_order_release);
+    if (m_thumbCancel) m_thumbCancel->store(true, std::memory_order_release);
     cancelWarm();
     m_timer.stop();
     m_proxyTimer.stop();
@@ -1465,7 +1541,25 @@ void VideoPreviewController::shutdown() {
     m_seekDecoder->cancelAndWait();
     m_warmer->cancelAndWait();
     releaseMediaRuntime();
-    flushPersistence();
+    // The application event loop may already be stopped. Finish this
+    // controller's writes without waiting for callbacks or the general pool.
+    if (!m_persistence.isEmpty() || !m_deferredEdits.isEmpty()) {
+        m_writer.start([bridge = m_bridge, writes = std::move(m_persistence), edits = std::move(m_deferredEdits)] {
+            for (const auto &command : writes) bridge->invoke(command.first, command.second);
+            // GUI callbacks no longer refresh m_playlist during shutdown.
+            for (const auto &command : edits) {
+                QVariantList rows;
+                if (!command.path.isEmpty()) {
+                    const auto state = bridge->invoke(QStringLiteral("video_get_state"));
+                    if (!state.ok) continue;
+                    rows = state.object().value(QStringLiteral("playlist")).toObject()
+                        .value(QStringLiteral("playlist")).toArray().toVariantList();
+                }
+                if (const auto args = command.resolve(rows)) bridge->invoke(command.method, *args);
+            }
+        });
+    }
+    m_writer.waitForDone();
     m_cache->clear();
     m_store->clear();
 }

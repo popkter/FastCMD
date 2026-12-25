@@ -1,4 +1,5 @@
 """Offline check of website references, screenshots, copy and mirrored captions."""
+import base64
 import json
 import re
 import shutil
@@ -11,6 +12,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+MANUAL = ROOT.parent / "FastCmd-用户手册.html"
+MANUAL_HREF = "../" + MANUAL.name
 BANNED = (
     "试跑", "赋能", "一站式", "随心", "沉淀", "闭环", "让每一次",
     "不止于", "开启你的", "极致体验", "全链路", "工作流跃迁",
@@ -29,6 +32,7 @@ class Page(HTMLParser):
         self.demos = {}
         self.tabs = {}
         self.panels = {}
+        self.chapters = []
         self.tablist = None
         self.feed(path.read_text(encoding="utf-8"))
 
@@ -37,6 +41,8 @@ class Page(HTMLParser):
         if "id" in attrs:
             assert attrs["id"] not in self.ids, (self.path, "Duplicate id", attrs["id"])
             self.ids.add(attrs["id"])
+        if tag == "section" and "chapter" in attrs.get("class", "").split():
+            self.chapters.append(attrs["id"])
         self.references.extend(attrs[key] for key in ("href", "src", "poster") if attrs.get(key))
         if tag == "meta" and attrs.get("http-equiv", "").lower() == "refresh":
             self.references.append(attrs["content"].split("url=", 1)[1])
@@ -59,6 +65,8 @@ class Page(HTMLParser):
 pages = {path: Page(path) for path in ROOT.glob("*.html")}
 assert {path.name for path in pages} == {"index.html", "parameters.html", "guide.html"}
 home = (ROOT / "index.html").read_text(encoding="utf-8")
+manual = Page(MANUAL)
+manual_source = MANUAL.read_text(encoding="utf-8")
 
 
 def copy_text(markup):
@@ -72,11 +80,11 @@ def assert_copy(pattern, expected, source=home):
     assert actual == expected, ("Unexpected copy", actual, expected)
 
 
-assert_copy(r"<title>(.*?)</title>", "FastCMD — 集成 PWSH 终端的脚本管理器")
-assert_copy(r"<h1\b[^>]*>(.*?)</h1>", "写好的脚本，不应该存在方向键和记事本里。")
+assert_copy(r"<title>(.*?)</title>", "FastCMD — Windows 命令工作台与脚本管理器")
+assert_copy(r"<h1\b[^>]*>(.*?)</h1>", "存下常用命令，下次填表运行。")
 assert_copy(
     r'<p\b[^>]*\bclass="hero-description"[^>]*>(.*?)</p>',
-    "集成 PWSH 终端，快速管理和使用 PowerShell、Python、Batch 和 Bash 脚本，填个表单就可以跑一遍脚本",
+    "在终端右键保存命令。把常改的路径和文件名设为参数，FastCMD 会自动生成表单。",
 )
 for section, expected in {
     "problems": "还在记事本中拷贝粘贴脚本？",
@@ -84,7 +92,22 @@ for section, expected in {
 }.items():
     assert_copy(rf'<section\b[^>]*\bid="{section}"[^>]*>\s*.*?<h2\b[^>]*>(.*?)</h2>', expected)
 
-assert {"start", "problems", "features", "guide", "download"} <= pages[ROOT / "index.html"].ids
+assert {"start", "manual", "problems", "features", "guide", "download"} <= pages[ROOT / "index.html"].ids
+index = re.search(r'<nav class="manual-columns".*?</nav>', home, re.S).group()
+assert len(manual.chapters) == 15
+chapter_titles = dict(re.findall(r'<h2 id="([^"]+)-title">(.*?)</h2>', manual_source, re.S))
+index_links = re.findall(r'<a href="([^"]+)">(.*?)</a>', index, re.S)
+assert len(index_links) == len(manual.chapters)
+for number, (key, (href, label)) in enumerate(zip(manual.chapters, index_links), 1):
+    assert href == MANUAL_HREF + "#" + key, (number, key, href)
+    assert copy_text(label) == f"{number:02d}" + copy_text(chapter_titles[key]), (key, label)
+assert f'href="{MANUAL_HREF}" download="{MANUAL.name}"' in home
+for controls in ("preview-switch", "launcher-tabs", "step-tabs"):
+    group = re.search(rf'<div class="[^"]*\b{controls}\b[^"]*".*?</div>', home, re.S).group()
+    targets = re.findall(r'aria-controls="([^"]+)"', group)
+    assert len(set(targets)) == group.count("<button") >= 2
+    assert set(targets) <= pages[ROOT / "index.html"].ids
+    assert group.count('aria-pressed="true"') == 1
 assert not {"playground", "videos"} & pages[ROOT / "index.html"].ids
 assert not re.search(r'#(?:playground|videos)\b', home)
 assert "观看实录" in home and len(pages[ROOT / "index.html"].films) == 1
@@ -108,18 +131,26 @@ for path, page in pages.items():
     assert f'href="{path.name}" aria-current="page"' in header
     assert header.count('aria-current="page"') == 1
     headers.add(header.replace(' aria-current="page"', ''))
-    footers.add(re.search(r'<footer class="foot">.*?</footer>', html, re.S).group())
+    footer = re.search(r'<footer class="foot">.*?</footer>', html, re.S).group()
+    footers.add(footer)
+    for menu in (header, footer):
+        assert f'href="{MANUAL_HREF}">用户手册</a>' in menu
     assert 'href="product.css"' in html and 'src="site.js"' in html
     for word in BANNED:
         assert word not in html, (path, word)
-    for word in ("PopTools", "V1", "迁移"):
-        assert word.casefold() not in unescape(html).casefold(), (path, word)
+    # An SVG path command such as v12 is not a product version label.
+    copy = copy_text(html).casefold()
+    for word in ("PopTools", "V1", "迁移", "Decade", "ZIO"):
+        assert word.casefold() not in copy, (path, word)
     for ref in page.references:
         url = urlsplit(ref)
         if url.scheme or url.netloc:
             assert url.scheme in ("https", "http", "mailto"), (path, ref)
         elif url.path in ROUTES:
             assert "download" in html, (path, ref)
+        elif url.path == MANUAL_HREF:
+            if url.fragment:
+                assert unquote(url.fragment) in manual.ids, (path, ref)
         else:
             target = (path.parent / unquote(url.path)).resolve() if url.path else path
             assert target.is_relative_to(ROOT) and target.is_file(), (path, ref)
@@ -148,7 +179,18 @@ screenshots.update({
     "screenshots/share-clipboard-focus.jpg": (688, 240),
     "screenshots/import-script-focus.jpg": (710, 215),
 })
-assert assets == set(screenshots) | {
+previews = {
+    "screenshots/script-form.webp": "fig-summary",
+    "screenshots/script-panel.webp": "fig-palette",
+    "screenshots/video-timeline.webp": "fig-review",
+}
+for name, figure in previews.items():
+    source = re.search(rf'<figure id="{figure}".*?</figure>', manual_source, re.S).group()
+    src = re.search(r'src="data:image/webp;base64,([^"]+)"', source).group(1)
+    assert (ROOT / "assets" / name).read_bytes() == base64.b64decode(src, validate=True), (name, figure)
+    dimensions = re.search(r'width="\d+" height="\d+"', source).group()
+    assert f'<img src="assets/{name}" {dimensions}' in home
+assert assets == set(screenshots) | set(previews) | {
     "device-link.jpg", "directory-tour-poster.jpg", "directory-tour.mp4",
     "directory-tour.zh.vtt", "fastcmd.png", "sample-logs.zip", "script-tour-poster.jpg",
     "script-tour.mp4", "script-tour.zh.vtt",
@@ -182,6 +224,9 @@ assert {"basics", "types", "reuse", "escaping"} <= pages[ROOT / "parameters.html
 assert "pVal" not in parameters and "multi-select" not in parameters
 assert "同一个参数多处引用" in parameters
 guide = (ROOT / "guide.html").read_text(encoding="utf-8")
+for page in (home, guide):
+    for term in ("联调工作台", "Ctrl+Shift+R", "Ctrl+Alt+K", "FFmpeg", "ADB", "scrcpy"):
+        assert term in page, term
 assert {"install", "terminal-guide", "scripts-guide", "settings-guide", "features", "faq",
         "feature-search", "feature-list"} <= pages[ROOT / "guide.html"].ids
 assert not re.search(r"<video\b|data-tour-trigger|tour-dialog|tour-captions|\.mp4", guide)
@@ -322,10 +367,14 @@ assert set(mirror) == {p.name.removesuffix(".zh.vtt") for p in (ROOT / "assets")
 assert all(route in home for route in ROUTES)
 staging = ROOT / ".pages-static"
 if staging.is_dir():
-    assert {path.name for path in staging.glob("*.html")} == {path.name for path in pages}
+    assert {path.name for path in staging.glob("*.html")} == {path.name for path in pages} | {"manual.html"}
+    assert (staging / "manual.html").read_bytes() == MANUAL.read_bytes()
     assert {path.relative_to(staging / "assets").as_posix() for path in (staging / "assets").rglob("*") if path.is_file()} == assets
     public = [*pages, *ROOT.glob("*.js"), *ROOT.glob("*.css"), ROOT / "_routes.json"]
     for path in [*public, *(ROOT / "assets" / image for image in assets)]:
-        assert (staging / path.relative_to(ROOT)).read_bytes() == path.read_bytes(), ("Stale static output", path)
-print(f"PASS: {len(pages)} HTML pages, {checks} references, {len(mirror)} caption tracks / {cue_count} cues, {len(screenshots)} decoded screenshots (full and focus) and copy rules.")
+        expected = path.read_bytes()
+        if path in pages:
+            expected = expected.replace(f'href="{MANUAL_HREF}'.encode(), b'href="manual.html')
+        assert (staging / path.relative_to(ROOT)).read_bytes() == expected, ("Stale static output", path)
+print(f"PASS: {len(pages)} pages, {len(manual.chapters)} manual chapters, {checks} references, {len(mirror)} caption tracks / {cue_count} cues, {len(previews)} manual previews, {len(screenshots)} decoded screenshots and copy rules.")
 

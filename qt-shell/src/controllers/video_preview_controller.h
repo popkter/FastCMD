@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <QObject>
 #include <QVariant>
 #include <QJsonObject>
@@ -7,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QPointF>
 #include <QQueue>
+#include <QThreadPool>
 #include <memory>
 #include <optional>
 
@@ -62,7 +64,7 @@ public:
     QVariantList playlist() const { return m_playlist; }
     QVariantList thumbnails() const { return m_thumbnails; }
     bool playing() const { return m_playing; }
-    bool busy() const { return m_probing || (!m_playing && m_framePending); }
+    bool busy() const { return !m_deferredEdits.isEmpty() || m_probing || (!m_playing && m_framePending); }
     bool thumbnailBusy() const { return m_thumbPending; }
     bool detailed() const { return m_detailed; }
     bool loaded() const { return m_loaded; }
@@ -145,15 +147,24 @@ signals:
     void previewChanged();
     void transformChanged();
 private:
+    friend struct VideoPreviewControllerTestAccess;
     void refreshState(bool startup = false);
     void refreshMediaState();
     bool checkMediaRuntimeAfterFailure();
     void releaseMediaRuntime();
-    bool edit(const QString &method, const QJsonObject &args = {});
+    // The playlist store identifies entries by their unique path. Row numbers
+    // belong to the view at click time and can change between queued edits.
+    struct PlaylistEdit {
+        QString method;
+        QJsonObject args;
+        QString path, targetPath;
+        std::optional<QJsonObject> resolve(const QVariantList &playlist) const;
+    };
+    void edit(PlaylistEdit command);
+    void applyEdit(const PlaylistEdit &command);
     void setting(const QString &key, const QJsonValue &value);
     void persist(const QString &method, const QJsonObject &args);
     void dispatchPersistence();
-    void flushPersistence();
     void persistPosition();
     void requestFrame(double position, bool allowProxy = false);
     void presentFrame(double position, const QImage &image, bool approximate = false);
@@ -186,8 +197,12 @@ private:
     QString m_ffmpeg, m_proxyPath, m_previewColorFilter;
     QTimer m_timer, m_proxyTimer, m_refineTimer, m_positionTimer, m_warmTimer;
     QElapsedTimer m_clock, m_streamStartup;
+    // Playback writes belong to the currently selected file until the next edit.
+    // Retain them on the GUI thread for coalescing, with a single writer in flight.
+    QThreadPool m_writer;
     QQueue<QPair<QString, QJsonObject>> m_persistence;
-    bool m_persisting = false;
+    QQueue<PlaylistEdit> m_deferredEdits;
+    bool m_persisting = false, m_refreshAfterWrite = false;
     QVariantList m_playlist, m_thumbnails, m_resolutions;
     QString m_selected, m_fileName, m_message, m_frameSource, m_previewSource;
     double m_duration = 0, m_fps = 30, m_position = 0, m_rate = 1, m_volume = 1;
@@ -204,6 +219,7 @@ private:
     bool m_scrubResume = false, m_resumeAfterFrame = false, m_approximate = false;
     bool m_thumbQueued = false, m_previewQueued = false;
     double m_thumbStart = 0, m_thumbEnd = 0, m_thumbScale = 0;
+    std::shared_ptr<std::atomic<bool>> m_previewCancel, m_thumbCancel;
     quint64 m_generation = 0, m_previewGeneration = 0, m_thumbnailGeneration = 0, m_imageId = 0;
 };
 

@@ -139,6 +139,7 @@ private:
         qsizetype size = 0;
     };
     QHash<QString, TerminalHistory> m_pendingOutput;
+    QHash<QString, quint64> m_generations;
     QSet<QString> m_customTitles;
     bool m_sidebarCollapsed = false;
     int m_sidebarWidth = 200, m_progress = 0;

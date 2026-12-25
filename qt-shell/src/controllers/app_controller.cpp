@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QWindow>
+#include <algorithm>
 #include <memory>
 #include <mutex>
 
@@ -108,16 +109,20 @@ AppController::AppController(RustBridge *bridge, AndroidController *androidContr
                 if (!result.ok) appendToolConsoleMessage(scrcpyToolId, result.errorMessage + QLatin1Char('\n'));
             });
     });
+    connect(bridge,&RustBridge::consoleDeltaReceived,this,
+        [this](const QString &id,bool reset,qsizetype trimmedCount,const QVector<RustConsoleLine> &lines) {
+            applyConsoleDelta(id,reset,trimmedCount,lines);
+        });
+    connect(bridge,&RustBridge::pluginStatusChanged,this,[this](const QString &plugin,bool busy,const QString &status) {
+        if (plugin!=QStringLiteral("python")) return;
+        m_pythonBusy=busy;
+        if (m_pythonInstalling) emit pythonDependencyInstallStatus(status);
+        emit pythonDoctorStateChanged();
+    });
     connect(bridge,&RustBridge::appEventReceived,this,[this](const QString &type,const QJsonValue &payload) {
         const auto p=payload.toObject();
         const auto id=p.value(QStringLiteral("tool_id")).toString();
         if (type==QStringLiteral("console_delta")) applyConsoleDelta(p);
-        else if (type==QStringLiteral("plugin_state_changed") &&
-                 p.value(QStringLiteral("plugin")).toString()==QStringLiteral("python")) {
-            m_pythonBusy=p.value(QStringLiteral("busy")).toBool();
-            if (m_pythonInstalling) emit pythonDependencyInstallStatus(p.value(QStringLiteral("status")).toString());
-            emit pythonDoctorStateChanged();
-        }
         else if (type==QStringLiteral("launcher_state_changed")) refreshCards();
         else if (type==QStringLiteral("execution_state_changed")) {
             const bool active=p.value(QStringLiteral("running")).toBool();
@@ -623,81 +628,154 @@ void AppController::cancelExecutionReplacement() {
     m_pendingReplacementId.clear();
     m_bridge->invoke(QStringLiteral("cancel_replacement"));
 }
-qsizetype AppController::appendLine(Console &c,const QString &line,bool fromRust) {
-    c.lines.push_back({line,fromRust}); c.characters+=line.size();
-    qsizetype evicted=0;
+namespace {
+QVector<RustConsoleLine> consoleLines(const QJsonArray &array) {
+    QVector<RustConsoleLine> lines;
+    lines.reserve(array.size());
+    for (const auto &entry : array) {
+        const auto object = entry.toObject();
+        lines.append(RustConsoleLine{object.value(QStringLiteral("seq")).toInteger(-1),
+                                     object.value(QStringLiteral("text")).toString()});
+    }
+    return lines;
+}
+}
+
+// A partial local row cannot be removed using the QML whole-line trim count.
+bool AppController::appendLine(Console &c,const QString &line,std::optional<qint64> localAfter) {
+    c.lines.push_back({line,localAfter}); c.characters+=line.size();
+    bool evictedFragment = false;
     while (c.lines.size()>10000 || c.characters>200000) {
         c.characters-=c.lines.front().text.size();
-        if (c.lines.front().fromRust) ++c.locallyEvicted;
-        c.lines.pop_front(); ++evicted;
+        if (!c.lines.front().localAfter) ++c.locallyEvicted;
+        evictedFragment |= !c.lines.front().text.endsWith(QLatin1Char('\n'));
+        c.lines.pop_front();
+        c.cacheDirty = true;
     }
     // While the cached text is clean it equals the concatenation of the lines:
     // append in O(delta). Any head eviction invalidates that equality and the
     // next consoleFor() rebuilds once from the deque.
-    if (evicted>0) c.cacheDirty=true;
-    else if (!c.cacheDirty) c.cachedText+=line;
-    return evicted;
+    if (!c.cacheDirty) c.cachedText+=line;
+    return evictedFragment;
+}
+void AppController::replaceConsoleSnapshot(Console &c,const QVector<RustConsoleLine> &lines) {
+    // An empty reset is a clear. With no overlap the old generation has been
+    // cleared or has fallen out of the Rust ring, including its local messages.
+    const bool preserve = !lines.isEmpty() && !c.lines.empty() &&
+        (c.lastSeq < 0 || std::any_of(lines.cbegin(), lines.cend(),
+            [&c](const RustConsoleLine &line) { return line.seq == c.lastSeq; }));
+    Console next;
+    auto old = preserve ? c.lines.cbegin() : c.lines.cend();
+    const auto appendLocals = [&](std::optional<qint64> before) {
+        while (old != c.lines.cend()) {
+            if (old->localAfter) {
+                if (before && *old->localAfter >= *before) break;
+                appendLine(next, old->text, old->localAfter);
+            }
+            ++old;
+        }
+    };
+    for (const auto &line : lines) {
+        appendLocals(line.seq);
+        appendLine(next, line.text + QLatin1Char('\n'));
+        next.lastSeq = line.seq;
+    }
+    appendLocals(std::nullopt);
+    c = std::move(next);
 }
 void AppController::loadConsole(const QString &id) {
     if (m_console.contains(id)) return;
     const auto r=m_bridge->invoke(QStringLiteral("get_console_snapshot"),toolArg(id));
     if (!r.ok) return;
-    auto &c=m_console[id];
-    for (const auto &v:r.array()) {
-        const auto line=v.toObject(); appendLine(c,line.value(QStringLiteral("text")).toString()+QLatin1Char('\n'));
-        c.lastSeq=line.value(QStringLiteral("seq")).toInteger(-1);
-    }
+    replaceConsoleSnapshot(m_console[id],consoleLines(r.array()));
 }
-void AppController::applyConsoleDelta(const QJsonObject &delta) {
-    const auto id=delta.value(QStringLiteral("tool_id")).toString();
-    const auto appended=delta.value(QStringLiteral("appended")).toArray();
+void AppController::applyConsoleDelta(const QString &id,bool reset,qsizetype trimmedCount,const QVector<RustConsoleLine> &lines) {
     if (id == scrcpyToolId) {
-        for (const auto &line : appended)
-            m_projection->observeOutput(line.toObject().value(QStringLiteral("text")).toString() + QLatin1Char('\n'));
+        for (const auto &line : lines)
+            m_projection->observeOutput(line.text + QLatin1Char('\n'));
     }
-    const auto emitDelta=[this](const QString &id,bool reset,qsizetype trimmed,const QString &appendedText) {
-        emit toolConsoleDelta(id,reset,static_cast<int>(trimmed),appendedText);
-        if (!m_selected.isEmpty() && id==m_selected) emit consoleDelta(reset,static_cast<int>(trimmed),appendedText);
-    };
-    if (!m_console.contains(id) && !delta.value(QStringLiteral("reset")).toBool()) {
+    if (reset) {
+        replaceConsoleSnapshot(m_console[id],lines);
+        publishConsoleDelta(id,true,0,0);
+        return;
+    }
+    if (!m_console.contains(id)) {
         loadConsole(id);
         if (m_console.contains(id)) {
             // Lazy initialization: hand late listeners the full snapshot text.
-            const auto full=consoleFor(id);
-            emitDelta(id,true,0,full);
-            emit toolConsoleChanged(id); if (!m_selected.isEmpty() && id==m_selected) emit consoleTextChanged(); return;
+            publishConsoleDelta(id,true,0,0);
+            return;
         }
     }
     auto &c=m_console[id];
-    const bool reset=delta.value(QStringLiteral("reset")).toBool();
-    if (reset) c=Console{}; // Fresh cache: cachedText empty and clean.
-    if (!appended.isEmpty() && appended.last().toObject().value(QStringLiteral("seq")).toInteger(-1)<=c.lastSeq) return;
-    qsizetype trim=delta.value(QStringLiteral("trimmed_count")).toInteger();
+    if (!lines.isEmpty() && lines.last().seq<=c.lastSeq) return;
+    qsizetype trim=trimmedCount;
+    // A coalesced delta can straddle a snapshot we already applied: its first
+    // lines repeat seqs already in `c`, while `trimmed_count` accounts for all
+    // backend evictions since the delta base. Prefer Rust's authoritative
+    // snapshot; for synthetic/injected deltas discount the already-present
+    // prefix so those lines are not trimmed twice.
+    const bool partialOverlap = trimmedCount > 0 && !lines.isEmpty()
+        && lines.first().seq <= c.lastSeq;
+    if (partialOverlap) {
+        const auto snapshot = m_bridge->invoke(QStringLiteral("get_console_snapshot"), toolArg(id));
+        if (snapshot.ok) {
+            const auto array = snapshot.array();
+            if (!array.isEmpty()
+                && array.last().toObject().value(QStringLiteral("seq")).toInteger(-1) >= lines.last().seq) {
+                replaceConsoleSnapshot(c,consoleLines(array));
+                publishConsoleDelta(id,true,0,0);
+                return;
+            }
+        }
+        qsizetype skipped = 0;
+        for (const auto &line : lines) {
+            if (line.seq <= c.lastSeq) ++skipped;
+        }
+        trim = qMax<qsizetype>(0, trim - skipped);
+    }
     const auto alreadyEvicted=qMin(trim,c.locallyEvicted);
     trim-=alreadyEvicted; c.locallyEvicted-=alreadyEvicted;
     const auto previousCount=static_cast<qsizetype>(c.lines.size());
     // Rust trims backend lines, never a UI-only message.
     while (trim>0 && !c.lines.empty()) {
         const auto &line=c.lines.front();
-        if (line.fromRust) --trim;
+        if (!line.localAfter) --trim;
+        reset |= !line.text.endsWith(QLatin1Char('\n'));
         c.characters-=line.text.size(); c.lines.pop_front();
         c.cacheDirty=true;
     }
     qsizetype accepted=0;
-    for (const auto &v:appended) {
-        auto l=v.toObject(); const auto seq=l.value(QStringLiteral("seq")).toInteger(-1);
-        if (seq<=c.lastSeq) continue;
-        const auto text=l.value(QStringLiteral("text")).toString()+QLatin1Char('\n');
-        appendLine(c,text); ++accepted; c.lastSeq=seq;
+    for (const auto &line : lines) {
+        if (line.seq<=c.lastSeq) continue;
+        const auto text=line.text+QLatin1Char('\n');
+        reset |= appendLine(c,text); ++accepted; c.lastSeq=line.seq;
     }
+    publishConsoleDelta(id,reset,previousCount,accepted);
+}
+void AppController::publishConsoleDelta(const QString &id,bool reset,qsizetype previousCount,qsizetype accepted) {
     // A single batch can overflow either cap by itself. Listeners can only trim
     // old lines, so append just the surviving tail of the accepted batch.
-    const auto keptOld=qMax(qsizetype(0),static_cast<qsizetype>(c.lines.size())-accepted);
+    const auto &c = *m_console.constFind(id);
     QString appendedChunk;
-    for (auto it=c.lines.cbegin()+keptOld; it!=c.lines.cend(); ++it)
-        appendedChunk+=it->text;
-    emitDelta(id,reset,previousCount-keptOld,appendedChunk);
+    int trimmed = 0;
+    if (reset) {
+        appendedChunk = consoleFor(id);
+    } else {
+        const auto keptOld=qMax(qsizetype(0),static_cast<qsizetype>(c.lines.size())-accepted);
+        trimmed = static_cast<int>(previousCount-keptOld);
+        for (auto it=c.lines.cbegin()+keptOld; it!=c.lines.cend(); ++it)
+            appendedChunk+=it->text;
+    }
+    emit toolConsoleDelta(id,reset,trimmed,appendedChunk);
+    if (!m_selected.isEmpty() && id==m_selected) emit consoleDelta(reset,trimmed,appendedChunk);
     emit toolConsoleChanged(id); if (!m_selected.isEmpty() && id==m_selected) emit consoleTextChanged();
+}
+void AppController::applyConsoleDelta(const QJsonObject &delta) {
+    const auto id=delta.value(QStringLiteral("tool_id")).toString();
+    const auto lines=consoleLines(delta.value(QStringLiteral("appended")).toArray());
+    applyConsoleDelta(id,delta.value(QStringLiteral("reset")).toBool(),
+        static_cast<qsizetype>(delta.value(QStringLiteral("trimmed_count")).toInteger()),lines);
 }
 QString AppController::consoleFor(const QString &id) const {
     const auto it=m_console.constFind(id); if (it==m_console.cend()) return {};
@@ -718,17 +796,17 @@ void AppController::appendToolConsoleMessage(const QString &toolId,const QString
     const bool lazyLoad=!m_console.contains(toolId);
     loadConsole(toolId);
     auto &c=m_console[toolId];
-    const auto evicted=appendLine(c,text,false);
-    // A listener that never saw the snapshot behind a fresh lazy load needs the
-    // full text, not just the locally appended message.
-    const bool fullReset=c.lines.empty() || (lazyLoad && (c.lines.size()>1 || c.characters!=text.size()));
-    const auto appendedText=fullReset?consoleFor(toolId):text;
-    const auto trimmedLines=static_cast<int>(fullReset?qsizetype(0):evicted);
-    emit toolConsoleDelta(toolId,fullReset,trimmedLines,appendedText);
-    if (!m_selected.isEmpty() && toolId==m_selected)
-        emit consoleDelta(fullReset,trimmedLines,appendedText);
-    emit toolConsoleChanged(toolId);
-    if (!m_selected.isEmpty() && toolId==m_selected) emit consoleTextChanged();
+    const auto previousCount=static_cast<qsizetype>(c.lines.size());
+    bool reset=lazyLoad && previousCount>0;
+    qsizetype accepted=0;
+    for (qsizetype start=0; start<text.size();) {
+        const auto newline=text.indexOf(QLatin1Char('\n'),start);
+        const auto end=newline<0 ? text.size() : newline+1;
+        reset |= appendLine(c,text.mid(start,end-start),c.lastSeq);
+        ++accepted;
+        start=end;
+    }
+    publishConsoleDelta(toolId,reset,previousCount,accepted);
 }
 bool AppController::copyTextToClipboard(const QString &text) const {
     auto *clipboard=QGuiApplication::clipboard();
@@ -1044,8 +1122,7 @@ bool AppController::installPythonDependencies(const QString &packages) {
     for (const auto &name : packages.split(QRegularExpression(QStringLiteral("[,\\s]+")), Qt::SkipEmptyParts))
         list.append(name);
     if (list.isEmpty()) return false;
-    m_pythonInstalling=true; emit pythonDoctorStateChanged();
-    emit pythonDependencyInstallStatus(QStringLiteral("正在安装 Python 依赖…"));
+    m_pythonInstalling=true;
     m_bridge->invokeAsync(QStringLiteral("python_install_dependencies"),{{QStringLiteral("packages"),list}},this,
         [this](const RustResult &r) {
             if (!r.ok) {
@@ -1058,14 +1135,16 @@ bool AppController::installPythonDependencies(const QString &packages) {
             emit pythonDependencyInstallStatus(QStringLiteral("正在复检 Python 依赖…"));
             m_bridge->invokeAsync(QStringLiteral("python_doctor_check"), m_lastDoctorArgs, this,
                 [this](const RustResult &result) { finishPythonDoctorCheck(result); });
+        }, [this] {
+            emit pythonDependencyInstallStatus(QStringLiteral("正在安装 Python 依赖…"));
+            emit pythonDoctorStateChanged();
         });
     return true;
 }
 void AppController::cancelPythonDependencyInstall() {
     if (!m_pythonInstalling) return;
-    m_bridge->invokeAsync(QStringLiteral("python_cancel_install"),{},this,[this](const RustResult &r) {
-        if (m_pythonInstalling && r.ok && r.boolValue()) emit pythonDependencyInstallStatus(QStringLiteral("正在取消…"));
-    });
+    const auto result=m_bridge->invoke(QStringLiteral("python_cancel_install"));
+    if (result.ok && result.boolValue()) emit pythonDependencyInstallStatus(QStringLiteral("正在取消…"));
 }
 QString AppController::previewAndroidDetection(const QString &kind,const QString &command,const QString &mode) const {
     const auto r=m_bridge->invoke(QStringLiteral("analyze_command_adb"),{

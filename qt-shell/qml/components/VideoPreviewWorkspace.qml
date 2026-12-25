@@ -436,7 +436,7 @@ Item {
             for (let i = 0; i < playlistCount; ++i) {
                 if (root.controller.playlist[i].selected) { selectedIndex = i; break }
             }
-            playlistContent.keyboardIndex = selectedIndex >= 0 ? selectedIndex : playlistCount > 0 ? 0 : -1
+            playlistContent.focusRow(selectedIndex >= 0 ? selectedIndex : 0)
             playlistContent.revealKeyboardIndex()
             contentItem.forceActiveFocus()
         }
@@ -489,8 +489,21 @@ Item {
         }
         contentItem: ColumnLayout {
             id: playlistContent
+            readonly property var rows: root.controller ? root.controller.playlist : []
             property int keyboardIndex: -1
+            property string keyboardPath: ""
             spacing: 6
+            function focusRow(index) {
+                keyboardIndex = rows.length ? Math.max(0, Math.min(index, rows.length - 1)) : -1
+                keyboardPath = keyboardIndex < 0 ? "" : (rows[keyboardIndex].path || "")
+            }
+            onRowsChanged: {
+                // A queued move can leave the old rows visible for several key
+                // presses. Follow the file only when its new row actually arrives.
+                const moved = keyboardPath ? rows.findIndex(row => row.path === keyboardPath) : -1
+                focusRow(moved >= 0 ? moved : keyboardIndex)
+                if (listDrawer.opened) Qt.callLater(playlistContent.revealKeyboardIndex)
+            }
             function revealKeyboardIndex() {
                 if (keyboardIndex >= 0) playlist.positionViewAtIndex(keyboardIndex, ListView.Contain)
             }
@@ -500,10 +513,9 @@ Item {
                 if ((modifiers & Qt.AltModifier) && playlist.count > 1
                         && root.controller && typeof root.controller.reorderVideo === "function") {
                     const next = Math.max(0, Math.min(playlist.count - 1, current + direction))
-                    if (next !== current) root.controller.reorderVideo(current, next)
-                    keyboardIndex = next
+                    if (next !== current && !root.controller.busy) root.controller.reorderVideo(current, next)
                 } else {
-                    keyboardIndex = (current + direction + playlist.count) % playlist.count
+                    focusRow((current + direction + playlist.count) % playlist.count)
                 }
                 revealKeyboardIndex()
             }
@@ -516,11 +528,7 @@ Item {
             }
             function removeKeyboardIndex() {
                 if (!root.controller || keyboardIndex < 0 || keyboardIndex >= playlist.count) return
-                const index = keyboardIndex
-                const next = Math.min(index, playlist.count - 2)
-                root.controller.removeVideo(index)
-                keyboardIndex = next
-                revealKeyboardIndex()
+                root.controller.removeVideo(keyboardIndex)
             }
             Keys.onUpPressed: event => { moveKeyboardIndex(-1, event.modifiers); event.accepted = true }
             Keys.onDownPressed: event => { moveKeyboardIndex(1, event.modifiers); event.accepted = true }
@@ -622,12 +630,8 @@ Item {
                 cacheBuffer: listDrawer.dragSourceIndex >= 0
                     ? Math.max(height, Math.abs(contentY - listDrawer.dragSourceIndex * (52 + spacing)) + 52)
                     : height
-                model: root.controller ? root.controller.playlist : []
+                model: playlistContent.rows
                 spacing: 4
-                onCountChanged: {
-                    playlistContent.keyboardIndex = count > 0
-                        ? Math.max(0, Math.min(playlistContent.keyboardIndex, count - 1)) : -1
-                }
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
                     id: row
@@ -739,7 +743,7 @@ Item {
                         anchors.rightMargin: 30
                         onPressed: mouse => {
                             pressY = mouse.y
-                            playlistContent.keyboardIndex = row.index
+                            playlistContent.focusRow(row.index)
                             playlistContent.forceActiveFocus()
                         }
                         onPositionChanged: mouse => {
@@ -755,14 +759,11 @@ Item {
                             const from = row.index
                             const to = listDrawer.dropTargetIndex
                             const wasDragging = row.dragging
-                            const content = playlistContent
                             listDrawer.cancelDrag()
                             if (!root.controller) return
                             if (wasDragging) {
-                                if (to >= 0 && to !== from) {
+                                if (to >= 0 && to !== from && !root.controller.busy) {
                                     root.controller.reorderVideo(from, to)
-                                    content.keyboardIndex = to
-                                    content.revealKeyboardIndex()
                                 }
                             } else if (containsMouse) {
                                 root.controller.closeList()
@@ -785,7 +786,7 @@ Item {
                         opacity: row.rowHovered || hovered || row.keyboardFocused ? 1 : 0
                         Behavior on opacity { NumberAnimation { duration: 100 } }
                         onClicked: {
-                            playlistContent.keyboardIndex = row.index
+                            playlistContent.focusRow(row.index)
                             playlistContent.removeKeyboardIndex()
                         }
                     }

@@ -1,6 +1,6 @@
 # FastCmd FFI JSON RPC Contract
 
-All C++ controllers call `RustBridge::invoke(method, argsJson)` (or `invokeAsync(...)`), which calls `fastcmd_invoke(handle, method, args_json)` in `crates/fastcmd-ffi`.
+All C++ controllers use `RustBridge::invoke(method, argsJson)` or `invokeAsync(...)`. The default entry point is `fastcmd_invoke(handle, method, args_json)` in `crates/fastcmd-ffi`.
 
 Response format from `fastcmd_invoke`:
 - Success: `{"ok": <json>}`
@@ -11,13 +11,46 @@ Matches `fastcmd_app::AppEvent` (`#[serde(tag = "type", content = "payload", ren
 - `console_delta`: `{ tool_id, reset, trimmed_count, appended: [{ seq, stream, text }] }`
 - `execution_state_changed`: `{ tool_id, running, exit_code, status }`
 - `execution_capacity_requested`: `{ requested_tool_id, victim_tool_id, victim_title }`
-- `terminal_data`: `{ tab_id, data_base64_or_utf8 }`
+- `terminal_data`: `{ tab_id, generation, data_base64_or_utf8 }`
 - `terminal_tabs_changed`: `null`
 - `launcher_state_changed`: `null`
 - `recording_state_changed`: `{ recording, exporting, message }`
 - `plugin_state_changed`: `{ plugin, busy, status }` (download progress may be encoded as `downloading:<percent>` in status)
 - `video_state_changed`: `null`
 - `update_state_changed`: `{ state, version, progress }`
+
+### C ABI fast-path stream callbacks
+
+`fastcmd_set_stream_callbacks(handle, console_cb, terminal_cb, user_data)` registers optional raw callbacks for high-frequency stream events. Passing `NULL` for a callback clears it and falls back to `FastCmdEventCallback` JSON delivery for that stream. It applies to handles created with or without `event_cb`.
+
+- `fastcmd_set_stream_callbacks` synchronously drains in-flight stream callbacks: it waits until any currently executing stream callback returns before returning to the caller, so the caller may safely release the previous `user_data` once it returns. Callers must not call it from inside a stream callback if they rely on that drain; a reentrant call on the active callback thread updates the stored callbacks without self-deadlocking.
+- Stream events (`ConsoleDelta`, `TerminalData`) are coalesced and delivered as UTF-8 byte slices. Empty slices and empty line arrays use a null pointer and zero length.
+  - Console deltas batch over a ~16 ms window (flushed early when a batch reaches its cap or the ring buffer overflows), with `FastCmdConsoleDeltaCallback(user_data, tool_id, tool_id_len, reset, trimmed_count, lines, line_count)` and `FastCmdConsoleLine { seq, text, text_len, stream, stream_len }`.
+  - Terminal data passes through immediately for an idle tab (interactive typing echo), then batches follow-up chunks over a ~4 ms burst window; delivered through `FastCmdTerminalDataCallback(user_data, tab_id, tab_id_len, data, data_len)` with raw UTF-8 bytes.
+- Pending stream buffers are flushed in order before any non-stream JSON event is delivered through `event_cb`, and on channel shutdown.
+- The desktop uses `fastcmd_set_session_callbacks`, which shares the registration and lifetime rules above. Its terminal callback adds a `uint64_t generation` after `tab_id_len`. The shell accepts output only for a current tab with the matching generation from `terminal_list_tabs`. A successful restart increments that value and resets the tab's replay history. Existing C callers can keep using `fastcmd_set_stream_callbacks`.
+- If a broadcast receiver falls behind, the bridge flushes pending batches and sends a `reset` delta for each changed console. Its appended rows replace the receiver's Rust rows. A history of the last 2,048 explicit clears covers consoles with only local messages. Recovery sends the latest rows if output resumed after a clear. The bridge skips queued console deltas covered by this snapshot. Terminal output has no replayable Rust snapshot.
+- A separate history holds up to 2,048 non-stream events. On overflow of the broadcast queue the bridge replays state changes in the skipped range before consuming surviving events. Console and terminal output do not occupy this history. When the history itself fills, compaction retains the latest state per tool and notification type, and the latest busy and idle events per plugin in their original order. Intermediate progress and the oldest completed tools can be omitted under extreme load.
+
+### RPC scheduling and cancellation
+
+`RustBridge` runs async work on a general pool (8 threads), a control pool (4 threads for `stop_tool`, `stop_scrcpy_window_session`, `cancel_replacement`, `recording_stop`, `recording_discard`, `android_stop_services`), and a media pool (4 threads for `video_probe`, `video_prepare_proxy`, `video_scrub`, `video_request_filmstrip` and binary filmstrip requests). Stale filmstrip requests can be cancelled cooperatively before the FFI call or during PNG decode, always freeing the FFI frame allocation.
+
+For `update_download`, `install_plugin` (per `kind`) and `python_install_dependencies`, the bridge registers a fresh `FastCmdCancellation` before the controller signals its initial status. A second outstanding request for the same key returns `busy`. Python runtime and dependency installs also exclude each other while queued and retain distinct cancellation keys. Cancelling a queued request releases its key and posts its single completion immediately, even with all workers occupied. Once a worker claims the request, it owns completion and calls `fastcmd_invoke_cancellable` with that token.
+
+Video position and playback writes run in order on a dedicated worker. Selection changes wait asynchronously for the previous video's writes. Deferred playlist edits remember the paths of the affected items and resolve them to current indices at execution, including during shutdown. Edits whose source or target has disappeared are skipped. New hover positions and thumbnail ranges invalidate superseded requests before they can publish images. Cancellation while waiting for the handle returns `Cancelled`.
+
+After the controller drains its writes, `RustBridge::shutdown` calls `fastcmd_video_request_shutdown` while the handle remains live. This idempotent signal cancels active video work and closes admission before the bridge waits for exclusive access. `fastcmd_destroy` still owns final cleanup.
+
+`update_cancel_download`, `plugin_cancel_install` and `python_cancel_install` synchronously mark the matching token at submission. The result is true if a request was found and false if idle. Async callers still receive the reply through the Qt event queue. Cancellation is cooperative and a completed operation can still report success. The bridge frees the token after its final user returns. Direct `fastcmd_invoke` callers retain the existing JSON cancellation commands for active Rust operations.
+
+`UpdateController::cancelDownload()` returns whether a live token was signalled. An operation that has already completed returns false even if its UI callback is pending. Invalid plugin kinds are validated by the RPC layer without reserving a task key. For active plugin and Python dependency operations, the bridge forwards the cancellation status to all Qt observers via `pluginStatusChanged`. Pending progress cannot overwrite it. The final Rust event ends the busy state. A queued cancellation does not create a synthetic busy state.
+
+### C ABI binary fast path: `fastcmd_video_request_filmstrip`
+
+`fastcmd_video_request_filmstrip(handle, times, count, height, out_frames, out_count, error_out)` returns 1 on success and writes an array of `FastCmdFilmstripFrame { time, bytes, len }` containing PNG bytes directly. The caller frees it with `fastcmd_free_filmstrip(frames, count)`. An empty `times` request (`count == 0`) requires a valid handle and output pointers and returns 1 with `NULL`/`0`. A null handle fails for any count. On failure the function returns 0 and may write a heap-allocated error message to `*error_out` (free with `fastcmd_free_string`).
+
+The JSON RPC method `video_request_filmstrip` remains available and compatible for callers that need the JSON/base64 representation.
 
 ---
 
@@ -129,7 +162,7 @@ Pending inspection and clearing return `busy` while a download is active, so val
 - `video_scrub`: `{ "position": number }` -> `string` (frame_id for `fastcmd_video_get_frame`)
 - `video_step`: `{ "frames": number }` -> `null`
 - `video_set_playback`: `{ "setting": {"playing": bool} | {"rate": number} | {"volume": number} | {"resolution": number|null} }` -> `null`
-- `video_request_filmstrip`: `{ "times": number[], "height": number }` -> `[{ "time": number, "png_base64": string }]`
+- `video_request_filmstrip`: `{ "times": number[], "height": number }` -> `[{ "time": number, "png_base64": string }]`. Qt uses the binary C ABI fast path `fastcmd_video_request_filmstrip` (see above) for production filmstrip requests; the JSON RPC method remains compatible.
 - `video_prepare_proxy`: `{ "height": number }` -> `string` (proxy path)
 
 ### 5. Floating Launcher State & Geometry

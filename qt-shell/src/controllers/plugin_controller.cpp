@@ -13,11 +13,8 @@ QString displayName(const QString &kind) {
 }
 }
 PluginController::PluginController(RustBridge *bridge,QObject *parent) : QObject(parent),m_bridge(bridge) {
-    connect(bridge,&RustBridge::appEventReceived,this,[this](const QString &type,const QJsonValue &payload){
-        if (m_closed || type!=QStringLiteral("plugin_state_changed")) return;
-        const auto p=payload.toObject(); const auto id=p.value(QStringLiteral("plugin")).toString();
-        const auto status=p.value(QStringLiteral("status")).toString();
-        const bool eventBusy=p.value(QStringLiteral("busy")).toBool();
+    connect(bridge,&RustBridge::pluginStatusChanged,this,[this](const QString &id,bool eventBusy,const QString &status){
+        if (m_closed) return;
         if (eventBusy) m_eventBusy.insert(id); else m_eventBusy.remove(id);
         if (id==QStringLiteral("python") && m_pythonInstalling) emit pythonDependencyInstallStatus(status);
         auto message=status;
@@ -102,11 +99,13 @@ bool PluginController::operate(const QString &plugin,const QString &action) {
             package=item.value(QStringLiteral("record")).toObject().value(QStringLiteral("package")).toObject();
         method=QStringLiteral("install_plugin"); if (!package.isEmpty()) args.insert(QStringLiteral("package"),package);
     } else { finish(plugin,false,QStringLiteral("未知插件操作")); return false; }
-    m_busy.insert(plugin); updateRow(plugin,QStringLiteral("正在处理…"),0,true);
+    m_busy.insert(plugin);
     m_bridge->invokeAsync(method,args,this,[this,plugin,action](const RustResult &r){
         if (m_closed) return;
         if (r.ok && action==QStringLiteral("check")) m_latest.insert(plugin,r.object());
         finish(plugin,r.ok,r.ok?(r.value.isString()?r.stringValue():QStringLiteral("操作完成")):r.errorMessage);
+    },[this,plugin]{
+        updateRow(plugin,QStringLiteral("正在处理…"),0,true);
     });
     return true;
 }
@@ -152,16 +151,12 @@ bool PluginController::configureRuntime(const QString &plugin,const QString &pro
 }
 void PluginController::cancel(const QString &plugin) {
     if (m_closed || (!m_busy.contains(plugin) && !m_eventBusy.contains(plugin))) return;
-    m_bridge->invokeAsync(QStringLiteral("plugin_cancel_install"),{{QStringLiteral("kind"),plugin}},this,
-        [this,plugin](const RustResult &r){
-            if (m_closed || (!m_busy.contains(plugin) && !m_eventBusy.contains(plugin))) return;
-            if (r.ok && r.boolValue()) updateRow(plugin,QStringLiteral("正在取消…"),0,true);
-            else if (plugin==QStringLiteral("python") && r.ok)
-                m_bridge->invokeAsync(QStringLiteral("python_cancel_install"),{},this,[this,plugin](const RustResult &cancelled){
-                    if (!m_closed && cancelled.ok && cancelled.boolValue())
-                        updateRow(plugin,QStringLiteral("正在取消…"),0,true);
-                });
-        });
+    // Both calls only signal a local token. Resolve the Python fallback now,
+    // before a queued callback could target a later dependency installation.
+    auto result=m_bridge->invoke(QStringLiteral("plugin_cancel_install"),{{QStringLiteral("kind"),plugin}});
+    if (plugin==QStringLiteral("python") && result.ok && !result.boolValue())
+        result=m_bridge->invoke(QStringLiteral("python_cancel_install"));
+    if (result.ok && result.boolValue()) updateRow(plugin,QStringLiteral("正在取消…"),0,true);
 }
 void PluginController::shutdown() {
     if (m_closed) return;
@@ -201,7 +196,6 @@ bool PluginController::installPythonDependencies(const QString &packages) {
 }
 void PluginController::cancelPythonDependencyInstall() {
     if (m_closed || !m_pythonInstalling) return;
-    m_bridge->invokeAsync(QStringLiteral("python_cancel_install"),{},this,[this](const RustResult &r){
-        if (!m_closed && m_pythonInstalling && r.ok && r.boolValue()) emit pythonDependencyInstallStatus(QStringLiteral("正在取消…"));
-    });
+    const auto result=m_bridge->invoke(QStringLiteral("python_cancel_install"));
+    if (result.ok && result.boolValue()) emit pythonDependencyInstallStatus(QStringLiteral("正在取消…"));
 }
