@@ -19,6 +19,8 @@ Item {
     property var createTitleBarTab: null
     property bool altHeld: false
     property bool shortcutsEnabled: true
+    readonly property bool overlayVisible: terminalContextMenu.visible
+        || horizontalTabBar.overlayVisible || verticalTabBar.overlayVisible
     property TerminalTabLayoutTransition tabLayoutTransition: null
     readonly property bool verticalTabs: controller.terminalTabLayout === "vertical"
     readonly property real tabLayoutProgress: tabLayoutTransition?.progress ?? (verticalTabs ? 1 : 0)
@@ -98,9 +100,16 @@ Item {
     }
 
     function copySelectionOrInterrupt() {
-        if (terminalView.hasSelection) terminalView.copySelection()
-        else root.controller.interrupt()
-        terminalView.forceActiveFocus()
+        if (terminalView.hasSelection) {
+            terminalView.copySelection()
+            terminalView.clearSelection()
+        } else {
+            interruptCommand()
+        }
+    }
+    function interruptCommand() {
+        terminalView.scrollToBottom()
+        root.controller.interrupt()
     }
     function pasteClipboard() { terminalView.pasteClipboard(); terminalView.forceActiveFocus() }
     function clearTerminal() { root.controller.clear(); terminalView.forceActiveFocus() }
@@ -121,7 +130,13 @@ Item {
         terminalView.forceActiveFocus()
     }
 
-    Shortcut { sequence: "Ctrl+C"; context: Qt.WindowShortcut; enabled: root.visible; onActivated: root.copySelectionOrInterrupt() }
+    Shortcut {
+        sequence: "Ctrl+C"
+        // Holding the copy chord must not interrupt once the selection clears.
+        autoRepeat: false
+        enabled: root.shortcutsEnabled && terminalView.visible && terminalView.activeFocus
+        onActivated: root.copySelectionOrInterrupt()
+    }
     Shortcut { sequence: "Ctrl+Shift+C"; context: Qt.WindowShortcut; enabled: root.visible && terminalView.hasSelection; onActivated: terminalView.copySelection() }
     Shortcut { sequence: "Ctrl+V"; context: Qt.WindowShortcut; enabled: root.visible; onActivated: root.pasteClipboard() }
     Shortcut { sequence: "Ctrl+Shift+V"; context: Qt.WindowShortcut; enabled: root.visible; onActivated: root.pasteClipboard() }
@@ -594,7 +609,7 @@ Item {
                                 onTriggered: root.setHistoryListViewEnabled(
                                     !root.controller.powerShellHistoryListViewEnabled)
                             }
-                            AppMenuItem { text: "停止当前命令"; destructive: true; enabled: root.controller.running; onTriggered: root.controller.interrupt() }
+                            AppMenuItem { text: "停止当前命令"; destructive: true; enabled: root.controller.running; onTriggered: root.interruptCommand() }
                             AppMenuItem {
                                 text: "停止所有终端会话"
                                 destructive: true

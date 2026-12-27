@@ -58,6 +58,7 @@ Item {
     // Popups and the in-app device name tooltip all live inside the overlay.
     readonly property bool deviceOverlayVisible: titleDevicePicker.overlayVisible || presetDisplayPicker.popupVisible
         || workspaceDevicePicker.overlayVisible
+    readonly property bool terminalOverlayVisible: terminalTabsLoader.item?.overlayVisible ?? false
     function closeDevicePopups() {
         titleDevicePicker.closeDeviceMenu()
         presetDisplayPicker.closeMenu()

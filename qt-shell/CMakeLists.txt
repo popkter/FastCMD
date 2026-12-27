@@ -205,7 +205,7 @@ if(WIN32 AND BUILD_TESTING)
     target_link_libraries(scrcpy_window_host_test PRIVATE Qt6::Core Qt6::Gui Qt6::Quick user32 gdi32)
     add_test(NAME scrcpy_window_host_test COMMAND scrcpy_window_host_test)
     set_tests_properties(scrcpy_window_host_test PROPERTIES
-        TIMEOUT 30 ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>;QT_QPA_PLATFORM=windows;QT_SCALE_FACTOR=1.5")
+        TIMEOUT 30 ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>;QT_QPA_PLATFORM=windows;QT_SCALE_FACTOR=1.5;QT_FORCE_STDERR_LOGGING=1")
 endif()
 
 if(WIN32 AND BUILD_TESTING)

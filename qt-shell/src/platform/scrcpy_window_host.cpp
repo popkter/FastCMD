@@ -432,7 +432,6 @@ void ScrcpyWindowHost::synchronize() {
         // Only undo a disable that we applied, never one scrcpy set itself.
         if (IsWindowEnabled(child))
             m_disabledByHost = !EnableWindow(child, FALSE) && !IsWindowEnabled(child);
-        // The overlay reopened before a deferred clear ran; keep the frame.
         cancelBackingClear();
         if (!m_backingActive) {
             if (shown) {
@@ -443,7 +442,6 @@ void ScrcpyWindowHost::synchronize() {
                 ++m_backingRevision;
                 m_backingActive = true;
                 emit backingFrameChanged();
-                scheduleOverlayHide();
             } else if (!m_sessionLastFrame.isNull()) {
                 // Returning to a hidden child (e.g. switching back to the
                 // scrcpy tab while navigation hints are already open) restores
@@ -455,6 +453,10 @@ void ScrcpyWindowHost::synchronize() {
                 emit backingFrameChanged();
             }
         }
+        // A menu can reopen before the previous backing frame is cleared.
+        // Reuse that frame, but still hide the child restored on dismissal.
+        if (shown && !m_overlayHideFallback.isActive())
+            scheduleOverlayHide();
         // A child attached or replaced while the overlay is active stays hidden
         // and disabled; geometry changes only settle once the overlay clears.
     } else {

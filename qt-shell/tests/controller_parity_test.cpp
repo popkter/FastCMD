@@ -1,4 +1,5 @@
 #include "rust_bridge.h"
+#include "terminalitem.h"
 #include "controllers/android_controller.h"
 #include "controllers/app_controller.h"
 #include "controllers/command_palette_controller.h"
@@ -1576,6 +1577,62 @@ void terminalProbeRendering() {
     CHECK(probe.text().isEmpty());
     probe.feed("\x1b]0;FC_SUCCESS\a" "scrcpy 4.0\r\x1b[2Kcommand failed");
     CHECK(probe.text() == "command failed");
+}
+
+void terminalInterrupt() {
+    Workspace w;
+    DeveloperConsoleController console(&w.bridge, w.directory.path());
+    console.ensureStarted();
+    WAIT(console.running());
+    const auto tab = console.activeTerminalTabId();
+    ProbeTerminal probe;
+    QObject listener;
+    QObject::connect(&console, &DeveloperConsoleController::terminalData, &listener,
+        [&](const QString &id, const QString &text) { if (id == tab) probe.feed(text); });
+
+    QQmlEngine engine;
+    QQuickWindow window;
+    window.resize(960, 540);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(
+        QStringLiteral(FASTCMD_QML_DIR "/components/DeveloperConsole.qml")));
+    std::unique_ptr<QQuickItem> page(qobject_cast<QQuickItem *>(component.createWithInitialProperties({
+        {"parent", QVariant::fromValue(window.contentItem())},
+        {"parentWindow", QVariant::fromValue(&window)},
+        {"controller", QVariant::fromValue(&console)}})));
+    CHECK_INFO(page, component.errorString());
+    page->setSize(window.size());
+    auto *view = page->findChild<TerminalItem *>("terminalView");
+    CHECK(view);
+    window.show();
+    window.requestActivate();
+    view->forceActiveFocus();
+    WAIT(view->hasActiveFocus());
+    const auto ctrlC = [&](bool repeat = false) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier, QString(QChar(3)), repeat);
+        QCoreApplication::sendEvent(&window, &press);
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_C, Qt::ControlModifier, {}, repeat);
+        QCoreApplication::sendEvent(&window, &release);
+    };
+
+    // Split the markers so echoed input can't satisfy the output checks. The
+    // variable survives Ctrl+C only if the same PowerShell session is reused.
+    CHECK(console.writeInput("function global:prompt { 'FC_' + 'READY> ' }; "
+        "$tag = 'FC_'; $tag + 'BUSY'; Start-Sleep 60; $tag + 'FINISHED'\r"));
+    WAIT(probe.text().contains("FC_BUSY"));
+    view->selectAll();
+    const auto selection = view->selectionText();
+    CHECK(selection.contains("FC_BUSY"));
+    ctrlC();
+    CHECK(!view->hasSelection());
+    CHECK(QApplication::clipboard()->text() == selection);
+    ctrlC(true);
+    CHECK(!waitFor([&] { return probe.text().contains("FC_READY>"); }, 300));
+    ctrlC();
+    WAIT(probe.text().contains("FC_READY>"));
+    CHECK(!probe.text().contains("FC_FINISHED"));
+    CHECK(console.activeTerminalTabId() == tab && console.running());
+    CHECK(console.writeInput("$tag + 'RESUMED'\r"));
+    WAIT(probe.text().contains("FC_RESUMED"));
 }
 
 void verifyBundledCommands(Workspace &w) {
@@ -3213,6 +3270,7 @@ int main(int argc, char **argv) {
         return 2;
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
+    fastcmd_register_terminal_type();
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("packaged-video")) {
         try {
             CHECK_INFO(argc == 4 || argc == 5, "Usage: controller_parity_test packaged-video <absolute resources directory> <verified FFmpeg archive> [plugin seed root]");
@@ -3236,6 +3294,7 @@ int main(int argc, char **argv) {
         {"primaryNavigation", primaryNavigation},
         {"terminal", terminal}, {"terminalRuntimeRefresh", terminalRuntimeRefresh},
         {"terminalProbeRendering", terminalProbeRendering},
+        {"terminalInterrupt", terminalInterrupt},
         {"terminalPersistence", terminalPersistence},
         {"scripts", scripts}, {"rememberedParameters", rememberedParameters}, {"settingsAndPlugins", settingsAndPlugins},
         {"consoleDeltaParity", consoleDeltaParity}, {"toolCatalogSharedState", toolCatalogSharedState},

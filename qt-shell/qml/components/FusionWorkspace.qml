@@ -271,6 +271,7 @@ Item {
                     actionsInTitleBar: root.actionsInTitleBar || root.isWorkspace
                     overlaysVisible: root.overlaysVisible || !root.showScrcpy
                     projectionPickerVisible: root.projectionPickerVisible || root.dragging
+                        || terminalPane.overlayVisible
                 }
             }
         }

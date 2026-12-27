@@ -560,6 +560,29 @@ Item {
             tryCompare(confirmation, "visible", false)
         }
 
+        function test_titleBarTerminalGroupOverlay() {
+            harness.bar.visible = false
+            controller.terminalTabLayout = "horizontal"
+            controller.terminalTabGroups = [{ groupId: "work", title: "Work", color: "blue", collapsed: false }]
+            controller.terminalTabs = [{ tabId: "first", title: "First", active: true, groupId: "work" }]
+            const title = createTemporaryObject(titleBarComponent, harness, { workspaceSplitX: 320 })
+            verify(waitForPolish(harness.Window.window))
+            const strip = findChild(title, "titleBarTerminalTabs").item
+            const group = findChild(strip, "terminalGroup_work")
+            const menu = findChild(strip, "terminalGroupContextMenu")
+            compare(title.terminalOverlayVisible, false)
+            mouseClick(group, 10, group.height / 2, Qt.RightButton)
+            tryCompare(menu, "opened", true)
+            compare(title.terminalOverlayVisible, true)
+            mouseClick(findChild(menu.contentItem, "confirmCloseTerminalGroup"))
+            const dialog = findChild(strip, "terminalGroupConfirmation")
+            tryCompare(dialog, "opened", true)
+            compare(menu.visible, false)
+            compare(title.terminalOverlayVisible, true)
+            dialog.close()
+            tryCompare(title, "terminalOverlayVisible", false)
+        }
+
         function test_titleBarSystemMenuAnimatesOnlyForPointer() {
             const titleBar = createTemporaryObject(titleBarComponent, harness)
             verify(titleBar)

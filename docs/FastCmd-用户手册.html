@@ -1023,11 +1023,11 @@ body:has(#gallery[open]){overflow:hidden}
 <tr><th scope="row">粘贴命令</th><td data-label="操作方法">按 <span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>V</kbd></span> 或 <span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>Shift</kbd><span class="plus">+</span><kbd>V</kbd></span>。粘贴多行前先看清内容，换行可能触发执行</td></tr>
 <tr><th scope="row">清理当前视图</th><td data-label="操作方法">右键「清屏」或按 <span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>L</kbd></span>。正在执行的命令仍会继续</td></tr>
 <tr><th scope="row">查看历史预测</th><td data-label="操作方法">在 PowerShell 7 中右键选择「显示历史预测列表」。要收起时选「关闭历史预测列表」</td></tr>
-<tr><th scope="row">中断当前命令</th><td data-label="操作方法">先点空白处取消选区，再按 <span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>C</kbd></span>。也可以右键点「停止当前命令」</td></tr>
+<tr><th scope="row">中断当前命令</th><td data-label="操作方法">在终端按 <span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>C</kbd></span>。如果选中了文字，第一次按会复制并取消选区，再按一次即可中断。也可以右键点「停止当前命令」</td></tr>
 <tr><th scope="row">重新开始当前会话</th><td data-label="操作方法">在终端正文右键点「重启终端」，等待新的提示符</td></tr>
 <tr><th scope="row">结束全部终端任务</th><td data-label="操作方法">确认其他标签的任务已经完成，再右键选择「停止所有终端会话」</td></tr>
 </tbody></table></div>
-<aside class="callout tip"><svg class="ico" aria-hidden="true" focusable="false"><use href="#i-tip"></use></svg><div><strong>为什么按 Ctrl+C 没有停止</strong><p>终端里选中文字时，该组合键会复制选区。先取消选区，或直接使用右键菜单的「停止当前命令」。</p></div></aside>
+<aside class="callout tip"><svg class="ico" aria-hidden="true" focusable="false"><use href="#i-tip"></use></svg><div><strong>复制后怎样中断命令</strong><p>长按 Ctrl+C 只会复制一次。要中断命令，请松开后再按一次。中断后可以继续在当前标签里输入命令。</p></div></aside>
 </section>
 <footer class="chapter-foot"><a href="#top"><svg class="ico" aria-hidden="true" focusable="false"><use href="#i-up"></use></svg>回到顶部</a><a href="#scripts"><small>下一章</small>脚本库与控制台<svg class="ico" aria-hidden="true" focusable="false"><use href="#i-next"></use></svg></a></footer>
 </section>
@@ -1948,7 +1948,7 @@ Write-Output "显示明细：${明细@boolean:true}"</code></pre></div>
 <tr><th scope="row"><span class="keys"><kbd>Alt</kbd></span> 加数字键</th><td data-label="作用">按住 Alt 查看标签编号，按对应数字切换</td></tr>
 <tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>Shift</kbd><span class="plus">+</span><kbd>W</kbd></span></th><td data-label="作用">关闭当前标签</td></tr>
 <tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>B</kbd></span></th><td data-label="作用">垂直标签布局中收起或展开侧栏</td></tr>
-<tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>C</kbd></span></th><td data-label="作用">有选区时复制，无选区时向当前命令发送中断</td></tr>
+<tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>C</kbd></span></th><td data-label="作用">有选区时复制并取消选区，无选区时中断当前命令</td></tr>
 <tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>Shift</kbd><span class="plus">+</span><kbd>C</kbd></span></th><td data-label="作用">复制所选文字</td></tr>
 <tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>V</kbd></span> 或 <span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>Shift</kbd><span class="plus">+</span><kbd>V</kbd></span></th><td data-label="作用">粘贴剪贴板文字</td></tr>
 <tr><th scope="row"><span class="keys"><kbd>Ctrl</kbd><span class="plus">+</span><kbd>L</kbd></span></th><td data-label="作用">清屏</td></tr>

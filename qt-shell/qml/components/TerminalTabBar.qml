@@ -54,6 +54,8 @@ Item {
     // Keep both sets of delegates ready while the terminal page is open.
     readonly property var tabs: visible || retainTabItems ? root.controller.terminalTabs : []
     readonly property var groups: visible || retainTabItems ? (root.controller.terminalTabGroups || []) : []
+    readonly property bool overlayVisible: blankMenu.visible || terminalTabContextMenu.visible
+        || groupPicker.visible || groupMenu.visible || groupEditor.visible || groupConfirmation.visible
     readonly property bool shortcutsEnabled: visible && enabled && shortcutsAllowed
         && renamingTabId.length === 0 && !groupEditor.visible && !groupConfirmation.visible
     // Long-press Alt timing for the inline 1..9 keycap badges. Shortcuts stay

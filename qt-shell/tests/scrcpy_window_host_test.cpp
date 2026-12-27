@@ -3,10 +3,10 @@
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QProcess>
+#include <QQuickWindow>
 #include <QScopeGuard>
 #include <QThread>
 #include <QUuid>
-#include <QWindow>
 #include <windows.h>
 
 namespace {
@@ -67,7 +67,8 @@ int main(int argc, char **argv) {
     if (app.arguments().size() == 3 && app.arguments().at(1) == "--fixture")
         return runFixture(app.arguments().at(2));
 
-    QWindow host;
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+    QQuickWindow host;
     host.setGeometry(-30000, -30000, 400, 300);
     host.show();
     const HWND parent = reinterpret_cast<HWND>(host.winId());
@@ -148,6 +149,18 @@ int main(int argc, char **argv) {
         return failure("Overlay handoff moved the projection geometry");
     if (IsWindowEnabled(child) || !IsWindowEnabled(parent) || hitChild() == child)
         return failure("Overlay did not block only the projection input while handing off");
+
+    // A terminal menu can open a dialog in the same event, before the next
+    // Qt Quick frame clears the backing image from the dismissed menu.
+    const auto revision = projection.backingRevision();
+    projection.setGeometry(initialArea, true);
+    if (!IsWindowVisible(child) || !projection.backingActive())
+        return failure("Expected the restored child to overlap the deferred backing clear");
+    projection.setGeometry(initialArea, true, true);
+    if (!waitFor([&] { return !IsWindowVisible(child) && !IsWindowEnabled(child); }))
+        return failure("The projection covered an overlay reopened before the next frame");
+    if (!projection.backingActive() || projection.backingRevision() != revision)
+        return failure("Reopening an overlay discarded its backing frame");
 
     projection.setHostWindow(nullptr);
     if (IsWindowVisible(child) || !IsWindowEnabled(child) || projection.backingActive())

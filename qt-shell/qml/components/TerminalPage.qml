@@ -10,6 +10,7 @@ Item {
     property var createTitleBarTab: null
     property bool altHeld: false
     property bool shortcutsEnabled: true
+    readonly property alias overlayVisible: terminalConsole.overlayVisible
     property TerminalTabLayoutTransition tabLayoutTransition: null
     signal createScriptRequested(string command, string kind)
     signal toastRequested(string message, bool error)

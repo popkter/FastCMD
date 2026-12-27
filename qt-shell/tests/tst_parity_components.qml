@@ -4462,6 +4462,7 @@ Item {
                     signal terminalSessionRemoved(string tabId)
                     signal terminalGroupCreatedByDrop(string groupId)
                     function createTerminalTab() {}
+                    function activateTerminalTab(id) { activeTerminalTabId = id }
                     function setTerminalTabLayout(l) { terminalTabLayout = l }
                     function toggleTerminalSidebar() {}
                     function setTerminalSidebarWidth(w) { terminalSidebarWidth = w }
@@ -4504,6 +4505,49 @@ Item {
 
             ws.projectionPickerVisible = false
             tryVerify(() => app.lastScrcpyGeometry.overlayActive === false)
+            compare(app.lastScrcpyGeometry.visible, true)
+        }
+        function test_fusionTerminalMenus_data() {
+            return [
+                { tag: "portrait", orientation: "portrait", layout: "vertical" },
+                { tag: "landscape", orientation: "landscape", layout: "horizontal" }
+            ]
+        }
+        function test_fusionTerminalMenus(data) {
+            const fixture = createTemporaryObject(fusionWorkspaceFixtureComponent, harness)
+            verify(fixture)
+            const ws = fixture.workspace
+            const app = fixture.mockApp
+            fixture.mockSettings.workspaceOrientation = data.orientation
+            app.scrcpyRunning = true
+            app.scrcpyDisplays.projectionState = "live"
+            ws.terminalBackend.terminalTabLayout = data.layout
+            ws.terminalBackend.activeTerminalTabId = "shell"
+            ws.terminalBackend.terminalTabs = [{ tabId: "shell", title: "Shell", groupId: "", active: true }]
+            tryVerify(() => app.lastScrcpyGeometry.visible && !ws.orientationAnimating)
+
+            const view = findChild(ws, "terminalView")
+            const menu = findChild(ws, "terminalContextMenu")
+            view.contextMenuRequested(8, view.height - 8)
+            tryCompare(menu, "opened", true)
+            compare(app.lastScrcpyGeometry.overlayActive, true)
+            compare(app.lastScrcpyGeometry.visible, true)
+            menu.close()
+            tryVerify(() => !app.lastScrcpyGeometry.overlayActive)
+
+            const bar = findChild(ws, data.layout === "vertical" ? "verticalTerminalTabs" : "inlineTerminalHorizontalTabs")
+            const tab = findChild(bar, "terminalTab_shell")
+            const tabMenu = findChild(bar, "terminalTabContextMenu")
+            mouseClick(tab, tab.width / 2, tab.height / 2, Qt.RightButton)
+            tryCompare(tabMenu, "opened", true)
+            compare(app.lastScrcpyGeometry.overlayActive, true)
+            // Dismissing one menu must not unblock Android under a second overlay.
+            ws.projectionPickerVisible = true
+            tabMenu.close()
+            tryCompare(tabMenu, "visible", false)
+            compare(app.lastScrcpyGeometry.overlayActive, true)
+            ws.projectionPickerVisible = false
+            tryVerify(() => !app.lastScrcpyGeometry.overlayActive)
             compare(app.lastScrcpyGeometry.visible, true)
         }
         function test_fusionSplitterInteractionAndStyle() {

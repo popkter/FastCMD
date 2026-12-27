@@ -753,6 +753,7 @@ ApplicationWindow {
                         paletteOpen: commandPaletteController.visible
                             && !commandPaletteController.backgroundMode
                         projectionPickerVisible: titleBar.deviceOverlayVisible
+                            || titleBar.terminalOverlayVisible
                             || navigationRail.hintsVisible
                             || customTransferToast.visible
                             || window.applicationOverlayVisible
