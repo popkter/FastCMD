@@ -725,12 +725,13 @@ fn run_overflow_fixture(use_stream_callback: bool) -> Vec<(u64, String, String)>
         reconstructed, snapshot,
         "replayed deltas diverged from snapshot"
     );
-    assert!(
-        snapshot
-            .iter()
-            .any(|(_, text, stream)| text == "line-10127" && stream == "stdout"),
-        "final fixture line missing from snapshot"
-    );
+    // Each child appends a libtest footer with its own elapsed time. Verify
+    // the entire replay above, then compare just the fixture across runs.
+    let last_line = reconstructed
+        .iter()
+        .rposition(|(_, text, stream)| text == "line-10127" && stream == "stdout")
+        .expect("final fixture line missing from snapshot");
+    reconstructed.truncate(last_line + 1);
     reconstructed
 }
 
@@ -738,7 +739,10 @@ fn run_overflow_fixture(use_stream_callback: bool) -> Vec<(u64, String, String)>
 fn console_delta_coalescing_matches_snapshot_after_ring_overflow() {
     let native = run_overflow_fixture(true);
     let json_fallback = run_overflow_fixture(false);
-    assert_eq!(native, json_fallback);
+    assert_eq!(native.len(), json_fallback.len());
+    for (native_line, json_line) in native.iter().zip(&json_fallback) {
+        assert_eq!(native_line, json_line);
+    }
 }
 
 #[test]
