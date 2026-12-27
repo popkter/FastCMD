@@ -3,6 +3,10 @@ name: Build and publish FastCmd Windows release
 on:
   workflow_dispatch:
     inputs:
+      build_only:
+        description: 仅构建并上传 Actions 产物，跳过 GitHub Release 发布
+        type: boolean
+        default: false
       prerelease:
         description: 将正式版标记为预发行版（alpha、beta 等版本会自动识别）
         type: boolean
@@ -140,6 +144,7 @@ jobs:
           compression-level: 0
 
   publish:
+    if: github.event_name == 'push' || !inputs.build_only
     needs: [prepare, windows]
     runs-on: ubuntu-latest
     permissions:
