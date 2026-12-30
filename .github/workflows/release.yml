@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       build_only:
-        description: 仅构建并上传 Actions 产物，跳过 GitHub Release 发布
+        description: 仅构建并上传 Actions 产物（发布新版本时才取消勾选）
         type: boolean
-        default: false
+        default: true
       prerelease:
-        description: 将正式版标记为预发行版（alpha、beta 等版本会自动识别）
+        description: 发布时标记为预发行版（不改变版本号或标签）
         type: boolean
         default: false
       build_portable:
@@ -36,6 +36,7 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       tag: ${{ steps.metadata.outputs.tag }}
       prerelease: ${{ steps.metadata.outputs.prerelease }}
+      publish: ${{ steps.release.outputs.publish }}
       portable: ${{ steps.metadata.outputs.portable }}
       clean: ${{ steps.metadata.outputs.clean }}
       bundled: ${{ steps.metadata.outputs.bundled }}
@@ -69,6 +70,23 @@ jobs:
               for key, value in dict(version=f"{date}_{version}", tag=tag, prerelease=prerelease, **editions).items():
                   print(f"{key}={value}", file=f)
           PY
+      - name: Check release target
+        id: release
+        # An older dispatch form may omit build_only. Only opt in on explicit false.
+        if: github.event_name == 'push' || github.event.inputs.build_only == 'false'
+        env:
+          RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/dev ]]; then
+            existing=$(git ls-remote --refs --tags origin "refs/tags/$RELEASE_TAG")
+            if [[ -n "$existing" ]]; then
+              message="标签 $RELEASE_TAG 已存在。dev 本次仅构建并上传 Actions 产物。请先更新版本号再发布。"
+              echo "::warning::$message"
+              echo "$message" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: prepare
@@ -144,7 +162,7 @@ jobs:
           compression-level: 0
 
   publish:
-    if: github.event_name == 'push' || !inputs.build_only
+    if: needs.prepare.outputs.publish == 'true'
     needs: [prepare, windows]
     runs-on: ubuntu-latest
     permissions:
